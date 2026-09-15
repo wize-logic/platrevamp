@@ -1,6 +1,6 @@
 --- a/src/overlay005/map_prop.c
 +++ b/src/overlay005/map_prop.c
-@@ -37,6 +37,15 @@
+@@ -41,6 +41,15 @@
  
  void MapPropManager_Free(MapPropManager *mapPropManager)
  {
@@ -16,7 +16,7 @@
      Heap_Free(mapPropManager);
      mapPropManager = NULL;
  }
-@@ -62,6 +71,11 @@
+@@ -66,6 +75,11 @@
      GF_ASSERT(index < MAX_LOADED_MAP_PROPS);
      VecFx32 nullVector = { 0, 0, 0 };
  
@@ -28,7 +28,7 @@
      mapPropManager->loadedProps[index].modelID = 0;
      mapPropManager->loadedProps[index].loaded = FALSE;
      mapPropManager->loadedProps[index].hidden = FALSE;
-@@ -236,6 +250,18 @@
+@@ -240,6 +254,18 @@
  {
      NNSG3dResFileHeader **modelFile = AreaDataManager_GetMapPropModelFile(modelID, areaDataManager);
  
@@ -46,4 +46,4 @@
 +
      *model = NNS_G3dGetMdlByIdx(NNS_G3dGetMdlSet(*modelFile), 0);
      NNS_G3dRenderObjInit(renderObj, *model);
- }
+     pc_map_lamps_watch(renderObj);

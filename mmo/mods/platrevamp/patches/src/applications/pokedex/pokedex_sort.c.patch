@@ -1,0 +1,74 @@
+--- a/src/applications/pokedex/pokedex_sort.c
++++ b/src/applications/pokedex/pokedex_sort.c
+@@ -16,13 +16,17 @@
+ #include "pokedex_memory.h"
+ #include "string_gf.h"
+ #include "system.h"
+ #include "trainer_info.h"
+ 
+ #define NUMSTATFILES 11
+-#define BLANKSPACE   (NATIONAL_DEX_COUNT + 1)
++/* platrevamp: past every index caughtStatusArray can hold, and defined once in
++ * sorted_pokedex.h because ov21_021D5AEC.c spells the same marker out five
++ * times. NATIONAL_DEX_COUNT + 1 stopped working the moment a player could see
++ * more species than this cartridge shipped with. */
++#define BLANKSPACE   PLATREVAMP_DEX_BLANK
+ 
+ enum PokedexDataSortIndex {
+     PDSI_NATIONAL,
+     PDSI_SINNOH,
+     PDSI_ALPHABETICAL,
+     PDSI_HEAVIEST,
+@@ -268,32 +272,41 @@
+     u16 *resultingPokedex;
+     int numResulting;
+     u16 *fullDex;
+     int fullDexLength;
+     BOOL dexExists;
+ 
+-    encounteredPokedex = Heap_AllocAtEnd(heapID, sizeof(u16) * NATIONAL_DEX_COUNT);
++    /* platrevamp: the list is read FIRST and the two working arrays are sized from
++     * it, rather than both being cut to the count this cartridge shipped with
++     * before anyone has looked at what is being walked. A national list grown
++     * by a fill is longer than 493, and these are written one entry per species
++     * on it. The clamp is the ceiling SortedPokedex itself holds. */
++    if (isNationalDex == FALSE) {
++        fullDex = PokedexFromNARC(heapID, PDSI_SINNOH, &fullDexLength);
++    } else {
++        fullDex = PokedexFromNARC(heapID, PDSI_NATIONAL, &fullDexLength);
++    }
++
++    if (fullDexLength > PLATREVAMP_DEX_LIST_MAX) {
++        fullDexLength = PLATREVAMP_DEX_LIST_MAX;
++    }
++
++    encounteredPokedex = Heap_AllocAtEnd(heapID, sizeof(u16) * fullDexLength);
+ 
+     GF_ASSERT(encounteredPokedex);
+-    memset(encounteredPokedex, 0, sizeof(u16) * NATIONAL_DEX_COUNT);
++    memset(encounteredPokedex, 0, sizeof(u16) * fullDexLength);
+ 
+     caughtStatusLength = 0;
+-    resultingPokedex = Heap_AllocAtEnd(heapID, sizeof(u16) * NATIONAL_DEX_COUNT);
++    resultingPokedex = Heap_AllocAtEnd(heapID, sizeof(u16) * fullDexLength);
+ 
+     GF_ASSERT(resultingPokedex);
+-    memset(resultingPokedex, 0, sizeof(u16) * NATIONAL_DEX_COUNT);
++    memset(resultingPokedex, 0, sizeof(u16) * fullDexLength);
+ 
+     numResulting = 0;
+ 
+-    if (isNationalDex == FALSE) {
+-        fullDex = PokedexFromNARC(heapID, PDSI_SINNOH, &fullDexLength);
+-        FilterUnencountered(encounteredPokedex, &caughtStatusLength, param0->pokedex, fullDex, fullDexLength);
+-    } else {
+-        fullDex = PokedexFromNARC(heapID, PDSI_NATIONAL, &fullDexLength);
+-        FilterUnencountered(encounteredPokedex, &caughtStatusLength, param0->pokedex, fullDex, fullDexLength);
+-    }
++    FilterUnencountered(encounteredPokedex, &caughtStatusLength, param0->pokedex, fullDex, fullDexLength);
+ 
+     DexSortOrder(sortOrder, resultingPokedex, &numResulting, encounteredPokedex, caughtStatusLength, heapID, param0->pokedex);
+ 
+     memcpy(encounteredPokedex, resultingPokedex, sizeof(u16) * numResulting);
+     caughtStatusLength = numResulting;
+ 

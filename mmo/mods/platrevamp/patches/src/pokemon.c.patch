@@ -1,6 +1,6 @@
 --- a/src/pokemon.c
 +++ b/src/pokemon.c
-@@ -56,6 +56,18 @@
+@@ -56,6 +56,27 @@
  #include "res/pokemon/regional_pokedex_size.h"
  #include "res/trainers/classes/trbgra.naix"
  
@@ -16,10 +16,19 @@
 +extern int platrevamp_sprite_undrawable(unsigned species);
 +extern u16 platrevamp_sprite_drawable_species(u16 species);
 +
++/* platrevamp: and the one archive above that cannot be appended to at all. A
++ * wotbl entry packs the move into nine bits and stops at 511, where the Gen 5
++ * table reaches 559, so tools/portspecies.py fills those members empty and the
++ * learnset is answered unpacked instead (mmo/include/learnset_port.h). A count
++ * of 0 is every species this game shipped with, and each of the three walks
++ * below then reads the archive exactly as it always did. */
++extern int platrevamp_species_learnset_count(int species);
++extern int platrevamp_species_learnset_entry(int species, int index, int *level, int *move);
++
  #define FATEFUL_ENCOUNTER_LOCATION 3002
  
  static const s8 sNatureFlavorAffinities[][5] = {
-@@ -2834,6 +2846,9 @@
+@@ -2834,6 +2855,9 @@
  
  void BuildPokemonSpriteTemplate(PokemonSpriteTemplate *spriteTemplate, u16 species, u8 gender, u8 face, u8 shiny, u8 form, u32 personality)
  {
@@ -29,7 +38,7 @@
      spriteTemplate->spindaSpots = 0;
      spriteTemplate->dummy = 0;
      spriteTemplate->personality = 0;
-@@ -3030,6 +3045,9 @@
+@@ -3030,6 +3054,9 @@
   */
  static void BuildPokemonSpriteTemplateDP(PokemonSpriteTemplate *spriteTemplate, u16 species, u8 gender, u8 face, u8 shiny, u8 form, u32 personality)
  {
@@ -39,7 +48,7 @@
      spriteTemplate->spindaSpots = 0;
      spriteTemplate->dummy = 0;
      spriteTemplate->personality = 0;
-@@ -3190,6 +3208,12 @@
+@@ -3190,6 +3217,12 @@
  
  u8 LoadPokemonSpriteYOffset(u16 species, u8 gender, u8 face, u8 form, u32 personality)
  {
@@ -52,7 +61,7 @@
      form = Pokemon_SanitizeFormId(species, form);
  
      enum NarcID narcID;
-@@ -3278,6 +3302,11 @@
+@@ -3278,6 +3311,11 @@
  
  static u8 LoadPokemonDPSpriteHeight(u16 species, u8 gender, u8 face, u8 form, u32 personality)
  {
@@ -64,7 +73,71 @@
      // TODO enum values?
      form = Pokemon_SanitizeFormId(species, form);
  
-@@ -4079,6 +4108,14 @@
+@@ -3826,6 +3864,31 @@
+     int monForm = BoxPokemon_GetValue(boxMon, MON_DATA_FORM, NULL);
+     u8 monLevel = BoxPokemon_GetLevel(boxMon);
+ 
++    /* platrevamp: the moveset a monster is created with, which for a ported
++     * species was four empty slots until this. Every wild one the server named
++     * came out of CreateWildMon_Scripted with nothing to attack with. */
++    int platrevampPorted = platrevamp_species_learnset_count(monSpecies);
++
++    if (platrevampPorted > 0) {
++        for (int i = 0; i < platrevampPorted; i++) {
++            int platrevampLevel, platrevampMove;
++
++            if (platrevamp_species_learnset_entry(monSpecies, i, &platrevampLevel, &platrevampMove) == 0) {
++                break;
++            }
++            if (platrevampLevel > monLevel) {
++                break;
++            }
++            if (BoxPokemon_AddMove(boxMon, (u16)platrevampMove) == LEARNSET_ALL_SLOTS_FILLED) {
++                BoxPokemon_ReplaceMove(boxMon, (u16)platrevampMove);
++            }
++        }
++
++        Heap_Free(monLevelUpMoves);
++        BoxPokemon_ExitDecryptionContext(boxMon, reencrypt);
++        return;
++    }
++
+     Pokemon_LoadLevelUpMovesOf(monSpecies, monForm, monLevelUpMoves);
+ 
+     for (int i = 0; monLevelUpMoves[i] != LEARNSET_SENTINEL_ENTRY; i++) {
+@@ -3940,6 +4003,31 @@
+     int monForm = Pokemon_GetValue(mon, MON_DATA_FORM, NULL);
+     u8 monLevel = Pokemon_GetValue(mon, MON_DATA_LEVEL, NULL);
+ 
++    /* platrevamp: what a ported species learns on reaching this level. The walk
++     * is the one below wearing the unpacked table's clothes: it steps *index
++     * forward entry by entry and answers the first one written at exactly this
++     * level, so a caller that asks again picks up where it left off. */
++    int platrevampPorted = platrevamp_species_learnset_count(monSpecies);
++
++    if (platrevampPorted > 0) {
++        Heap_Free(monLevelUpMoves);
++
++        while (*index < platrevampPorted) {
++            int platrevampLevel, platrevampMove;
++
++            if (platrevamp_species_learnset_entry(monSpecies, *index, &platrevampLevel, &platrevampMove) == 0) {
++                break;
++            }
++            (*index)++;
++            if (platrevampLevel == monLevel) {
++                *moveID = (u16)platrevampMove;
++                return Pokemon_AddMove(mon, *moveID);
++            }
++        }
++
++        return MOVE_NONE;
++    }
++
+     Pokemon_LoadLevelUpMovesOf(monSpecies, monForm, monLevelUpMoves);
+ 
+     if (monLevelUpMoves[*index] == LEARNSET_SENTINEL_ENTRY) {
+@@ -4079,6 +4167,14 @@
  {
      u16 result;
  
@@ -79,7 +152,37 @@
      NARC_ReadFromMemberByIndexPair(&result, NARC_INDEX_POKETOOL__PL_POKEZUKAN, 0, species * 2, 2);
  
      return result;
-@@ -4585,7 +4622,7 @@
+@@ -4130,6 +4226,29 @@
+ {
+     u16 *monLevelUpMoves = Heap_Alloc(HEAP_ID_SYSTEM, sizeof(SpeciesLearnset));
+ 
++    /* platrevamp: the whole list, in order, which is what the daycare reads to
++     * decide what an egg inherits. Its buffer is fifty and the longest ported
++     * list is twenty one, so every entry fits. */
++    int platrevampPorted = platrevamp_species_learnset_count(monSpecies);
++
++    if (platrevampPorted > 0) {
++        int platrevampAt = 0;
++
++        Heap_Free(monLevelUpMoves);
++
++        while (platrevampAt < platrevampPorted) {
++            int platrevampLevel, platrevampMove;
++
++            if (platrevamp_species_learnset_entry(monSpecies, platrevampAt, &platrevampLevel, &platrevampMove) == 0) {
++                break;
++            }
++            monLevelUpMoveIDs[platrevampAt] = (u16)platrevampMove;
++            platrevampAt++;
++        }
++
++        return platrevampAt;
++    }
++
+     Pokemon_LoadLevelUpMovesOf(monSpecies, monForm, monLevelUpMoves);
+ 
+     int result = 0;
+@@ -4585,7 +4704,7 @@
  void Pokemon_LoadLevelUpMovesOf(int monSpecies, int monForm, u16 *monLevelUpMoves)
  {
      monSpecies = Pokemon_GetFormNarcIndex(monSpecies, monForm);
@@ -88,7 +191,7 @@
  }
  
  void PlayCryWithParams(ChatotCry *chatotCry, enum PokemonCryMod cryMod, u16 species, int form, int pan, int volume, int forceDefaultChatot, enum HeapID heapID)
-@@ -4800,18 +4837,18 @@
+@@ -4800,18 +4919,18 @@
  
  static void SpeciesData_LoadSpecies(int monSpecies, SpeciesData *speciesData)
  {
@@ -110,7 +213,7 @@
  }
  
  static void Pokemon_EncryptData(void *data, u32 bytes, u32 seed)
-@@ -5065,6 +5102,18 @@
+@@ -5065,6 +5184,18 @@
  // Mapping to Back Sprites order. Returns player if not otherwise defined
  int SpriteSystem_TrainerClassBackSpriteIndex(enum TrainerClass trainerClass)
  {
@@ -129,7 +232,7 @@
      switch (trainerClass) {
      case TRAINER_CLASS_PLAYER_MALE:
      case TRAINER_CLASS_PLAYER_FEMALE:
-@@ -5131,7 +5180,7 @@
+@@ -5131,7 +5262,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
@@ -138,7 +241,7 @@
      MI_CpuCopy8(data.faceAnims[face].frames, frames, sizeof(SpriteAnimFrame) * MAX_ANIMATION_FRAMES);
  }
  
-@@ -5140,7 +5189,7 @@
+@@ -5140,7 +5271,7 @@
      int faceType = (face == FACE_FRONT) ? 0 : 1;
  
      SpeciesSpriteData spriteData;
@@ -147,7 +250,7 @@
  
      PokemonAnimTemplate animTemplate;
      animTemplate.animation = spriteData.faceAnims[faceType].animation;
-@@ -5155,7 +5204,7 @@
+@@ -5155,7 +5286,7 @@
      int face = Pokemon_Face(clientType);
  
      SpeciesSpriteData data;
@@ -156,7 +259,7 @@
  
      *cryDelay = data.faceAnims[face].cryDelay;
  }
-@@ -5164,7 +5213,7 @@
+@@ -5164,7 +5295,7 @@
  {
      SpeciesSpriteData data;
  
@@ -165,7 +268,7 @@
      *yOffset = data.yOffset;
  }
  
-@@ -5172,7 +5221,7 @@
+@@ -5172,7 +5303,7 @@
  {
      SpeciesSpriteData data;
  
@@ -174,7 +277,7 @@
      *xOffsetShadow = data.xOffsetShadow;
  }
  
-@@ -5180,7 +5229,7 @@
+@@ -5180,7 +5311,7 @@
  {
      SpeciesSpriteData data;
  

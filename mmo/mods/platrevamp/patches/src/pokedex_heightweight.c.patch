@@ -1,0 +1,87 @@
+--- a/src/pokedex_heightweight.c
++++ b/src/pokedex_heightweight.c
+@@ -42,6 +42,12 @@
+ 
+     HWData->height = Pokedex_Height_Array(pokedexDataNARC, heapID);
+     HWData->weight = Pokedex_Weight_Array(pokedexDataNARC, heapID);
++    /* platrevamp: what the member actually holds, so every getter below has a
++     * ceiling. A fill that serves the ported species grows these two members
++     * and one that has not leaves them at the cartridge's own run, so the
++     * number is read rather than assumed. */
++    HWData->rows = (int)(NARC_GetMemberSize(pokedexDataNARC, 0) / sizeof(int));
++    HWData->comparisonRows = (int)(NARC_GetMemberSize(pokedexDataNARC, 9) / sizeof(short));
+ 
+     if (trainerIsGirl == 0) {
+         Pokedex_Comparison_Pos_M_Array(pokedexDataNARC, &HWData->trainerPos, &HWData->pokemonPos, heapID);
+@@ -79,6 +85,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->height);
++
++    if (species < 0 || species >= HWData->rows) {
++        return 0;
++    }
++
+     return HWData->height[species];
+ }
+ 
+@@ -86,6 +97,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->weight);
++
++    if (species < 0 || species >= HWData->rows) {
++        return 0;
++    }
++
+     return HWData->weight[species];
+ }
+ 
+@@ -93,6 +109,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->trainerPos);
++
++    if (species < 0 || species >= HWData->comparisonRows) {
++        return 0;
++    }
++
+     return HWData->trainerPos[species];
+ }
+ 
+@@ -100,6 +121,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->pokemonPos);
++
++    if (species < 0 || species >= HWData->comparisonRows) {
++        return 0;
++    }
++
+     return HWData->pokemonPos[species];
+ }
+ 
+@@ -107,6 +133,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->trainerScale);
++
++    if (species < 0 || species >= HWData->comparisonRows) {
++        return 0;
++    }
++
+     return HWData->trainerScale[species];
+ }
+ 
+@@ -114,6 +145,11 @@
+ {
+     GF_ASSERT(HWData);
+     GF_ASSERT(HWData->pokemonScale);
++
++    if (species < 0 || species >= HWData->comparisonRows) {
++        return 0;
++    }
++
+     return HWData->pokemonScale[species];
+ }
+ 

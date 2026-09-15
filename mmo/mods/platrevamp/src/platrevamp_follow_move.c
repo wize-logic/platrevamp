@@ -266,7 +266,13 @@ static fx32 hop_offset(MapObject *obj)
     if (cls == 0) {
         return 0;
     }
-    frame = d->frame;
+    /* The rows are the console's frames; at PC_FIELD_HZ=60 a step counts
+     * twice as many (platrevamp_tick_scale), so the arc is read at half pace. */
+    {
+        extern int platrevamp_tick_scale(void);
+
+        frame = d->frame / platrevamp_tick_scale();
+    }
     if (frame >= 16) {
         frame = 15;
     }

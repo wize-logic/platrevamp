@@ -1809,6 +1809,19 @@ int main(int argc, char **argv)
             }
             printf("filled %s\n", argv[i + 3]);
             return 0;
+        } else if (strcmp(a, "--compose-pokedex") == 0 && i + 3 < argc) {
+            /* The 156 Pokedex pages alone: bw pt pkg. */
+            char cerr[256] = "";
+
+            if (mmo_speciescompose_pokedex(argv[i + 1], argv[i + 2],
+                                           argv[i + 3], NULL, NULL,
+                                           cerr, sizeof cerr) != 0) {
+                fprintf(stderr, "platrevamp-launch: Pokedex fill failed: %s\n",
+                        cerr);
+                return 1;
+            }
+            printf("filled %s\n", argv[i + 3]);
+            return 0;
         } else if (strcmp(a, "--compose-moves") == 0 && i + 3 < argc) {
             /* The 92 moves alone: bw pt pkg. */
             char cerr[256] = "";

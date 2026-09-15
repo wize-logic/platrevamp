@@ -219,5 +219,166 @@ flags  missing 32782-32784                                    FR_VAR_0x800E..0x8
 # absence: Black has no tutors at all, which is the true answer, and its egg move
 # archive has not been read, which is the same silence as before rather than a
 # claim that a ported species hatches knowing nothing.
+#
+# THE LEARNSET IS THE ONE THING A FILL CANNOT CARRY, and until 2026-09-14 that
+# meant a ported species had no level up moves on this side at all. wotbl.narc
+# packs an entry as `u16 move : 9; u16 level : 7`; nine bits stop at move 511
+# and Black's table reaches 559, so 101 of its 2,469 entries have no spelling in
+# that archive at any member index. The member is written empty for the reason
+# it always was (pokemon.c reads it on every seat), and the pairs are compiled
+# in unpacked beside it, out of codegen/gen5/species.json by
+# tools/gen_learnset_port.py. That is the same file the server's
+# LearnsetRegistry is generated from, so the moveset this client rolls for a
+# monster and the moveset the server rolls for it are one list by construction
+# rather than two extractions somebody has to hold together.
+#
+# What it was costing, and why the old note here calling it the server's
+# business was wrong on its own terms: the server sends a wild fight as a
+# species and a level, and the CLIENT builds the monster it is fighting
+# (CreateWildMon_Scripted). So every wild Gen 5 came out with four empty slots
+# and could only Struggle, a caught one learned nothing on a level up, and the
+# move relearner had nothing to offer. Three engine walks read a learnset and
+# all three ask the table first now (mmo/include/learnset_port.h).
+#
+# AND THIS POKEDEX HOLDS ALL OF THEM, since 2026-09-14, in two halves. The
+# engine's struct keeps the 493 the cartridge shipped and a side store keeps the
+# rest (mods/platrevamp/src/platrevamp_pokedex.c); the two cross as ONE save block,
+# the struct followed by the extra bits.
+#
+# The split is not taste, it is the only room there is, and the numbers came off
+# the engine's own arithmetic rather than a guess. `Pokedex` is a save table
+# entry: the engine lays the save out by adding those entries up, so every block
+# after one that changes width moves, and the offline front door boots this
+# engine ON THE PLAYER'S OWN PLATINUM SAVE and reads their party, boxes and bag
+# through exactly those offsets. A wider struct reads a file this project did
+# not write in the wrong place. It does not fit either: the normal save block is
+# 53,220 bytes of a thirteen sector run that holds 53,248, so there are TWENTY
+# EIGHT spare bytes in it, the save is already 32 of the 32 sectors SAVE_PAGE_MAX
+# allows, and the 236 the struct needed took it to 33 and tripped the engine's
+# own assertion. Measured, then designed around.
+#
+# What the side store holds is seen, caught and the two recorded genders, which
+# is everything the dex screens read per species. Not the language bitfield: that
+# records which languages the player has read an entry in, and there is no entry
+# in any language yet. Not the form arrays, and those need nothing, because every
+# one is keyed on a Gen 4 species by name and a ported id falls through the
+# switch.
+#
+# FINISHING the dex still means the cartridge's own run. The seen and caught
+# counts a screen shows include the ported species; NATIONAL_DEX_GOAL and
+# CountsForDexCompletion_National do not, because the Unova species are an
+# addition to the world rather than a change to what completing this game is, and
+# 71 of them are starters, fossils and legendaries no wild table here offers.
+#
+# AND THE ENTRY IS FILLED, out of the same two cartridges as everything else
+# (tools/portdex.py). The height and the weight are Black's own personal entry
+# at +36 and +38, in this game's units; the height and weight STRINGS are the
+# cartridge's own restyled into this game's typography rather than recomputed,
+# because no single conversion constant reproduces all 493 of this game's and
+# carrying the rendering is both the smaller change and the more accurate one;
+# the category crosses untouched; and the paragraph is re-wrapped to 240 px,
+# which is the width RenderDexEntry itself centres to. Four oracles say so, and
+# all four disagree on Giratina alone, whose Origin forme this game keeps in a
+# second archive Gen 5 has no counterpart for: 492/493 on the height, 492/493 on
+# the weight, 492/493 on both strings rebuilt from the cartridge, and 493/493 on
+# the category.
+#
+# Measured in CHARACTERS, 72 of the 156 entries did not fit this game's three
+# lines. Measured in the engine's own FONT_SYSTEM glyph widths, none of them
+# misses. The character count was the wrong question.
+#
+# WHAT GEN 5 DOES NOT HAVE: a footprint. Black carries no footprint archive at
+# all, so a ported species draws the engine's own blank one rather than reading
+# past an archive of 497. The six height and weight getters are bounded on their
+# member's own length either way, so an unfilled client is a zero rather than a
+# read off the end; a filled one answers the real number, which is what Low Kick
+# and Grass Knot want and what battle_lib reads for every battler.
+#
+# THE DEX'S CRY PAGE DRAWS THE RIGHT WAVE TOO, since 2026-09-14. Both playback
+# functions were already patched, so the sound was always its own, but
+# Sound_LoadPokedexDataForSpecies was not and clamped to Bulbasaur's wave: the
+# page's bar graph is built from those samples, so a ported species sounded like
+# itself and drew Bulbasaur. platrevamp_cries.c builds a SNDWaveData over the PCM
+# the pack already holds.
+#
+# The header says what a NATIVE one says, read out of the running game rather
+# than assumed. Species 1 answers format 0, rate 10512, looplen 2046: 2046 at
+# 10512 Hz would be a fifth of a second and a cry is not, while 2046 THIRTY-TWO
+# BIT WORDS is 8184 samples and four fifths of a second, which is one. So looplen
+# is in words, the DS's own convention, and the graph reads the first quarter of
+# the wave. The timer is the same arithmetic the native rows use (16,756,991 over
+# the rate gives the 1594 species 1 carries). The pack holds PCM16 and the format
+# is PCM8 read as signed, so the samples are shifted down by eight on the way in.
+#
+# It reads through a buffer of its own rather than the one platrevamp_cry_play hands
+# the mixer: that is the LIVE buffer a cry sounds out of, and the page asks for
+# wave data while one may be playing.
+#
+# TWO SCREENS THE LIST MADE REACHABLE, and both were wrong until it did. The size
+# comparison has no Gen 5 source and none of its eight arrays is a function of
+# the height (measured), so a ported species BORROWS the row of the species this
+# game already draws at the nearest height: a borrow, not a fact, and better than
+# the zero that draws nothing. The area map picks its member by adding the
+# species to a block base with no ceiling, so a ported one landed in the NEXT
+# block and would have shown an unrelated animal's homes; it answers an empty
+# list now. Where these species actually live IS known -- the server's own
+# WildExpansion puts them in Sinnoh's grass -- but not in any form this archive
+# holds, so the map is honestly empty rather than confidently wrong.
+#
+# The catch sequence opens the entry screen for a ported species once those
+# archives have actually been grown, and skips it when they have not, asked of
+# the archive rather than of the species. A client that has run a fill shows the
+# page; one that has not is exactly as it was.
+#
+# AND BROWSING REACHES THEM. `zukan_data` member 11 is the order the dex screen
+# walks, a plain u16 list, and the ported species go on it in NATIONAL order:
+# after this game's 493 come Victini and Snivy, who are national 494 and 495
+# though they carry 650 and 651 in here, and then Tepig to Genesect. The list's
+# length is the member's own size, so growing the member is the whole of growing
+# the list; what did need moving is that PokedexSort_Sort cut its two working
+# arrays to NATIONAL_DEX_COUNT before reading what it was about to walk, and
+# that SortedPokedex holds two fixed arrays of the same. That struct CAN just be
+# grown, unlike the save-block one: it is working memory on the dex screen's
+# heap and costs it about 1.2 KB.
+#
+# The blank-row marker moved with them. It was NATIONAL_DEX_COUNT + 1, spelled
+# out again in five places in ov21_021D5AEC.c, and it is an INDEX into the
+# caught-status array rather than a species: 494 stops being a safe sentinel the
+# moment a player has seen that many. It is defined once now, past every index
+# the array can hold.
+#
+# AND SO ARE THE 45 SORT AND FILTER LISTS behind it, members 13..57:
+# alphabetical, the four stat orders, nine letter groups, seventeen types and
+# fourteen body shapes. Each is rebuilt WHOLE rather than appended to, because a
+# sorted list with rows stuck on the end is not one, and the oracle is that
+# rebuilding each from this game's OWN 493 reproduces the member it ships. All
+# 45 do.
+#
+# Every rule was measured rather than assumed, and two of them were not what
+# they looked like. The name sort is on the DECODED text, not on charcodes: the
+# hyphen in HO-OH sorts before a letter, which it does not in charcode order, so
+# both halves of the fill compare the name as UTF-8. And the sort key is the name
+# the BANK will hold rather than the one the cartridge spells, because the fill
+# uppercases: Black says Accelgor and this game says ACCELGOR. The rest: a stat
+# sort breaks ties by national number, a letter group is filtered then sorted by
+# name, and a type or shape list is in national order. The seventeen type buttons
+# skip the unused ??? this game numbers 9, so everything from Fire up is one
+# higher on the engine's side, which is the same shift gen5_tables measured from
+# the other direction.
+#
+# BODY SHAPE IS THE ONE DEFAULT IN ANY OF THIS, and it is a default because the
+# cartridge was searched for it twice and does not state it. Not in the personal
+# entry: none of its 60 bytes reproduces this game's own partition. Not in any
+# NARC either: all 237 of Black's archives were swept for a member of about 649
+# small values, and for a run of fourteen members that partitions 1..649 the way
+# this game's own shape lists do. Neither exists. So a ported species takes the
+# engine's default for a value that does not exist, 0, the first bucket the
+# search screen offers (owner's call, 2026-09-14). Every other field in these
+# lists is read rather than chosen. Do not sweep for it a third time.
+#
+# Member 12, the SINNOH list, is deliberately not grown: a ported species has no
+# Sinnoh dex number, which is the same refusal platrevamp_species_no_sinnoh_dex
+# makes everywhere else.
+
 species  extra  494-649   Black's, from mmo/tools/gen5_tables.py; the client names and draws them once a cartridge is imported, battle sprite included -- and since 2026-08-30 every species' battle sprite is Black's looping one, baked to eight frames a face (mmo/ASSETS.md)
 moves    extra  468-559   Black's, from mmo/tools/gen5_tables.py; the client names and serves them once a cartridge is imported (tools/portmoves.py): table, name, description, a borrowed animation (mmo/MOVE_ANIMS), and HIT or Splash's nothing for an effect the engine does not have

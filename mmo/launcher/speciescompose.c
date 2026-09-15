@@ -15,6 +15,8 @@
 
 #include "speciescompose.h"
 
+#include "../src/dexfont.gen.h"
+
 #include "launch_plan.h"
 #include "soundcompose.h"   /* the cartridge slots, asked the same way */
 
@@ -133,13 +135,14 @@ typedef MmoMembers members;
 #define G4_EVO_SIZE        44
 #define G5_EVO_SIZE        42
 
-/* The learnset archive pokemon.c indexes by species carries nothing a ported
- * species needs -- the server owns a monster's moveset -- but it is READ on
- * every seat, so an id past its end is a read off the end rather than a
- * missing feature. An empty learnset is the true answer as well as the safe
- * one, and a Gen 5 one could not be carried anyway: this game packs an entry
- * as `u16 move : 9; u16 level : 7`, and nine bits stop at move 511 where
- * Black's table reaches 559. */
+/* The learnset archive pokemon.c indexes by species is written empty, and it is
+ * the only member here that is. A Gen 5 learnset cannot be spelled in it at any
+ * index: this game packs an entry as `u16 move : 9; u16 level : 7`, and nine
+ * bits stop at move 511 where Black's table reaches 559. The member is still
+ * written, because pokemon.c reads it on every seat and an id past its end is a
+ * read off the end rather than a missing feature. The real pairs are compiled
+ * into the client, unpacked (mmo/include/learnset_port.h), and the three engine
+ * walks that read a learnset ask that table first. */
 static const u8 EMPTY_LEARNSET[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
 
 /* ------------------------------------------------------------------ fields */
@@ -2350,6 +2353,723 @@ int mmo_speciescompose_abilities(const char *bw_rom, const char *pt_rom,
     return 0;
 }
 
+/* --------------------------------------------------------------- the pokedex
+ *
+ * The six things a dex page is drawn from, and tools/portdex.py is where every
+ * one of them is argued for. This is the same fill in C, because a player has
+ * no Python and no checkout: the two are held byte for byte against each other
+ * by tests/import_test.sh, which is the only thing that keeps them one fill.
+ */
+#define SRC_TEXT_DEX_HEIGHT    245
+#define SRC_TEXT_DEX_WEIGHT    268
+#define SRC_TEXT_DEX_CATEGORY  260
+#define SRC_TEXT_DEX_ENTRY     235
+#define DST_ZUKAN  "application/zukanlist/zkn_data/zukan_data.narc"
+#define ZUKAN_HEIGHT_MEMBER 0
+#define ZUKAN_WEIGHT_MEMBER 1
+/* NUMSTATFILES + PDSI_NATIONAL in pokedex_sort.c: the order the dex screen
+ * walks. PokedexFromNARC takes the length from the member's own size, so
+ * growing the member is the whole of growing the list. */
+#define ZUKAN_NATIONAL_MEMBER 11
+#define ZUKAN_NATIONAL_ROWS   493
+#define BANK_DEX_ENTRY     706
+#define BANK_DEX_WEIGHT    707
+#define BANK_DEX_HEIGHT    709
+#define BANK_DEX_CATEGORY  711
+#define DEX_BANK_ENTRIES   494
+#define DEX_ZUKAN_ROWS     494
+#define DEX_HEIGHT_AT      36     /* on Black's 60-byte personal row */
+#define DEX_WEIGHT_AT      38
+#define DEX_HEIGHT_FIELD   7      /* this game's own field widths, in glyphs */
+#define DEX_WEIGHT_FIELD   11
+#define DEX_ENTRY_WIDTH_PX 240    /* RenderDexEntry centres below this */
+#define DEX_ENTRY_LINES    3
+#define DEX_THIN_SPACE     0x2009
+#define DEX_RIGHT_QUOTE    0x201D
+
+/* The inverse of engine_species over the run this fill writes: the species to
+ * read on Black for an engine id, or -1 for an id the fill does not serve.
+ * 494 and 495 are this game's own eggs and get nothing; Victini and Snivy are
+ * read at Black's 494 and 495 and written at 650 and 651. */
+static int mmo_dex_source_species(int engine_id)
+{
+    if (engine_id == MMO_PORTED_VICTINI_ENGINE_ID)
+        return MMO_PORTED_EGG_ID;
+    if (engine_id == MMO_PORTED_SNIVY_ENGINE_ID)
+        return MMO_PORTED_BAD_EGG_ID;
+    if (engine_id > MMO_PORTED_BAD_EGG_ID && engine_id <= MMO_PORTED_LAST)
+        return engine_id;
+    return -1;
+}
+
+/* g5_text_copy, with runs of spaces collapsed and the ends trimmed.
+ *
+ * Gen 5's own line break becomes a space, and where the cartridge put a space
+ * in front of one that leaves two. The wrap below fills greedily on WORDS, so
+ * two spaces between two words is a word gap that measures one glyph wider than
+ * the same gap elsewhere, and one entry in 156 broke a line a word early
+ * because of it. tools/portdex.py never sees this: Python's split() collapses
+ * the run before it measures anything. Only the dex text goes through here, so
+ * the move and ability fills keep the bytes they were proven on.
+ */
+static u32 dex_text_copy(const msg *from, u16 *text, u32 cap)
+{
+    u16 raw[512];
+    u32 n = g5_text_copy(from, raw, sizeof raw / sizeof raw[0]);
+    u32 at = 0, i;
+
+    for (i = 0; i < n && at < cap; i++) {
+        if (raw[i] == ' ' && (at == 0 || text[at - 1] == ' '))
+            continue;
+        text[at++] = raw[i];
+    }
+    while (at > 0 && text[at - 1] == ' ')
+        at--;
+    return at;
+}
+
+/* How wide this run is in the font the entry is drawn with. The widths are
+ * indexed by charcode, so the run is converted first; a character this game has
+ * no glyph for is refused by the encoder later and counted as nothing here. */
+static u32 dex_px(const u16 *text, u32 from, u32 to)
+{
+    mmo_charcode codes[512];
+    u8 utf16[512 * 2];
+    mmo_charcode_result r;
+    u32 len = 0, i, px = 0;
+
+    while (to > from && text[to - 1] == ' ')
+        to--;
+    for (i = from; i < to && len < 511; i++) {
+        utf16[len * 2] = (u8)text[i];
+        utf16[len * 2 + 1] = (u8)(text[i] >> 8);
+        len++;
+    }
+    r = mmo_utf16le_to_charcode(utf16, len * 2, codes,
+                                sizeof codes / sizeof codes[0]);
+    for (i = 0; i < (u32)r.written; i++) {
+        if (codes[i] < MMO_DEXFONT_GLYPHS)
+            px += MMO_DEXFONT_WIDTH[codes[i]];
+    }
+    return px;
+}
+
+/* g5_wrap, measured in pixels instead of characters. Same greedy rule on the
+ * same words, so the only difference between the two is what "too long" means,
+ * and for a variable width font in a 240 px box it is this one. */
+static u32 dex_wrap(const u16 *text, u32 n, u32 *breaks, u32 bcap)
+{
+    u32 lines = 1, i, line_from = 0, word_start = 0;
+    int in_word = 0;
+
+    for (i = 0; i <= n; i++) {
+        int space = i == n || text[i] == ' ';
+
+        if (!space) {
+            if (!in_word) {
+                in_word = 1;
+                word_start = i;
+            }
+            continue;
+        }
+        if (!in_word)
+            continue;
+        in_word = 0;
+        if (word_start == line_from)
+            continue;                    /* the line's first word always fits */
+        if (dex_px(text, line_from, i) > DEX_ENTRY_WIDTH_PX) {
+            if (lines - 1 < bcap)
+                breaks[lines - 1] = word_start;
+            lines++;
+            line_from = word_start;
+        }
+    }
+    return lines;
+}
+
+/* Black's height or weight string as this game writes the same value: the
+ * ASCII quotes swapped for the typographic pair the charmap draws, and thin
+ * spaces in front of it until the field is full. */
+static void dex_restyle(const u16 *text, u32 n, int field, msg *out, int species)
+{
+    u16 buf[64];
+    u32 at = 0, i;
+
+    if (n > (u32)field)
+        die("species %d's height or weight is %u glyphs on that cartridge and "
+            "this game's field is %d", species, n, field);
+    for (i = n; i < (u32)field; i++)
+        buf[at++] = DEX_THIN_SPACE;
+    for (i = 0; i < n; i++) {
+        u16 ch = text[i];
+
+        if (ch == '"')
+            ch = DEX_RIGHT_QUOTE;
+        buf[at++] = ch;
+    }
+    g5_encode_lines(buf, at, NULL, 1, out, species, 0);
+}
+
+/* One int array of the Pokedex data archive, grown and filled. */
+static blob dex_numbers(const u8 *member, const members *personal, int at_off,
+                        int last)
+{
+    blob out;
+    int i;
+
+    out.len = (u32)(last + 1) * 4;
+    out.p = xmalloc(out.len);
+    memset(out.p, 0, out.len);
+    memcpy(out.p, member, (size_t)DEX_ZUKAN_ROWS * 4);
+    for (i = 0; i <= last; i++) {
+        int species = mmo_dex_source_species(i);
+
+        if (species < 0)
+            continue;
+        if ((u32)species >= personal->n)
+            die("that cartridge's personal archive has no row %d", species);
+        {
+            const u8 *row = personal->m[species].p;
+            u16 v = (u16)(row[at_off] | (row[at_off + 1] << 8));
+
+            out.p[i * 4 + 0] = (u8)v;
+            out.p[i * 4 + 1] = (u8)(v >> 8);
+            out.p[i * 4 + 2] = 0;
+            out.p[i * 4 + 3] = 0;
+        }
+    }
+    return out;
+}
+
+/* ------------------------------------------------------- the 45 sort lists
+ *
+ * The dex search screen's own lists: alphabetical, the four stat orders, nine
+ * letter groups, seventeen types and fourteen body shapes, at NUMSTATFILES plus
+ * the PDSI index. Every one is rebuilt WHOLE rather than appended to, because a
+ * sorted list with rows stuck on the end is not sorted; tools/portdex.py holds
+ * each rule to the member this game ships by rebuilding it from this game's own
+ * 493 alone.
+ *
+ * The rules, all measured rather than assumed: the name sort is on the DECODED
+ * text and not on charcodes (the hyphen in HO-OH sorts before a letter, which it
+ * does not in charcode order, so the names are compared as UTF-8); a stat sort
+ * breaks ties by species number; a letter group is filtered then sorted by name;
+ * a type or shape list is in species order. The type buttons skip the unused ???
+ * this game numbers 9, so everything from Fire up is one higher on its side.
+ */
+#define SORT_ALPHABETICAL 13
+#define SORT_HEAVIEST     14
+#define SORT_LIGHTEST     15
+#define SORT_TALLEST      16
+#define SORT_SMALLEST     17
+#define SORT_LETTER_FIRST 18
+#define LETTER_GROUPS     9
+#define SORT_TYPE_FIRST   27
+#define TYPE_LISTS        17
+#define TYPE_MYSTERY      9
+#define SORT_SHAPE_FIRST  44
+#define SHAPE_LISTS       14
+/* A ported species has no body shape anywhere: not in Black's personal entry
+ * (no byte in the 60 reproduces this game's partition, swept) and in no Gen 5
+ * table this fill can read. The owner's call is the engine's default for a value
+ * that does not exist, which is 0. A default, marked as one. */
+#define SHAPE_DEFAULT     0
+/* The size comparison screen's eight arrays, one short a species: where the
+ * trainer and the animal stand and how big each is drawn, for a male and a
+ * female trainer. Gen 5 has no such screen and none of the eight is a function
+ * of the height (measured), so a ported species borrows the row of the species
+ * this game already draws at the nearest height, ties to the lower id. Leaving
+ * them zero draws nothing at all, on a screen the list now reaches. */
+#define COMPARISON_FIRST  3
+#define COMPARISON_LISTS  8
+#define DEX_TYPE1_AT      6
+#define DEX_TYPE2_AT      7
+#define DEX_NAME_CHARS    16
+
+static const char *const DEX_LETTER_GROUPS[LETTER_GROUPS] = {
+    "ABC", "DEF", "GHI", "JKL", "MNO", "PQR", "STU", "VWX", "YZ"
+};
+
+typedef struct {
+    int species;
+    /* The number this species is shown under, which is what every list orders
+     * by: the species itself for all but Victini and Snivy, who are national
+     * 494 and 495 and carry 650 and 651 in here. */
+    int national;
+    char name[DEX_NAME_CHARS * 4];
+    int height;
+    int weight;
+    int type1;
+    int type2;
+    int shape;
+} dex_fact;
+
+/* Defined with the name-bank fill further down; the sort key is the entry that
+ * fill produces, so this reaches forward to it rather than spelling the rule
+ * out a second time. */
+static void encode_name(const msg *from, msg *out, int species);
+
+static u16 struct_u16(const u8 *p, int at)
+{
+    return (u16)(p[at] | (p[at + 1] << 8));
+}
+
+static int dex_cmp_name(const void *a, const void *b)
+{
+    const dex_fact *x = a, *y = b;
+    int c = strcmp(x->name, y->name);
+
+    return c != 0 ? c : x->national - y->national;
+}
+
+static int dex_cmp_species(const void *a, const void *b)
+{
+    return ((const dex_fact *)a)->national - ((const dex_fact *)b)->national;
+}
+
+static int dex_cmp_heavy(const void *a, const void *b)
+{
+    const dex_fact *x = a, *y = b;
+
+    return x->weight != y->weight ? y->weight - x->weight : x->national - y->national;
+}
+
+static int dex_cmp_light(const void *a, const void *b)
+{
+    const dex_fact *x = a, *y = b;
+
+    return x->weight != y->weight ? x->weight - y->weight : x->national - y->national;
+}
+
+static int dex_cmp_tall(const void *a, const void *b)
+{
+    const dex_fact *x = a, *y = b;
+
+    return x->height != y->height ? y->height - x->height : x->national - y->national;
+}
+
+static int dex_cmp_small(const void *a, const void *b)
+{
+    const dex_fact *x = a, *y = b;
+
+    return x->height != y->height ? x->height - y->height : x->national - y->national;
+}
+
+/* One list out of the facts, filtered and ordered, written as u16. */
+static void dex_write_list(const char *dir, int member, const dex_fact *facts,
+                           int n, int (*keep)(const dex_fact *, int), int arg,
+                           int (*order)(const void *, const void *))
+{
+    dex_fact *pool = xmalloc((size_t)n * sizeof *pool);
+    u8 *out;
+    int i, k = 0;
+
+    for (i = 0; i < n; i++) {
+        if (keep == NULL || keep(&facts[i], arg))
+            pool[k++] = facts[i];
+    }
+    qsort(pool, (size_t)k, sizeof *pool, order);
+    out = xmalloc((size_t)k * 2);
+    for (i = 0; i < k; i++) {
+        out[i * 2] = (u8)pool[i].species;
+        out[i * 2 + 1] = (u8)(pool[i].species >> 8);
+    }
+    write_member(dir, member, out, (u32)k * 2);
+    free(out);
+    free(pool);
+}
+
+static int dex_keep_all(const dex_fact *f, int arg)
+{
+    (void)f;
+    (void)arg;
+    return 1;
+}
+
+static int dex_keep_letter(const dex_fact *f, int group)
+{
+    return f->name[0] != '\0'
+        && strchr(DEX_LETTER_GROUPS[group], f->name[0]) != NULL;
+}
+
+static int dex_keep_type(const dex_fact *f, int want)
+{
+    return f->type1 == want || f->type2 == want;
+}
+
+static int dex_keep_shape(const dex_fact *f, int shape)
+{
+    return f->shape == shape;
+}
+
+/* One species' name as UTF-8, which is what the sort compares. */
+static void dex_name_utf8(const msg *entry, char *out, size_t cap)
+{
+    mmo_charcode codes[DEX_NAME_CHARS * 2];
+    u32 n = 0, i;
+
+    out[0] = '\0';
+    for (i = 0; i + 1 < entry->n && n < (u32)(DEX_NAME_CHARS * 2 - 1); i++) {
+        if (entry->c[i] != 0)
+            codes[n++] = entry->c[i];
+    }
+    codes[n] = MMO_CHAR_EOS;
+    mmo_charcode_to_utf8(codes, out, cap);
+}
+
+int mmo_speciescompose_pokedex(const char *bw_rom, const char *pt_rom,
+                               const char *pkg,
+                               void (*note)(void *ud, const char *line),
+                               void *ud, char *err, size_t errcap)
+{
+    blob rom, pt, text_arc, msg_arc, zukan_arc, out;
+    members text, msgs, zukan, personal, pers_arc_members;
+    blob pers_arc;
+    bank g5h, g5w, g5c, g5e, height, weight, category, entry;
+    char dmsg[1088], dzk[1088], line[192];
+    int i, last = MMO_PORTED_SNIVY_ENGINE_ID;
+    jmp_buf jb;
+
+    if (err != NULL && errcap > 0)
+        err[0] = '\0';
+    if (setjmp(jb) != 0)
+        return -1;
+    mmo_nitro_catch(&jb, err, errcap);
+
+    if (bw_rom == NULL || bw_rom[0] == '\0')
+        die("that fill needs a Black or White cartridge");
+    if (pt_rom == NULL || pt_rom[0] == '\0')
+        die("that fill needs your own Platinum cartridge too: the Pokedex banks "
+            "it grows are this game's own");
+    if (pkg == NULL || pkg[0] == '\0')
+        die("that fill has no package to write into");
+
+    rom = read_file(bw_rom);
+    text_arc = mmo_nitro_file(rom, SRC_TEXT, "that file",
+                              "it is not a Black or White cartridge");
+    text = narc_members(text_arc, SRC_TEXT);
+    if (text.n <= SRC_TEXT_DEX_WEIGHT)
+        die("that cartridge's text archive has no member %d",
+            SRC_TEXT_DEX_WEIGHT);
+    g5h = g5_text(text.m[SRC_TEXT_DEX_HEIGHT], "that cartridge's heights");
+    g5w = g5_text(text.m[SRC_TEXT_DEX_WEIGHT], "that cartridge's weights");
+    g5c = g5_text(text.m[SRC_TEXT_DEX_CATEGORY], "that cartridge's categories");
+    g5e = g5_text(text.m[SRC_TEXT_DEX_ENTRY], "that cartridge's dex entries");
+    pers_arc = mmo_nitro_file(rom, SRC_PERSONAL, "that file",
+                              "it is not a Black or White cartridge");
+    pers_arc_members = narc_members(pers_arc, SRC_PERSONAL);
+    personal = pers_arc_members;
+
+    pt = read_file(pt_rom);
+    msg_arc = mmo_nitro_file(pt, DST_MESSAGE, "that Platinum file",
+                             "it is not a Platinum cartridge");
+    zukan_arc = mmo_nitro_file(pt, DST_ZUKAN, "that Platinum file",
+                               "it is not a Platinum cartridge");
+    msgs = narc_members(msg_arc, DST_MESSAGE);
+    zukan = narc_members(zukan_arc, DST_ZUKAN);
+    if (msgs.n <= BANK_DEX_CATEGORY)
+        die("your Platinum's message archive has no bank %d", BANK_DEX_CATEGORY);
+    if (zukan.n <= ZUKAN_WEIGHT_MEMBER
+        || zukan.m[ZUKAN_HEIGHT_MEMBER].len != DEX_ZUKAN_ROWS * 4
+        || zukan.m[ZUKAN_WEIGHT_MEMBER].len != DEX_ZUKAN_ROWS * 4)
+        die("your Platinum's Pokedex data archive is not the shape this fill is "
+            "built on");
+    height = msg_read(msgs.m[BANK_DEX_HEIGHT], "the height bank");
+    weight = msg_read(msgs.m[BANK_DEX_WEIGHT], "the weight bank");
+    category = msg_read(msgs.m[BANK_DEX_CATEGORY], "the category bank");
+    entry = msg_read(msgs.m[BANK_DEX_ENTRY], "the dex entry bank");
+    if ((int)height.n != DEX_BANK_ENTRIES || (int)weight.n != DEX_BANK_ENTRIES
+        || (int)category.n != DEX_BANK_ENTRIES || (int)entry.n != DEX_BANK_ENTRIES)
+        die("your Platinum's Pokedex banks hold %u, %u, %u and %u entries and "
+            "this fill is built on %d", height.n, weight.n, category.n, entry.n,
+            DEX_BANK_ENTRIES);
+    bank_holds(&height, msgs.m[BANK_DEX_HEIGHT], BANK_DEX_HEIGHT);
+    bank_holds(&weight, msgs.m[BANK_DEX_WEIGHT], BANK_DEX_WEIGHT);
+    bank_holds(&category, msgs.m[BANK_DEX_CATEGORY], BANK_DEX_CATEGORY);
+    bank_holds(&entry, msgs.m[BANK_DEX_ENTRY], BANK_DEX_ENTRY);
+
+    if (note != NULL)
+        note(ud, "Writing the Pokedex entries your cartridge adds...");
+    narc_dir(dmsg, sizeof dmsg, pkg, DST_MESSAGE);
+    narc_dir(dzk, sizeof dzk, pkg, DST_ZUKAN);
+
+    out = dex_numbers(zukan.m[ZUKAN_HEIGHT_MEMBER].p, &personal, DEX_HEIGHT_AT, last);
+    write_member(dzk, ZUKAN_HEIGHT_MEMBER, out.p, out.len);
+    free(out.p);
+    out = dex_numbers(zukan.m[ZUKAN_WEIGHT_MEMBER].p, &personal, DEX_WEIGHT_AT, last);
+    write_member(dzk, ZUKAN_WEIGHT_MEMBER, out.p, out.len);
+    free(out.p);
+
+    /* And the order the screen walks. The ported species go on in NATIONAL
+     * order, which is not the order they are stored in: Victini and Snivy are
+     * national 494 and 495 and come straight after this game's own 493, even
+     * though the ids they carry in here are past Genesect. */
+    if (zukan.n <= ZUKAN_NATIONAL_MEMBER
+        || zukan.m[ZUKAN_NATIONAL_MEMBER].len != ZUKAN_NATIONAL_ROWS * 2)
+        die("your Platinum's national dex list is %u bytes and this fill is "
+            "built on %d", zukan.m[ZUKAN_NATIONAL_MEMBER].len,
+            ZUKAN_NATIONAL_ROWS * 2);
+    {
+        int ported = 0, k;
+        u32 n;
+
+        for (k = 0; k <= last; k++) {
+            if (mmo_dex_source_species(k) >= 0)
+                ported++;
+        }
+        n = (u32)(ZUKAN_NATIONAL_ROWS + ported);
+        out.len = n * 2;
+        out.p = xmalloc(out.len);
+        memcpy(out.p, zukan.m[ZUKAN_NATIONAL_MEMBER].p, ZUKAN_NATIONAL_ROWS * 2);
+        n = ZUKAN_NATIONAL_ROWS;
+        out.p[n * 2] = (u8)MMO_PORTED_VICTINI_ENGINE_ID;
+        out.p[n * 2 + 1] = (u8)(MMO_PORTED_VICTINI_ENGINE_ID >> 8);
+        n++;
+        out.p[n * 2] = (u8)MMO_PORTED_SNIVY_ENGINE_ID;
+        out.p[n * 2 + 1] = (u8)(MMO_PORTED_SNIVY_ENGINE_ID >> 8);
+        n++;
+        for (k = MMO_PORTED_BAD_EGG_ID + 1; k <= MMO_PORTED_LAST; k++) {
+            out.p[n * 2] = (u8)k;
+            out.p[n * 2 + 1] = (u8)(k >> 8);
+            n++;
+        }
+        write_member(dzk, ZUKAN_NATIONAL_MEMBER, out.p, out.len);
+        free(out.p);
+    }
+
+    /* The size comparison rows, borrowed from the nearest height. */
+    {
+        int index, k, sp;
+
+        for (index = 0; index < COMPARISON_LISTS; index++) {
+            const blob *src = &zukan.m[COMPARISON_FIRST + index];
+            u32 n = (u32)(last + 1);
+
+            if (src->len != (u32)DEX_ZUKAN_ROWS * 2)
+                die("your Platinum's comparison member %d is %u bytes and this "
+                    "fill is built on %d", COMPARISON_FIRST + index, src->len,
+                    DEX_ZUKAN_ROWS * 2);
+            out.len = n * 2;
+            out.p = xmalloc(out.len);
+            memset(out.p, 0, out.len);
+            memcpy(out.p, src->p, src->len);
+            for (sp = 0; sp <= last; sp++) {
+                int species = mmo_dex_source_species(sp);
+                int want, best = 1, bestd = -1;
+
+                if (species < 0)
+                    continue;
+                want = (int)struct_u16(personal.m[species].p, DEX_HEIGHT_AT);
+                for (k = 1; k < DEX_ZUKAN_ROWS; k++) {
+                    int mine = (int)(zukan.m[ZUKAN_HEIGHT_MEMBER].p[k * 4]
+                        | (zukan.m[ZUKAN_HEIGHT_MEMBER].p[k * 4 + 1] << 8));
+                    int d = mine > want ? mine - want : want - mine;
+
+                    if (bestd < 0 || d < bestd) {
+                        bestd = d;
+                        best = k;
+                    }
+                }
+                out.p[sp * 2] = src->p[best * 2];
+                out.p[sp * 2 + 1] = src->p[best * 2 + 1];
+            }
+            write_member(dzk, COMPARISON_FIRST + index, out.p, out.len);
+            free(out.p);
+        }
+    }
+
+    /* And the 45 sort and filter lists over exactly the species that list now
+     * names, rebuilt whole. */
+    {
+        blob pt_pers_arc = mmo_nitro_file(pt, DST_PERSONAL, "that Platinum file",
+                                          "it is not a Platinum cartridge");
+        members pt_pers = narc_members(pt_pers_arc, DST_PERSONAL);
+        bank ptnames = msg_read(msgs.m[BANK_NAMES], "the species name bank");
+        bank g5names = g5_text(text.m[SRC_TEXT_NAMES], "that cartridge's names");
+        dex_fact *facts = xmalloc((size_t)(ZUKAN_NATIONAL_ROWS + 256) * sizeof *facts);
+        int n = 0, k, sp;
+
+        for (sp = 1; sp <= ZUKAN_NATIONAL_ROWS; sp++) {
+            dex_fact *f = &facts[n++];
+
+            f->species = sp;
+            f->national = sp;
+            dex_name_utf8(&ptnames.e[sp], f->name, sizeof f->name);
+            f->height = (int)(zukan.m[ZUKAN_HEIGHT_MEMBER].p[sp * 4]
+                | (zukan.m[ZUKAN_HEIGHT_MEMBER].p[sp * 4 + 1] << 8));
+            f->weight = (int)(zukan.m[ZUKAN_WEIGHT_MEMBER].p[sp * 4]
+                | (zukan.m[ZUKAN_WEIGHT_MEMBER].p[sp * 4 + 1] << 8));
+            f->type1 = pt_pers.m[sp].p[DEX_TYPE1_AT];
+            f->type2 = pt_pers.m[sp].p[DEX_TYPE2_AT];
+            f->shape = SHAPE_DEFAULT;
+        }
+        /* This game's own shapes, read back off the lists that are the only
+         * place it states them. */
+        for (k = 0; k < SHAPE_LISTS; k++) {
+            const blob *m = &zukan.m[SORT_SHAPE_FIRST + k];
+            u32 q;
+
+            for (q = 0; q + 1 < m->len; q += 2) {
+                int id = m->p[q] | (m->p[q + 1] << 8);
+
+                if (id >= 1 && id <= ZUKAN_NATIONAL_ROWS)
+                    facts[id - 1].shape = k;
+            }
+        }
+        for (sp = 0; sp <= last; sp++) {
+            int species = mmo_dex_source_species(sp);
+            dex_fact *f;
+
+            if (species < 0)
+                continue;
+            f = &facts[n++];
+            f->species = sp;
+            /* mmo_dex_source_species already IS this translation: the
+             * species to read on Black for an engine id is that species'
+             * national number. The launcher does not link species_port.c. */
+            f->national = species;
+            /* Through encode_name, so the sort key is the entry the name bank
+             * will actually hold: uppercased, and in this game's charcodes
+             * rather than the cartridge's. Black spells them Accelgor and this
+             * game spells every species ACCELGOR. */
+            {
+                msg named;
+
+                encode_name(&g5names.e[species], &named, species);
+                dex_name_utf8(&named, f->name, sizeof f->name);
+                free(named.c);
+            }
+            f->height = (int)struct_u16(personal.m[species].p, DEX_HEIGHT_AT);
+            f->weight = (int)struct_u16(personal.m[species].p, DEX_WEIGHT_AT);
+            f->type1 = server_type(personal.m[species].p[DEX_TYPE1_AT]);
+            f->type2 = server_type(personal.m[species].p[DEX_TYPE2_AT]);
+            f->shape = SHAPE_DEFAULT;
+        }
+
+        dex_write_list(dzk, SORT_ALPHABETICAL, facts, n, NULL, 0, dex_cmp_name);
+        dex_write_list(dzk, SORT_HEAVIEST, facts, n, NULL, 0, dex_cmp_heavy);
+        dex_write_list(dzk, SORT_LIGHTEST, facts, n, NULL, 0, dex_cmp_light);
+        dex_write_list(dzk, SORT_TALLEST, facts, n, NULL, 0, dex_cmp_tall);
+        dex_write_list(dzk, SORT_SMALLEST, facts, n, NULL, 0, dex_cmp_small);
+        for (k = 0; k < LETTER_GROUPS; k++)
+            dex_write_list(dzk, SORT_LETTER_FIRST + k, facts, n, dex_keep_letter,
+                           k, dex_cmp_name);
+        for (k = 0; k < TYPE_LISTS; k++)
+            dex_write_list(dzk, SORT_TYPE_FIRST + k, facts, n, dex_keep_type,
+                           k < TYPE_MYSTERY ? k : k + 1, dex_cmp_species);
+        for (k = 0; k < SHAPE_LISTS; k++)
+            dex_write_list(dzk, SORT_SHAPE_FIRST + k, facts, n, dex_keep_shape,
+                           k, dex_cmp_species);
+
+        free(facts);
+        bank_free(&ptnames);
+        bank_free(&g5names);
+        free(pt_pers.m);
+        free(pt_pers_arc.p);
+        (void)dex_keep_all;
+    }
+
+    {
+        msg *gh = xmalloc((size_t)(last + 1) * sizeof *gh);
+        msg *gw = xmalloc((size_t)(last + 1) * sizeof *gw);
+        msg *gc = xmalloc((size_t)(last + 1) * sizeof *gc);
+        msg *ge = xmalloc((size_t)(last + 1) * sizeof *ge);
+        u16 blankbuf[1];
+        u32 written = 0;
+
+        for (i = 0; i < (int)height.n; i++) {
+            gh[i] = height.e[i];
+            gw[i] = weight.e[i];
+            gc[i] = category.e[i];
+            ge[i] = entry.e[i];
+        }
+        for (i = (int)height.n; i <= last; i++) {
+            g5_encode_lines(blankbuf, 0, NULL, 1, &gh[i], i, 0);
+            g5_encode_lines(blankbuf, 0, NULL, 1, &gw[i], i, 0);
+            g5_encode_lines(blankbuf, 0, NULL, 1, &gc[i], i, 0);
+            g5_encode_lines(blankbuf, 0, NULL, 1, &ge[i], i, 0);
+        }
+        for (i = 0; i <= last; i++) {
+            int species = mmo_dex_source_species(i);
+            u16 buf[512];
+            u32 breaks[8], lines, n;
+
+            if (species < 0)
+                continue;
+            if ((u32)species >= g5h.n || (u32)species >= g5w.n
+                || (u32)species >= g5c.n || (u32)species >= g5e.n)
+                die("that cartridge says nothing about species %d", species);
+
+            n = dex_text_copy(&g5h.e[species], buf, sizeof buf / sizeof buf[0]);
+            free(gh[i].c);
+            dex_restyle(buf, n, DEX_HEIGHT_FIELD, &gh[i], i);
+            n = dex_text_copy(&g5w.e[species], buf, sizeof buf / sizeof buf[0]);
+            free(gw[i].c);
+            dex_restyle(buf, n, DEX_WEIGHT_FIELD, &gw[i], i);
+
+            n = dex_text_copy(&g5c.e[species], buf, sizeof buf / sizeof buf[0]);
+            free(gc[i].c);
+            g5_encode_lines(buf, n, NULL, 1, &gc[i], i, 0);
+
+            n = dex_text_copy(&g5e.e[species], buf, sizeof buf / sizeof buf[0]);
+            lines = dex_wrap(buf, n, breaks, sizeof breaks / sizeof breaks[0]);
+            if (lines > DEX_ENTRY_LINES)
+                die("species %d's dex entry needs %u lines and this game's box "
+                    "holds %d", i, lines, DEX_ENTRY_LINES);
+            free(ge[i].c);
+            g5_encode_lines(buf, n, breaks, lines, &ge[i], i, 0);
+            written++;
+        }
+        free(height.e);
+        free(weight.e);
+        free(category.e);
+        free(entry.e);
+        height.e = gh;
+        weight.e = gw;
+        category.e = gc;
+        entry.e = ge;
+        height.n = weight.n = category.n = entry.n = (u32)last + 1;
+
+        out = msg_write(&height);
+        write_member(dmsg, BANK_DEX_HEIGHT, out.p, out.len);
+        free(out.p);
+        out = msg_write(&weight);
+        write_member(dmsg, BANK_DEX_WEIGHT, out.p, out.len);
+        free(out.p);
+        out = msg_write(&category);
+        write_member(dmsg, BANK_DEX_CATEGORY, out.p, out.len);
+        free(out.p);
+        out = msg_write(&entry);
+        write_member(dmsg, BANK_DEX_ENTRY, out.p, out.len);
+        free(out.p);
+        if (note != NULL) {
+            snprintf(line, sizeof line, "%u Pokedex entries written, and the national list", written);
+            note(ud, line);
+        }
+    }
+
+    bank_free(&height);
+    bank_free(&weight);
+    bank_free(&category);
+    bank_free(&entry);
+    bank_free(&g5h);
+    bank_free(&g5w);
+    bank_free(&g5c);
+    bank_free(&g5e);
+    free(rom.p);
+    free(pt.p);
+    free(text_arc.p);
+    free(pers_arc.p);
+    free(msg_arc.p);
+    free(zukan_arc.p);
+    free(text.m);
+    free(pers_arc_members.m);
+    free(msgs.m);
+    free(zukan.m);
+    mmo_nitro_catch(NULL, NULL, 0);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ oracle */
 /* This game's own species archive, by the path its image keeps it at. */
 #define PT_PERSONAL "poketool/personal/pl_personal.narc"
@@ -2909,7 +3629,9 @@ int mmo_speciescompose_ensure(const mmo_launch_settings *s,
         || mmo_speciescompose_moves(bw_file, pt_file, pkg, note, ud, err,
                                     errcap) != 0
         || mmo_speciescompose_abilities(bw_file, pt_file, pkg, note, ud, err,
-                                        errcap) != 0)
+                                        errcap) != 0
+        || mmo_speciescompose_pokedex(bw_file, pt_file, pkg, note, ud, err,
+                                      errcap) != 0)
         return -1;
     /* And the cries, which are the same cartridge through the sound archive
      * rather than the sprite one -- one file beside the members rather than a

@@ -1,0 +1,52 @@
+--- a/src/applications/pokedex/pokedex_main.c
++++ b/src/applications/pokedex/pokedex_main.c
+@@ -632,24 +632,48 @@
+         window = PokedexMain_DisplayNameNumberNational(pokedexgraphicData->textMan, heapID, species);
+     }
+ 
+     return window;
+ }
+ 
++/* platrevamp: whether this species is one the Gen 5 port appends, and the national
++ * dex number to print for it (mods/platrevamp/src/platrevamp_pokedex.c). */
++extern int platrevamp_pokedex_ported(unsigned species);
++extern int platrevamp_pokedex_national_number(unsigned species);
++
+ Window *PokedexMain_DisplayNameNumberNational(PokedexTextManager *textMan, enum HeapID heapID, int species)
+ {
+     Window *window = PokedexTextManager_NewWindow(textMan, 15, 2);
+-    PokedexMain_DisplayNameNumberText(window, species, species, heapID);
++
++    /* platrevamp: the NUMBER is the species' own everywhere but two. Victini and
++     * Snivy are national 494 and 495 and live at 650 and 651 inside this engine,
++     * because 494 and 495 are its eggs (species_port.h), so printing the species
++     * would number them past Genesect. platrevamp_pokedex_national_number is that
++     * translation and is the identity for everything else. */
++    PokedexMain_DisplayNameNumberText(window,
++        platrevamp_pokedex_national_number((unsigned)species), species, heapID);
+ 
+     return window;
+ }
+ 
+ Window *PokedexMain_DisplayNameNumberLocal(PokedexTextManager *textMan, enum HeapID heapID, int species)
+ {
+     int dexNumber = Pokemon_SinnohDexNumber(species);
+ 
++    /* platrevamp: a ported species has no Sinnoh dex number and never will, so it
++     * is labelled with its national one here rather than with a zero and an
++     * assertion. This is reachable: the screen the game opens on a catch picks
++     * this label when the player has not been given the national dex yet, and
++     * a Unova species can be caught long before that. */
++    if (platrevamp_pokedex_ported((unsigned)species)) {
++        Window *nationalWindow = PokedexTextManager_NewWindow(textMan, 15, 2);
++
++        PokedexMain_DisplayNameNumberText(nationalWindow, species, species, heapID);
++        return nationalWindow;
++    }
++
+     if ((species != SPECIES_REGIROCK) && (species != SPECIES_REGICE) && (species != SPECIES_REGISTEEL)) {
+         GF_ASSERT(dexNumber > 0);
+     }
+ 
+     Window *window = PokedexTextManager_NewWindow(textMan, 15, 2);
+     PokedexMain_DisplayNameNumberText(window, dexNumber, species, heapID);

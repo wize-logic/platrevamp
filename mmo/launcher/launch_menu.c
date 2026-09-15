@@ -15,9 +15,10 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "ACCOUNT",      MMO_LAUNCH_ROW_TEXT   },
     { "PASSWORD",     MMO_LAUNCH_ROW_SECRET },
     { "CARTRIDGES",   MMO_LAUNCH_ROW_TEXT   },
-    { "PACING",       MMO_LAUNCH_ROW_CHOICE },
     { "OVERWORLD",    MMO_LAUNCH_ROW_CHOICE },
     { "LIGHTING",     MMO_LAUNCH_ROW_CHOICE },
+    { "LAMPS",        MMO_LAUNCH_ROW_CHOICE },
+    { "WATER",        MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
     { "LAYOUT",       MMO_LAUNCH_ROW_CHOICE },
@@ -80,9 +81,6 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     mmo_launch_settings *s = m->set;
 
     switch (r) {
-    case MMO_LAUNCH_R_PACE:
-        s->pace = wrap(s->pace, MMO_PACE_N, dir);
-        break;
     case MMO_LAUNCH_R_FIELD_HZ:
         s->field_hz = wrap(s->field_hz, MMO_FIELD_HZ_N, dir);
         break;
@@ -114,6 +112,8 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     case MMO_LAUNCH_R_BUTTONS:
         s->button_mode = wrap(s->button_mode, MMO_BUTTON_N, dir);
         break;
+    case MMO_LAUNCH_R_LAMPS:      s->lamps = !s->lamps; break;
+    case MMO_LAUNCH_R_WATER:      s->water = !s->water; break;
     case MMO_LAUNCH_R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
     case MMO_LAUNCH_R_AUDIO:      s->audio = !s->audio; break;
     case MMO_LAUNCH_R_DISCORD:    s->discord = !s->discord; break;
@@ -165,14 +165,20 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_ROM:
         return s->rom[0] != '\0' ? s->rom
                                  : "(none: Platinum, Heart Gold and Black)";
-    case MMO_LAUNCH_R_PACE:
-        return s->pace == MMO_PACE_UNLIMITED ? "UNLIMITED"
-                                             : "CONSOLE RATE (60 FPS)";
     case MMO_LAUNCH_R_FIELD_HZ:
         return s->field_hz == MMO_FIELD_HZ_60 ? "60 FPS" : "30 FPS (CONSOLE)";
     case MMO_LAUNCH_R_LIGHT:
         return s->light == MMO_LIGHT_FULL ? "PER PIXEL + SHADOWS"
              : s->light == MMO_LIGHT_SOFT ? "PER PIXEL" : "DS (VANILLA)";
+    /* Both read OFF at vanilla whatever they hold, because that is what
+     * they draw there: the producer that draws them is not the one the
+     * row above asked for. */
+    case MMO_LAUNCH_R_LAMPS:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->lamps ? "ON" : "OFF";
+    case MMO_LAUNCH_R_WATER:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->water ? "ON" : "OFF";
     case MMO_LAUNCH_R_SCALE:
         if (s->scale == MMO_LAUNCH_SCALE_AUTO) return "AUTO";
         snprintf(scratch, cap, "%dX", s->scale);

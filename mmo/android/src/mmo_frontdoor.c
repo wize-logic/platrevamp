@@ -88,6 +88,25 @@ struct fd_settings {
     int touch_size;    /* 60..140, percent */
     int soundtrack;    /* 0 platinum, 1 heartgold, 2 blackwhite */
     /*
+     * How the 3D layer is lit, and the two things the lit producer draws
+     * newest -- the desktop's `light`, `lamps` and `water` (mmo/SETTINGS.md).
+     *
+     * A ROW HERE FOR THE REASON THE DESKTOP HAS ONE AND THEN SOME: this is
+     * the device that has to pay for it. The RG556 holds 60 at hd3d 2, and
+     * the sun's shadow, the map's lamps and the water's sparkle are all
+     * drawn on top of that -- so the player who wants the frame back needs
+     * somewhere to say so, and until now there was nowhere on the glass.
+     *
+     * Unlike the desktop, NOTHING HERE TURNS THE PRODUCER OFF. gl is also
+     * keep mode on this device (the 3D layer stays on the GPU as an
+     * EGLImage instead of landing in the rows), so it is faster than the
+     * rasterizer whatever the lighting says, and mmo_android_main.c asks
+     * for it on its own terms. `vanilla` here means the lit program is not
+     * used; it does not mean the readback comes back.
+     */
+    int light;         /* 0 vanilla, 1 soft, 2 full */
+    int lamps, water;  /* 1 on; nothing at vanilla */
+    /*
      * Whether this install walks into Johto and Kanto: the `hgss` world
      * package, named or not named.
      *
@@ -295,8 +314,8 @@ static SDL_Texture *fd_texture(SDL_Renderer *ren, const char *dir,
 /*
  * launcher.cfg beside the token, in the DESKTOP FILE'S OWN KEYS, so either
  * file reads as the other: user, camera-distance, hd3d, viewport, filter,
- * render-scale, layout, music, sfx, button-mode -- plus `ui-scale`, which
- * only the device has. The defaults are mmo_launch_defaults' (camera 130 --
+ * render-scale, layout, light, lamps, water, music, sfx, button-mode --
+ * plus `ui-scale`, which only the device has. The defaults are mmo_launch_defaults' (camera 130 --
  * retail's own per-map distance is 100 and the desktop stands the field
  * camera farther out for everybody; a device with no file must match the
  * desktop with no file).
@@ -319,6 +338,8 @@ static const char *const fd_touch[3]   = { "off", "auto", "on" };
 static const char *const fd_tracks[3]  = { "platinum", "heartgold",
                                            "blackwhite" };
 static const char *const fd_track_pkg[3] = { "pt", "hg", "bw" };
+/* launch_plan.c's spelling, because the two files read as each other. */
+static const char *const fd_lights[3]  = { "vanilla", "soft", "full" };
 
 static void fd_settings_defaults(struct fd_settings *s)
 {
@@ -337,6 +358,9 @@ static void fd_settings_defaults(struct fd_settings *s)
     s->sfx = 100;
     s->button = 0;
     s->world = 0;              /* Sinnoh only, until somebody says otherwise */
+    s->light = 2;              /* full, as the desktop's front door defaults */
+    s->lamps = 1;
+    s->water = 1;
     /* THE TWO ROWS THAT ARE THE DEVICE'S TO DEFAULT. hd3d 2 and ui-scale 2
      * above are the RG556's measured answers and stood for every device;
      * now the panel's rows and density and the cores' count and class set
@@ -522,6 +546,15 @@ static void fd_settings_load(struct fd_settings *s)
             s->button = fd_name_index(fd_buttons, 3, sp + 1, 0);
         else if (strcmp(line, "world") == 0)
             s->world = strcmp(sp + 1, "hgss") == 0;
+        else if (strcmp(line, "light") == 0)
+            s->light = fd_name_index(fd_lights, 3, sp + 1, 2);
+        else if (strcmp(line, "lamps") == 0)
+            s->lamps = fd_clampi(atoi(sp + 1), 0, 1);
+        else if (strcmp(line, "water") == 0)
+            s->water = fd_clampi(atoi(sp + 1), 0, 1);
+        /* `pace` joins camera-distance and sound as a key read as nothing:
+         * the desktop retired the row on 2026-09-14 because a run above the
+         * console's rate overruns the audio ring. */
     }
     fclose(f);
 }
@@ -569,6 +602,9 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "music %d\n", s->music);
     fprintf(f, "sfx %d\n", s->sfx);
     fprintf(f, "button-mode %s\n", fd_buttons[s->button]);
+    fprintf(f, "light %s\n", fd_lights[fd_clampi(s->light, 0, 2)]);
+    fprintf(f, "lamps %d\n", s->lamps ? 1 : 0);
+    fprintf(f, "water %d\n", s->water ? 1 : 0);
     if (s->rom[0] != '\0')
         fprintf(f, "rom %s\n", s->rom);
     if (s->rom_hg[0] != '\0')
@@ -972,6 +1008,13 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     setenv("PC_AUDIO_RATE", "48000", 0);
     setenv("PC_AUDIO_INTERP", "cubic", 0);
     setenv("PC_ASPECT", s.viewport ? "native" : "auto", 0);
+    /* The lighting row, and the two the lit producer draws. NOT PC_GPU3D:
+     * gl is keep mode on this device and mmo_android_main.c asks for it on
+     * its own terms, so the DS's lighting here is the lit program standing
+     * down rather than the readback coming back (the struct says why). */
+    setenv("PC_GPU3D_LIGHT", fd_lights[fd_clampi(s.light, 0, 2)], 0);
+    setenv("PC_GPU3D_LAMPS", s.lamps ? "1" : "0", 0);
+    setenv("PC_GPU3D_WATER", s.water ? "1" : "0", 0);
     snprintf(buf, sizeof buf, "%d", s.music);
     setenv("PLATREVAMP_MUSIC", buf, 0);
     snprintf(buf, sizeof buf, "%d", s.sfx);
@@ -1424,7 +1467,7 @@ struct fd_vrects {
  * output, retired the same way on 2026-09-07: every session mixes at 48,000
  * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */
-#define FD_SROWS 14
+#define FD_SROWS 17
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
@@ -1447,12 +1490,36 @@ struct fd_srects {
  */
 static void fd_slayout(int sw, int sh, struct fd_srects *o)
 {
-    int ww = 460, pitch = 34, rowh, step, wh;
+    const int colw = 460, gap = 16;
+    int cols = 1, percol = FD_SROWS, ww = colw, pitch = 34, rowh, step, wh;
     int avail = sh - 8;
     int wx, wy, i;
 
-    if (52 + FD_SROWS * pitch + 56 > avail)
-        pitch = (avail - 52 - 56) / (FD_SROWS > 0 ? FD_SROWS : 1);
+    /*
+     * TWO COLUMNS WHEN ONE WOULD HAVE TO CRAMP AND THE GLASS IS WIDE
+     * ENOUGH TO HOLD THEM. This face is portrait-shaped on a landscape
+     * handheld: 460 of the RG556's 960 logical columns, with the other
+     * half empty, while the rows underneath compress to fit the height.
+     * The lighting rows made that plain -- seventeen rows took the
+     * steppers from 24 logical pixels to 18, about 2.3 mm of glass on a
+     * face that takes nothing but taps.
+     *
+     * So the width gives way before the height does. The gate is the
+     * whole of the second column plus the margin, never a narrower one: a
+     * column under 460 leaves the labels fighting the 224 the value and
+     * its steppers need, and "UI scale (next start)" is the one that
+     * loses. A device that cannot hold two keeps exactly the layout it
+     * has today -- with cols at 1 every line below is the arithmetic that
+     * was here before, unchanged.
+     */
+    if (52 + FD_SROWS * pitch + 56 > avail && sw >= colw * 2 + gap + 24) {
+        cols = 2;
+        percol = (FD_SROWS + 1) / 2;
+        ww = colw * 2 + gap;
+    }
+
+    if (52 + percol * pitch + 56 > avail)
+        pitch = (avail - 52 - 56) / (percol > 0 ? percol : 1);
     if (pitch > 34)
         pitch = 34;
     /*
@@ -1492,7 +1559,7 @@ static void fd_slayout(int sw, int sh, struct fd_srects *o)
     step = rowh - 2;
     if (step < 8)
         step = 8;
-    wh = 52 + FD_SROWS * pitch + 56;
+    wh = 52 + percol * pitch + 56;
     wx = (sw - ww) / 2;
     wy = (sh - wh) / 2;
 
@@ -1500,16 +1567,20 @@ static void fd_slayout(int sw, int sh, struct fd_srects *o)
         wy = 4;
     o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
     for (i = 0; i < FD_SROWS; i++) {
-        int ry = wy + 46 + i * pitch;
+        /* Down the first column and then the second, so the rows that
+         * belong together stay together; at one column this is i and 0,
+         * which is where it started. */
+        int cx = wx + (i / percol) * (colw + gap);
+        int ry = wy + 46 + (i % percol) * pitch;
 
-        o->row[i] = (struct platrevamp_rect){ wx + 16, ry, ww - 32, rowh };
+        o->row[i] = (struct platrevamp_rect){ cx + 16, ry, colw - 32, rowh };
         /* 224 between the steppers, not 176: the 3D row's caption grew
          * to "AUTO (SD, measured)", which the old cell clipped at ui 2.
          * The longest label, "UI scale (next start)", still ends well
          * short of the down stepper. */
-        o->dec[i] = (struct platrevamp_rect){ wx + ww - 16 - 224, ry + 1, step,
+        o->dec[i] = (struct platrevamp_rect){ cx + colw - 16 - 224, ry + 1, step,
                                            step };
-        o->inc[i] = (struct platrevamp_rect){ wx + ww - 16 - step, ry + 1, step,
+        o->inc[i] = (struct platrevamp_rect){ cx + colw - 16 - step, ry + 1, step,
                                            step };
     }
     o->done_b = (struct platrevamp_rect){ wx + ww - 16 - 120,
@@ -1521,22 +1592,34 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
 {
     switch (i) {
     case 0: fd_hd3d_caption(s, out, cap); break;
-    case 1: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
-    case 2: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
-    case 3: snprintf(out, cap, "%dx", s->rs); break;
-    case 4: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
-    case 5: snprintf(out, cap, "%dx", s->ui_scale); break;
-    case 6: snprintf(out, cap, "%d", s->music); break;
-    case 7: snprintf(out, cap, "%d", s->sfx); break;
+    case 1: snprintf(out, cap, "%s",
+                     s->light == 2 ? "per pixel + shadows"
+                     : s->light == 1 ? "per pixel" : "DS"); break;
+    /* Both say what they DRAW, not what they hold: at the DS's lighting the
+     * producer's lit program never runs, so neither is on whatever the file
+     * remembers -- the desktop's rows read the same way. */
+    case 2: snprintf(out, cap, "%s",
+                     s->light == 0 ? "off (DS lighting)"
+                     : s->lamps ? "on" : "off"); break;
+    case 3: snprintf(out, cap, "%s",
+                     s->light == 0 ? "off (DS lighting)"
+                     : s->water ? "on" : "off"); break;
+    case 4: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
+    case 5: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
+    case 6: snprintf(out, cap, "%dx", s->rs); break;
+    case 7: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
+    case 8: snprintf(out, cap, "%dx", s->ui_scale); break;
+    case 9: snprintf(out, cap, "%d", s->music); break;
+    case 10: snprintf(out, cap, "%d", s->sfx); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
      * fd_srow_step is the LAST row, so a row added without a case of its own
      * does not sit inert -- it silently edits that one instead. Every row
      * above the last has its own case for exactly that reason. */
-    case 8: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
-    case 9: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
-    case 10: snprintf(out, cap, "%d%%", s->touch_alpha); break;
-    case 11: snprintf(out, cap, "%d%%", s->touch_size); break;
-    case 12: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    case 11: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    case 12: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
+    case 13: snprintf(out, cap, "%d%%", s->touch_alpha); break;
+    case 14: snprintf(out, cap, "%d%%", s->touch_size); break;
+    case 15: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
     default: snprintf(out, cap, "%s",
                       s->world ? "Johto and Kanto" : "Sinnoh only"); break;
     }
@@ -1549,26 +1632,33 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
      * rather than pacing when a device cannot keep up, so the row is the
      * player's to try. */
     case 0: s->hd3d = fd_clampi(s->hd3d + dir, 1, 4); break;
-    case 1: s->viewport = !s->viewport; break;
-    case 2: s->filter = (s->filter + dir + 3) % 3; break;
-    case 3: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
-    case 4: s->layout = (s->layout + dir + 4) % 4; break;
-    case 5: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
-    case 6: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
-    case 7: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
-    case 8: s->button = (s->button + dir + 3) % 3; break;
-    case 9: s->touch = (s->touch + dir + 3) % 3; break;
-    case 10: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
+    /* Stepped rather than wrapped: DS is one end of this row and the
+     * shadows are the other, and a player walking down for the frame rate
+     * should not land back on the most expensive one. */
+    case 1: s->light = fd_clampi(s->light + dir, 0, 2); break;
+    case 2: s->lamps = !s->lamps; break;
+    case 3: s->water = !s->water; break;
+    case 4: s->viewport = !s->viewport; break;
+    case 5: s->filter = (s->filter + dir + 3) % 3; break;
+    case 6: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
+    case 7: s->layout = (s->layout + dir + 4) % 4; break;
+    case 8: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
+    case 9: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
+    case 10: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
+    case 11: s->button = (s->button + dir + 3) % 3; break;
+    case 12: s->touch = (s->touch + dir + 3) % 3; break;
+    case 13: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
              break;
-    case 11: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
+    case 14: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
              break;
-    case 12: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    case 15: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
     default: s->world = !s->world; break;
     }
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
-    "3D resolution", "Viewport", "Filter", "Render scale", "Layout",
+    "3D resolution", "Lighting", "Lamps at night", "Water",
+    "Viewport", "Filter", "Render scale", "Layout",
     "UI scale (next start)", "Music", "SFX", "Button mode",
     "Touch controls", "Pad opacity", "Pad size", "Soundtrack", "World"
 };

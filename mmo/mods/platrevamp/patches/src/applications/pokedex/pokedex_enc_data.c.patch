@@ -1,0 +1,51 @@
+--- a/src/applications/pokedex/pokedex_enc_data.c
++++ b/src/applications/pokedex/pokedex_enc_data.c
+@@ -18,12 +18,16 @@
+     PEFI_FIELDDAY = (4 + MAX_SPECIES * 6),
+     PEFI_FIELDNIGHT = (4 + MAX_SPECIES * 7),
+     PEFI_FIELDSPECIAL = (4 + MAX_SPECIES * 8),
+     PEFI_FIELDSPECIALNATDEX = (4 + MAX_SPECIES * 9),
+ };
+ 
++/* platrevamp: whether this species is one the Gen 5 port appends
++ * (mods/platrevamp/src/platrevamp_pokedex.c). */
++extern int platrevamp_pokedex_ported(unsigned species);
++
+ void PokedexEncData_PopulateEncounterLocations(EncounterLocations *encounterLocations, int species, int encounterCategory, enum HeapID heapID)
+ {
+     int fileIndex;
+     u32 fileSize;
+ 
+     switch (encounterCategory) {
+@@ -56,12 +60,31 @@
+         break;
+     case PEFC_FIELDSPECIALNATDEX:
+         fileIndex = PEFI_FIELDSPECIALNATDEX;
+         break;
+     }
+ 
++    /* platrevamp: this archive is ten blocks of one member per species, and the
++     * member is picked by adding the species to the block's base with no
++     * ceiling. A species past this game's own run lands in the NEXT block, so
++     * the area map for a ported one would have shown some unrelated animal's
++     * homes rather than nothing, and for the last block it would have read past
++     * the archive altogether. Reachable since the dex list started naming them.
++     *
++     * Nothing is drawn instead. These species do live in this world (the
++     * server's own WildExpansion puts them in Sinnoh's grass), but where is not
++     * a fact this archive holds and the client has no other copy of it, so the
++     * map is honestly empty rather than confidently wrong. */
++    if (platrevamp_pokedex_ported((unsigned)species)) {
++        /* An empty list rather than no list: the free below asserts on a null
++         * one and hands it to the heap either way. */
++        encounterLocations->locations = Heap_Alloc(heapID, sizeof(int));
++        encounterLocations->numLocations = 0;
++        return;
++    }
++
+     encounterLocations->locations = LoadMemberFromNARC_OutFileSize(NARC_INDEX_APPLICATION__ZUKANLIST__ZKN_DATA__ZUKAN_ENC_PLATINUM, fileIndex + species, 0, heapID, 0, &fileSize);
+     encounterLocations->numLocations = fileSize / sizeof(int);
+ }
+ 
+ void PokedexEncData_FreeEncounterLocations(EncounterLocations *encounterLocations)
+ {

@@ -24,9 +24,13 @@
  *     mods/platrevamp/src/platrevamp_cries.c plays them where the engine's clamp
  *     to Bulbasaur's would have been. Without that fill the clamp stands,
  *     audible on purpose.
- *   - the learnset, which is filled EMPTY on purpose: the server owns a
- *     monster's moves, and this game's learnset entry packs a move into nine
- *     bits, which stops at 511 where the Gen 5 table reaches 559.
+ *   - the learnset, whose member is filled EMPTY because a Gen 5 one cannot be
+ *     spelled in it: this game's learnset entry packs a move into nine bits,
+ *     which stops at 511 where the Gen 5 table reaches 559. The pairs are
+ *     compiled in unpacked instead, and learnset_port.h is that door. The old
+ *     reason given here, that the server owns a monster's moves, was wrong: the
+ *     client rolls the wild monster it is fighting, so an empty member was a
+ *     wild Gen 5 with four empty slots that could only Struggle.
  *
  * The evolutions were filled empty beside it until 2026-09-06, on the same
  * stated grounds, and those grounds were wrong. The server does not own whether

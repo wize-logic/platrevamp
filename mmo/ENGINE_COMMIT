@@ -296,4 +296,101 @@
 # follow the server's hour. The shadow bias floor rose to 0.006 of the
 # range for the view position's reconstruction from the DS's integer screen
 # position. Nothing the software rasterizer draws changed.
-7929e2530f06de9670c9f1398c8c429cba4c12f8
+# The twenty-ninth bump's note, kept for the record:
+# Verified 2026-09-14, morning: pincheck read at 1 of 285 paths moved
+# (pc_gpu3d.h, appended fields and accessors), patchcheck every hunk on
+# exact context (8 at an offset, none on fuzz), fused builds and links, the
+# five fused checks (crowd, heap, name, label, ceiling) green, abicheck
+# green, and the engine's own suite 33/34 on the commit (the same
+# 3ds/Makefile mirror complaint; determinism, corpus, the melonDS diff,
+# win_frames and cli green). ONE commit, after the owner's first play with
+# the sun on the clock: the shadow map was never cleared (the depth write
+# mask was raised after the clear), the sun sat at 24 degrees and laid the
+# tall buildings across the whole town, only what the frustum kept could
+# cast so shadows popped and were cut off at the screen's edge, the fit
+# rescaled and slid as the camera walked, sprites were edge-on to the sun,
+# and rooms had one. Now the sun stays between 50 and 70 degrees while it
+# swings round with the hour; the geometry engine keeps every submitted
+# polygon before the clipper as a caster (PcGxCaster, appended, filled only
+# while the producer asks) and the camera's translation as an anchor the
+# fit snaps to; a billboard casts upright and facing the sun; and the field
+# says through pc_gpu3d_scene() whether an outdoor map is up, so a room, a
+# cave, a battle and the title get no shadow pass. The same commit lets a
+# map object that is mid-step run its movement type every tick at
+# PC_FIELD_HZ=60, which is the follower keeping up again. The vanilla
+# frame is unchanged.
+# The thirtieth bump's note, kept for the record:
+# Verified 2026-09-14, evening: pincheck read at 0 of 285 paths moved,
+# patchcheck every hunk on exact context (7 at an offset, none on fuzz),
+# fused builds and links, the five fused checks (crowd, heap, name, label,
+# ceiling) green, abicheck green, and the engine's own suite 33/34 on the
+# commit (the same 3ds/Makefile mirror complaint; cli at 117 inputs). ONE commit, the gl producer's daylight: outdoors the
+# lit program multiplies every pixel by ambient + sun * wrap(N.S) * shadow,
+# the hour's row pair from a table whose ambient + 0.85 sun is one, so the
+# game's own day and night colouring keeps its brightness and only the
+# sun's direction is added -- a face toward the sun at the game's colour, a
+# face away dropping toward the ambient, a person in a building's shade
+# shaded, the shade's tone the 0.62 / 0.80 the shadow painted flat before.
+# An unlit polygon's normal comes off the fragment derivatives of its view
+# position; a sprite takes the sun from above. Indoors, battles and the
+# title are unchanged and vanilla is byte-identical (measured headless at
+# Jubilife frame 3200, noon, 08:30, 17:30 and 23:00). PC_GPU3D_DAYLIGHT=A,S
+# scales the two columns. Nothing on the surface moved; the manifest grew
+# by the twelve pokedex paths the last client commits came to depend on.
+# The thirty-first bump's note, kept for the record:
+# Verified 2026-09-14, night: pincheck read at 2 of 297 paths moved
+# (pc_gpu3d.h and pc_gpu3d.c, appended fields and one accessor), patchcheck
+# every hunk on exact context after the client's map_prop patch was re-cut
+# against the engine's new hunk there (8 at an offset, none on fuzz), fused
+# builds and links, the five fused checks (crowd, heap, name, label,
+# ceiling) green, abicheck green, and the engine's own suite 33/34 on the
+# commit (the same 3ds/Makefile mirror complaint; cli at 121 inputs). ONE
+# commit, the map's lamps: every map and prop render object gets an NNS G3D
+# material callback (pc/src/pc_map_lamps.c, patches on land_data.c and
+# map_prop.c) that names the polygons under a lamp-named material, the
+# casters carry the kind, and the lit program clusters them per frame in
+# view space into pools of warm light at the top of each lamp -- the eight
+# nearest the frame, in through the hour after eighteen and out through
+# the hour after five, a cave's dun_light at every hour and the only kind
+# drawn indoors. Jubilife's street lamps turned out to be the chunk model's
+# own polygons under c1_o02, not props; the built-in name table knows that
+# one, PC_LAMPS appends tokens, PC_LAMPS_TRACE prints names, PC_LAMPS_VIEW
+# draws the pools alone. The geometry engine banks the frame's camera
+# matrix beside its anchor. By day and in vanilla the picture is
+# byte-identical (measured headless at Jubilife frame 3200).
+# The thirty-second bump's note, kept for the record:
+# Verified 2026-09-14, late night: pincheck read at 1 of 297 paths moved
+# (pc_gpu3d.h, one appended field and one accessor), patchcheck every hunk
+# on exact context with the client's map_prop patch re-cut once more
+# against the engine's grown hunk there, fused builds and links, the five
+# fused checks (crowd, heap, name, label, ceiling) green, abicheck green,
+# and the engine's own suite 33/34 on the commit (the same 3ds/Makefile
+# mirror complaint; cli at 121 inputs). ONE commit, the lamps surveyed by
+# the picture: PC_LAMPS_VIEW=2 is a material atlas that writes each
+# material's index into the picture, pc/lamps_survey.py stands the port in
+# the middle cells of every Sinnoh town at 23:00 and noon and ranks every
+# material by how bright the game itself draws it by night against by day
+# (a bulb or a lit window at 1.0, everything else at 0.7), and the ranking
+# became the name table pc_map_lamps.c carries -- every town's bulbs, lit
+# windows and doors, a window its own kind with a smaller glow at its
+# middle. The prop path that draws material by material runs no callback,
+# so the kind is held round each of its draws. By day and in vanilla the
+# picture is byte-identical.
+# The thirty-third bump's note, kept for the record:
+# Verified 2026-09-14, last of the night: pincheck 297 paths unchanged,
+# patchcheck every hunk on exact context, fused builds and links, the five
+# fused checks (crowd, heap, name, label, ceiling) green, abicheck green,
+# and the engine's own suite 33/34 on the commit (the same 3ds/Makefile
+# mirror complaint; cli at 122 inputs). ONE commit, the water: the sea, a
+# lake, a puddle and a waterfall are materials named by the whole name
+# (kind 4), and the lit program gives the DS's flat animated texture a
+# sparkle on its own brightest ripples weighed by the sun's height (a
+# mirror's glint would need the sun north and overhead for this camera), a
+# tint toward the hour's sky, and a shore where the ground under the water
+# is within a unit and a half, read from a copy of the depth plane blitted
+# before the translucent batches -- the field is Z-buffered, so the water
+# polygon's own vertices fit depth to distance each frame. PC_GPU3D_WATER=0
+# puts the DS's water back; vanilla is unchanged. Not in this bump: a
+# refraction, and the lakes, which the game types as caves and so get no
+# sun.
+47ae3694f6a671f0f343a16db95848ec5d9f4d06

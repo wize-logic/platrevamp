@@ -39,10 +39,16 @@ enum { MMO_LAYOUT_SMART = 0, MMO_LAYOUT_STACKED, MMO_LAYOUT_WIDE, MMO_LAYOUT_FIL
 enum { MMO_FILTER_NEAREST = 0, MMO_FILTER_LINEAR, MMO_FILTER_SCALE2X, MMO_FILTER_N };
 enum { MMO_FIT_ASPECT = 0, MMO_FIT_INTEGER, MMO_FIT_STRETCH, MMO_FIT_N };
 
-/* The port's frame pacing: the console's 60 fps, or as fast as the machine
- * runs. Unlimited is PC_PACE=0; console is the port's default and travels as
- * nothing at all. */
-enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
+/*
+ * THE PACER IS NOT A SETTING. The mixer produces one frame of audio per
+ * emulated frame and the ring is one second long, so a run above realtime
+ * overruns it and the sound breaks up -- which is why the port's own
+ * --pace help says so in those words. It is a development flag, and the
+ * suite drives it directly. There was a `pace console|unlimited` row until
+ * 2026-09-14; the key is still read and ignored so a config written while
+ * it existed starts the front door, and a run that really wants it sets
+ * PC_PACE in the environment.
+ */
 
 /* How often the overworld ticks. The console's loop waits two vblanks a tick
  * in the field, so a 60 Hz panel shows every field picture twice; 60 makes
@@ -52,13 +58,33 @@ enum { MMO_PACE_CONSOLE = 0, MMO_PACE_UNLIMITED, MMO_PACE_N };
  * 30, the console's, and the diff instrument's oracle. */
 enum { MMO_FIELD_HZ_30 = 0, MMO_FIELD_HZ_60, MMO_FIELD_HZ_N };
 
-/* How the gl producer lights the 3D layer (PC_GPU3D_LIGHT): the DS's own
- * per-vertex light, per pixel from the game's material and lights, or that
- * plus the sun's shadow. It reaches the picture wherever the gl producer
- * draws it -- the handheld's keep mode, or a desktop run asked for gl -- and
- * the software rasterizer, the desktop's default, draws vanilla whatever the
- * row says. */
+/*
+ * How the 3D layer is lit, and WHICH PRODUCER DRAWS IT, because until
+ * 2026-09-14 those were two questions and only one of them was asked.
+ *
+ * vanilla is the DS's own per-vertex light; soft lights every lit polygon
+ * per pixel from the game's material and lights; full is soft plus the
+ * sun's shadow, the hour's daylight on the land and the people, the map's
+ * lamps and the water (PC_GPU3D_LIGHT).
+ *
+ * ONLY THE GL PRODUCER DRAWS ANY OF IT. The handheld's keep mode is gl
+ * already, and the desktop's default is the software rasterizer -- so a
+ * desktop session read this row, passed it on and then drew vanilla
+ * whatever it said, which is a setting that is not one. Anything but
+ * vanilla now asks for the producer too (PC_GPU3D=gl). A machine that
+ * cannot give it a context is not a failure: the producer says so on
+ * stderr and the run stays soft, which draws exactly what vanilla would
+ * have drawn.
+ */
 enum { MMO_LIGHT_VANILLA = 0, MMO_LIGHT_SOFT, MMO_LIGHT_FULL, MMO_LIGHT_N };
+
+/*
+ * The two things the lit producer draws that a player might want back.
+ * Both on by default, both meaningless at vanilla, and both wanted as
+ * switches rather than as taste: a lamp's pool and the water's sparkle are
+ * the newest things in the picture, so the front door keeps the way to
+ * turn one off and compare (PC_GPU3D_LAMPS, PC_GPU3D_WATER).
+ */
 
 /* WHAT THE MIXER PUTS OUT IS NOT A SETTING. Every session mixes at 48,000
  * samples a second with cubic interpolation between a channel's samples
@@ -187,9 +213,11 @@ typedef struct {
     int  render_scale;                  /* 1..MMO_LAUNCH_RS_MAX */
     int  hd3d;                          /* MMO_LAUNCH_HD3D_MIN..MAX, PC_HD3D;
                                          * written to the file as sd or hd */
-    int  pace;                          /* MMO_PACE_*, unlimited = PC_PACE=0 */
     int  field_hz;                      /* MMO_FIELD_HZ_*, PC_FIELD_HZ */
-    int  light;                         /* MMO_LIGHT_*, PC_GPU3D_LIGHT */
+    int  light;                         /* MMO_LIGHT_*, PC_GPU3D_LIGHT, and
+                                         * PC_GPU3D=gl when not vanilla */
+    int  lamps;                         /* PC_GPU3D_LAMPS, default 1 */
+    int  water;                         /* PC_GPU3D_WATER, default 1 */
     int  layout;
     int  filter;
     int  fit;
@@ -242,7 +270,6 @@ typedef struct {
 const char *mmo_launch_layout_name(int layout);
 const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
-const char *mmo_launch_pace_name(int pace);
 const char *mmo_launch_field_hz_name(int field_hz);
 const char *mmo_launch_light_name(int light);
 const char *mmo_launch_button_mode_name(int mode);

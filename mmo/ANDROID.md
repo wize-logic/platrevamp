@@ -114,6 +114,7 @@ of it a package archive:
 | the sheets: `pl_pokegra` and `height` | same | `tools/portsprites.py` |
 | the 92 moves: table, text, animation, stub | same | `tools/portmoves.py` |
 | the 41 abilities: three banks | same | `tools/portabilities.py` |
+| the 156 Pokedex pages: two arrays, four banks | same | `tools/portdex.py` |
 | the cries | `launcher/soundcompose.c` | `tools/portcries.py` |
 | the seam | `mmo_speciescompose_ensure` | `tests/import_test.sh` |
 
@@ -227,6 +228,23 @@ the device earned, so a player's later choice is never overwritten by a
 rule. `ULTRA` is never a default; it is a row on the face for a player who
 has measured their own device. A device that reports nothing gets exactly
 the old constants.
+
+**The other end of the frame budget is the lighting**, and since 2026-09-14
+it has rows of its own: Lighting (DS / per pixel / per pixel + shadows),
+Lamps at night and Water, in the desktop file's own `light`, `lamps` and
+`water` keys. The device pays for all three -- the sun's shadow map, the
+pools of light at the map's lamps and the water's sparkle are drawn on top
+of whatever `hd3d` costs -- so a player who wants the frame back has
+somewhere on the glass to say so, which is the whole reason they are rows
+here rather than knobs in `platrevamp.env`.
+
+**They do not turn the producer off**, and that is the one place the app and
+the desktop differ. gl is also keep mode here (the 3D layer stays on the GPU
+as an EGLImage instead of landing in the rows), so it is the fast path
+whatever the lighting says, and `mmo_android_main.c` asks for it on its own
+terms. `light vanilla` on this device means the lit program stands down; on
+the desktop, where there is no keep mode and the rasterizer is both the
+default and the oracle, it means the software rasterizer draws.
 
 **And what the device actually held, kept between sessions.** The rules
 say what a device should hold from its specs; `android/src/mmo_calibrate.c`

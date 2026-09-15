@@ -1,0 +1,38 @@
+--- a/include/applications/pokedex/sorted_pokedex.h
++++ b/include/applications/pokedex/sorted_pokedex.h
+@@ -2,16 +2,33 @@
+ #define POKEPLATINUM_SORTEDPOKEDEX_H
+ 
+ #include "constants/species.h"
+ 
+ #include "applications/pokedex/species_caught_status.h"
+ 
++/* platrevamp: how many rows the dex screen's own working lists hold. It is the
++ * last species this client can answer for rather than the count this cartridge
++ * shipped with, because the Pokedex holds the ported species now and the
++ * national list names them.
++ *
++ * Unlike `Pokedex` this one CAN simply be grown: it is a working struct on the
++ * dex screen's heap, not a save table entry, so nothing about the save's layout
++ * moves with it. It costs that screen about 1.2 KB.
++ *
++ * PLATREVAMP_DEX_BLANK is the "there is a gap in the numbered list here" marker
++ * that goes into displayPokedex. It was NATIONAL_DEX_COUNT + 1, spelled out
++ * again in five places in ov21_021D5AEC.c, and 494 is a real index into
++ * caughtStatusArray as soon as a player has seen that many species. So it is
++ * defined once, here, past every index the array can hold. */
++#define PLATREVAMP_DEX_LIST_MAX 651
++#define PLATREVAMP_DEX_BLANK    (PLATREVAMP_DEX_LIST_MAX + 1)
++
+ typedef struct {
+-    SpeciesCaughtStatus caughtStatusArray[NATIONAL_DEX_COUNT];
++    SpeciesCaughtStatus caughtStatusArray[PLATREVAMP_DEX_LIST_MAX];
+     int currentStatusIndex;
+     int caughtStatusLength;
+-    int displayPokedex[NATIONAL_DEX_COUNT]; // contains index for caughtStatusArray, not species
++    int displayPokedex[PLATREVAMP_DEX_LIST_MAX]; // contains index for caughtStatusArray, not species
+     int currentDisplayIndex;
+     int numDisplayed;
+ } SortedPokedex;
+ 
+ #endif // POKEPLATINUM_SORTEDPOKEDEX_H

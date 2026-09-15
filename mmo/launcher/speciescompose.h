@@ -166,6 +166,15 @@ int mmo_speciescompose_abilities(const char *bw_rom, const char *pt_rom,
                                  void (*note)(void *ud, const char *line),
                                  void *ud, char *err, size_t errcap);
 
+/* The six things a Pokedex page is drawn from, for the species Black adds: the
+ * height and weight arrays of the Pokedex data archive, and the height, weight,
+ * category and entry banks. tools/portdex.py is the same fill in Python and the
+ * argument for every field; tests/import_test.sh holds the two together. */
+int mmo_speciescompose_pokedex(const char *bw_rom, const char *pt_rom,
+                               const char *pkg,
+                               void (*note)(void *ud, const char *line),
+                               void *ud, char *err, size_t errcap);
+
 /* A Gen 4 species entry is 44 bytes; `diff` below is one count per offset. */
 #define MMO_SPECIESCOMPOSE_ENTRY 44
 

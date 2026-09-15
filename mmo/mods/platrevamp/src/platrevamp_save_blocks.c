@@ -85,14 +85,25 @@
 
 #include "field/field_system.h"
 
+#include "constants/forms.h"
+
 #include "field_system.h"
 #include "game_options.h"
+#include "pokedex.h"
 #include "sound.h"
 #include "trainer_info.h"
 #include "save_player.h"
 #include "savedata.h"
 
 #include "../../../include/client.h"
+#include "../../../include/species_port.h"
+
+/* platrevamp_pokedex.c: the dex bits for the species this game did not ship with,
+ * which ride this file's Pokedex block appended to the engine's struct. */
+extern int platrevamp_pokedex_side_bytes(void);
+extern void platrevamp_pokedex_side_read(void *out);
+extern void platrevamp_pokedex_side_write(const void *in);
+extern void platrevamp_pokedex_side_clear(void);
 
 /* platrevamp_poketch.c: whether the device is switched on is the story's answer,
  * and it has to be asked again after this file writes the Poketch block. */
@@ -344,6 +355,69 @@ void platrevamp_save_blocks_reset(void)
     s_reported = 0;
 }
 
+/* ------------------------------------------------- the dex rides in two parts
+ *
+ * The Pokedex crosses as the engine's struct followed by the bits for the
+ * species this game did not ship with (platrevamp_pokedex.c, which says at length
+ * why they cannot be IN the struct: it is a save table entry, every block after
+ * it in the save moves if it changes width, and the offline front door reads a
+ * player's own Platinum save through those offsets).
+ *
+ * They ride as ONE block rather than two because they are one fact. Two blocks
+ * could be seated a frame apart, and a dex that had recorded a catch in one
+ * half and not the other is a dex nobody can reason about. The server stores a
+ * blob and never had an opinion about its width.
+ *
+ * The staging buffer is what the rest of this file sees as "the block": it is
+ * refreshed from the live dex every time the block is asked for, and written
+ * back into it after a seat. */
+#define DEX_STAGE_MAX 1024
+static u8 s_dex_stage[DEX_STAGE_MAX];
+
+/* The staging buffer is big enough for both halves, or this does not compile. */
+typedef char platrevamp_dex_stage_fits[
+    ((int)sizeof(Pokedex) + 4 * ((MMO_PORTED_SNIVY_ENGINE_ID - MMO_PORTED_EGG_ID + 8) / 8)
+     <= DEX_STAGE_MAX) ? 1 : -1];
+
+/* A block this build reads at a width the server does not hold it at. The dex
+ * is the only one: a record written before the ported bits rode along is the
+ * engine's struct on its own, and every id it can hold is one this build holds
+ * too, so it is carried across with the ported half left clear rather than
+ * refused. Refusing it would have re-minted an empty dex over the one every
+ * existing player already had. */
+static int block_upgrade(SaveData *save, int id, const u8 *from, int from_len,
+                         int to_len)
+{
+    int body;
+
+    if (id != SAVE_TABLE_ENTRY_POKEDEX)
+        return 0;
+    body = SaveTableEntry_BodySize(id);
+    if (from_len != body || to_len != body + platrevamp_pokedex_side_bytes())
+        return 0;
+
+    memcpy(SaveData_SaveTable(save, id), from, (size_t)body);
+    platrevamp_pokedex_side_clear();
+    printf("platrevamp: the Pokedex the server holds is the engine's struct alone"
+           " (%d bytes); carried across, the ported half starts empty\n",
+           from_len);
+    return 1;
+}
+
+/* A seat wrote the staging buffer; put it where it lives. */
+static void block_pushback(SaveData *save, int id, const u8 *from, int len)
+{
+    int body;
+
+    if (id != SAVE_TABLE_ENTRY_POKEDEX)
+        return;
+    body = SaveTableEntry_BodySize(id);
+    if (len != body + platrevamp_pokedex_side_bytes())
+        return;
+    memcpy(SaveData_SaveTable(save, id), from, (size_t)body);
+    platrevamp_pokedex_side_write(from + body);
+}
+
 /* Where one block lives in this save, and how wide this build makes it. Every
  * id on the list but one is a save table entry answered by the engine's own
  * table; the options are the part of PLAYER this client keeps, and the engine
@@ -361,6 +435,21 @@ static u8 *block_body(SaveData *save, int id, int *out_len)
 
         len = (int)sizeof(u32);
         at = (info != NULL) ? (u8 *)&info->id : NULL;
+    } else if (id == SAVE_TABLE_ENTRY_POKEDEX) {
+        /* Both halves, staged together. Refreshed on every ask rather than
+         * cached, because the engine writes the struct from screens all over
+         * the game and this file has no funnel to hook. */
+        int body = SaveTableEntry_BodySize(id);
+        u8 *dex = SaveData_SaveTable(save, id);
+
+        len = body + platrevamp_pokedex_side_bytes();
+        if (dex == NULL || body <= 0 || len > DEX_STAGE_MAX) {
+            at = NULL;
+        } else {
+            memcpy(s_dex_stage, dex, (size_t)body);
+            platrevamp_pokedex_side_read(s_dex_stage + body);
+            at = s_dex_stage;
+        }
     } else {
         len = SaveTableEntry_BodySize(id);
         at = SaveData_SaveTable(save, id);
@@ -434,12 +523,24 @@ static void seat_apply(SaveData *save, const platrevamp_script_state *st)
              * another build. Half a struct written over a live save is worse
              * than none, so it is refused and named. */
             if (st->block[k].len != len) {
-                printf("platrevamp: save block %d seated at %d bytes, this build"
-                       " holds %d — refused\n",
-                       kBlocks[i].id, st->block[k].len, len);
+                if (!block_upgrade(save, kBlocks[i].id, st->block[k].data,
+                        st->block[k].len, len)) {
+                    printf("platrevamp: save block %d seated at %d bytes, this"
+                           " build holds %d, refused\n",
+                           kBlocks[i].id, st->block[k].len, len);
+                    break;
+                }
+                /* The block is where it lives now; re-read it so the shadow
+                 * below is taken from what was actually written. */
+                at = block_at(save, i, &len);
+                if (at == NULL)
+                    break;
+                s_owed[i] = 0;
+                seated++;
                 break;
             }
             memcpy(at, st->block[k].data, (size_t)len);
+            block_pushback(save, kBlocks[i].id, at, len);
             s_owed[i] = 0;
             if (kBlocks[i].id == PLATREVAMP_SAVE_BLOCK_OPTIONS)
                 options_seated = 1;

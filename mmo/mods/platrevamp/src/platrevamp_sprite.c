@@ -148,6 +148,15 @@ static void dump_probes(void)
         extern void platrevamp_moves_dump_ported(int move);
         platrevamp_moves_dump_ported(PROBE_MOVES[i]);
     }
+    {
+        /* And the dex screen's own list, once rather than per species. */
+        extern void platrevamp_pokedex_dump_list(void);
+        platrevamp_pokedex_dump_list();
+        {
+            extern void platrevamp_pokedex_dump_cry(void);
+            platrevamp_pokedex_dump_cry();
+        }
+    }
 }
 
 /* ---------------------------------------------------------------------------

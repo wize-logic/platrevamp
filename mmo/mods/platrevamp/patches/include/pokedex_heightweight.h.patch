@@ -1,0 +1,19 @@
+--- a/include/pokedex_heightweight.h
++++ b/include/pokedex_heightweight.h
+@@ -10,6 +10,16 @@
+     short *pokemonPos;
+     short *trainerScale;
+     short *pokemonScale;
++    /* platrevamp: how many species each of those arrays actually holds, read off
++     * the archive member as it is loaded. Every getter below is indexed by the
++     * species and had no ceiling of any kind, which is not only a dex screen's
++     * problem: battle_lib reads the weight of EVERY battler that comes out, so
++     * a species past the end of the member was a read off the end of the heap
++     * block on every battle. The member grows when a fill serves the ported
++     * species and does not when it has not, so the bound has to be the
++     * member's own length rather than any constant. */
++    int rows;
++    int comparisonRows;
+ } HeightWeightData;
+ 
+ HeightWeightData *Pokedex_HeightWeightData(enum HeapID heapID);

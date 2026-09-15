@@ -23,7 +23,6 @@ static const char *const layout_names[MMO_LAYOUT_N] = {
 };
 static const char *const filter_names[MMO_FILTER_N] = { "nearest", "linear", "scale2x" };
 static const char *const fit_names[MMO_FIT_N]       = { "aspect", "integer", "stretch" };
-static const char *const pace_names[MMO_PACE_N]     = { "console", "unlimited" };
 static const char *const field_hz_names[MMO_FIELD_HZ_N] = { "30", "60" };
 static const char *const light_names[MMO_LIGHT_N] = { "vanilla", "soft", "full" };
 /* The two 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. */
@@ -49,11 +48,6 @@ const char *mmo_launch_filter_name(int filter)
 const char *mmo_launch_fit_name(int fit)
 {
     return (fit >= 0 && fit < MMO_FIT_N) ? fit_names[fit] : NULL;
-}
-
-const char *mmo_launch_pace_name(int pace)
-{
-    return (pace >= 0 && pace < MMO_PACE_N) ? pace_names[pace] : NULL;
 }
 
 const char *mmo_launch_field_hz_name(int field_hz)
@@ -397,8 +391,11 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     /* The overworld once a vblank (owner, 2026-09-13); the console's 30
      * stays the engine's own default and the diff instrument's oracle. */
     s->field_hz     = MMO_FIELD_HZ_60;
-    /* The sun's shadow wherever the gl producer draws (owner, 2026-09-13). */
+    /* The sun's shadow wherever the gl producer draws (owner, 2026-09-13),
+     * and since 2026-09-14 the row asks for that producer itself. */
     s->light        = MMO_LIGHT_FULL;
+    s->lamps        = 1;
+    s->water        = 1;
     s->render_scale = 2;
     s->hd3d         = MMO_LAUNCH_HD3D_MIN;
     s->layout       = MMO_LAYOUT_FILL;
@@ -523,6 +520,19 @@ static int hd3d_field(int *dst, const char *v, int line, const char *key,
 
     if (i >= 0) {
         *dst = MMO_LAUNCH_HD3D_MIN + i;
+        return 0;
+    }
+    /*
+     * `auto` IS THE APP'S, AND IT MEANS NOTHING HERE. The handheld's front
+     * door offers auto as its first step -- the rules' answer for that
+     * device, capped by what it measured last session -- and writes the
+     * word into this same file. A desktop has no rules to ask and no panel
+     * to measure, so the row keeps whatever the defaults gave it, which is
+     * the honest reading of "I did not choose". Refusing it took the whole
+     * file with it, which is how a launcher.cfg carried off a device
+     * stopped the front door on a line nothing was wrong with.
+     */
+    if (strcmp(v, "auto") == 0) {
         return 0;
     }
     n = strtol(v, &end, 10);
@@ -720,12 +730,39 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = enum_field(&s->filter, filter_names, MMO_FILTER_N, v, line, key, err, errcap);
         else if (strcmp(key, "fit") == 0)
             rc = enum_field(&s->fit, fit_names, MMO_FIT_N, v, line, key, err, errcap);
+        /* Retired 2026-09-14, the same way `sound` was: a run above
+         * realtime overruns the audio ring, so it is a development flag
+         * (PC_PACE) rather than a row, and a config that still carries the
+         * line must still start the front door. */
         else if (strcmp(key, "pace") == 0)
-            rc = enum_field(&s->pace, pace_names, MMO_PACE_N, v, line, key, err, errcap);
+            rc = 0;
+        /*
+         * THE DEVICE'S OWN ROWS, read here as nothing.
+         *
+         * The app's front door writes this same file in these same keys so
+         * that either file reads as the other (mmo/ANDROID.md), and four of
+         * its rows have no question to answer on a desktop: the shim's UI
+         * scale, and the three that describe a touch pad drawn on glass.
+         * They were not in this list, and this parser refuses an unknown
+         * key rather than dropping it -- so a launcher.cfg carried off a
+         * handheld did not open here at all, and said `ui-scale is not a
+         * setting` about a file nothing was wrong with. The refusal is
+         * still right for a typo; these are not typos, they are rows that
+         * belong to the other end of the same file.
+         */
+        else if (strcmp(key, "ui-scale") == 0
+                 || strcmp(key, "touch") == 0
+                 || strcmp(key, "touch-alpha") == 0
+                 || strcmp(key, "touch-size") == 0)
+            rc = 0;
         else if (strcmp(key, "field-hz") == 0)
             rc = enum_field(&s->field_hz, field_hz_names, MMO_FIELD_HZ_N, v, line, key, err, errcap);
         else if (strcmp(key, "light") == 0)
             rc = enum_field(&s->light, light_names, MMO_LIGHT_N, v, line, key, err, errcap);
+        else if (strcmp(key, "lamps") == 0)
+            rc = int_field(&s->lamps, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "water") == 0)
+            rc = int_field(&s->water, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "button-mode") == 0)
             rc = enum_field(&s->button_mode, button_names, MMO_BUTTON_N, v, line,
                             key, err, errcap);
@@ -813,9 +850,10 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "layout %s\n", layout_names[s->layout]);
     addf(out, cap, &at, "filter %s\n", filter_names[s->filter]);
     addf(out, cap, &at, "fit %s\n", fit_names[s->fit]);
-    addf(out, cap, &at, "pace %s\n", pace_names[s->pace]);
     addf(out, cap, &at, "field-hz %s\n", field_hz_names[s->field_hz]);
     addf(out, cap, &at, "light %s\n", light_names[s->light]);
+    addf(out, cap, &at, "lamps %d\n", s->lamps);
+    addf(out, cap, &at, "water %d\n", s->water);
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
     addf(out, cap, &at, "audio %d\n", s->audio);
@@ -1240,7 +1278,6 @@ int mmo_launch_check(const mmo_launch_settings *s, char *err, size_t errcap)
         mmo_launch_layout_name(s->layout) == NULL ||
         mmo_launch_filter_name(s->filter) == NULL ||
         mmo_launch_fit_name(s->fit) == NULL ||
-        mmo_launch_pace_name(s->pace) == NULL ||
         mmo_launch_field_hz_name(s->field_hz) == NULL ||
         mmo_launch_light_name(s->light) == NULL ||
         mmo_launch_button_mode_name(s->button_mode) == NULL) {
@@ -1753,11 +1790,25 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
         snprintf(buf, sizeof buf, "%d", s->camera);
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
     }
-    bad |= push_env(p, "PC_PACE", s->pace == MMO_PACE_UNLIMITED ? "0" : "1");
+    /* The pacer is always the console's from here (launch_plan.h). */
+    bad |= push_env(p, "PC_PACE", "1");
     /* Stated either way, so a PC_FIELD_HZ left in the environment cannot
      * outvote the row. */
     bad |= push_env(p, "PC_FIELD_HZ", field_hz_names[s->field_hz]);
     bad |= push_env(p, "PC_GPU3D_LIGHT", light_names[s->light]);
+    /*
+     * AND THE PRODUCER THAT DRAWS IT. Lighting is the gl producer's alone,
+     * so a row asking for it asks for gl as well -- without this the
+     * desktop stated PC_GPU3D_LIGHT=full and then drew vanilla with the
+     * software rasterizer, which is what the row looked like from
+     * 2026-09-13 to 2026-09-14. Stated either way, so a PC_GPU3D left in
+     * the environment cannot outvote the row; a machine with no context
+     * says so and stays soft, which draws what vanilla would have.
+     */
+    bad |= push_env(p, "PC_GPU3D",
+                    s->light == MMO_LIGHT_VANILLA ? "soft" : "gl");
+    bad |= push_env(p, "PC_GPU3D_LAMPS", s->lamps ? "1" : "0");
+    bad |= push_env(p, "PC_GPU3D_WATER", s->water ? "1" : "0");
     /* The mixer's output, the same in every session and stated for the reason
      * above: 48,000 a second with cubic interpolation between a channel's
      * samples, the stream a device plays as it is. The console's own 32,728 Hz

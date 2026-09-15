@@ -5893,6 +5893,16 @@ int platrevamp_tick_counts(void)
     return pc_tick_counts == NULL || pc_tick_counts();
 }
 
+/* How many ticks stand for one of the console's this frame: 2 while the
+ * overworld ticks once a vblank, 1 otherwise. For whatever counts frames
+ * of a step -- the follower's hop arc is sixteen rows a tile. */
+extern int pc_tick_scale(void) __attribute__((weak));
+
+int platrevamp_tick_scale(void)
+{
+    return pc_tick_scale == NULL ? 1 : pc_tick_scale();
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system

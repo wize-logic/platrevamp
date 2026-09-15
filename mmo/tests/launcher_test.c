@@ -171,10 +171,9 @@ static void check_defaults(void)
           "3D detail at SD and viewport auto");
     CHECK(s.camera == MMO_LAUNCH_CAMERA,
           "the camera stands where it is fixed, not where a player put it");
-    CHECK(s.pace == MMO_PACE_CONSOLE &&
-          strcmp(mmo_launch_pace_name(s.pace), "console") == 0 &&
-          mmo_launch_pace_name(MMO_PACE_N) == NULL,
-          "frame pacing at the console's rate, as the port starts");
+    CHECK(s.lamps == 1 && s.water == 1,
+          "the map's lamps and the water's sparkle are on, as the producer"
+          " draws them");
     CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
           strcmp(mmo_launch_field_hz_name(s.field_hz), "60") == 0 &&
           mmo_launch_field_hz_name(MMO_FIELD_HZ_N) == NULL,
@@ -218,7 +217,7 @@ static void check_config(void)
     a.scale = 4; a.render_scale = 3; a.layout = MMO_LAYOUT_WIDE;
     a.filter = MMO_FILTER_SCALE2X; a.fit = MMO_FIT_INTEGER;
     a.hd3d = 3;
-    a.pace = MMO_PACE_UNLIMITED;
+    a.lamps = 0;
     a.field_hz = MMO_FIELD_HZ_30;
     a.light = MMO_LIGHT_SOFT;
     snprintf(a.viewport, sizeof a.viewport, "16:9");
@@ -320,11 +319,42 @@ static void check_config(void)
           "the port's 4x lands on the front door's top step, not a refusal");
     CHECK(mmo_launch_parse("filter bilinear\n", &b, err, sizeof err) == -1,
           "so is a filter the window does not have");
-    CHECK(mmo_launch_parse("pace unlimited\n", &b, err, sizeof err) == 0 &&
-          b.pace == MMO_PACE_UNLIMITED,
-          "pace unlimited turns the pacer off");
-    CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == -1,
-          "a pace the port does not have is refused");
+    /* Retired 2026-09-14: the row is gone and the key is read and ignored,
+     * value and all, so a config written while it existed still starts the
+     * front door rather than being refused line by line. */
+    CHECK(mmo_launch_parse("pace unlimited\n", &b, err, sizeof err) == 0,
+          "a config still carrying the retired pace row is kept");
+    CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == 0,
+          "and its value is not checked either, the way `sound` was left");
+    CHECK(mmo_launch_parse("lamps 0\n", &b, err, sizeof err) == 0 &&
+          b.lamps == 0,
+          "lamps 0 puts the night back the way the DS drew it");
+    /* The app writes this same file in these same keys, and four of its
+     * rows have no question to answer here. Refused, they took the whole
+     * file with them and a config carried off a handheld did not open. */
+    CHECK(mmo_launch_parse("ui-scale 2\ntouch auto\ntouch-alpha 100\n"
+                           "touch-size 100\n", &b, err, sizeof err) == 0,
+          "a launcher.cfg written by the handheld's front door opens here");
+    {
+        mmo_launch_settings au;
+
+        mmo_launch_defaults(&au);
+        CHECK(mmo_launch_parse("hd3d auto\n", &au, err, sizeof err) == 0
+              && au.hd3d == MMO_LAUNCH_HD3D_MIN,
+              "the app's `hd3d auto` reads as no choice and keeps the"
+              " default, rather than refusing the file it arrived in");
+    }
+    CHECK(mmo_launch_parse("hd3d enormous\n", &b, err, sizeof err) == -1,
+          "while a 3D detail nobody has is still refused");
+    CHECK(mmo_launch_parse("ui-scal 2\n", &b, err, sizeof err) == -1,
+          "while a typo beside one of them is still refused, which is what"
+          " the refusal is for");
+    CHECK(mmo_launch_parse("water 2\n", &b, err, sizeof err) == 0 &&
+          b.water == 1,
+          "and a water row past the switch lands on the bound, the way"
+          " every well-formed number in this format does");
+    CHECK(mmo_launch_parse("water sometimes\n", &b, err, sizeof err) == -1,
+          "while one that is not a number at all is still a typo");
     CHECK(mmo_launch_parse("field-hz 30\n", &b, err, sizeof err) == 0 &&
           b.field_hz == MMO_FIELD_HZ_30,
           "field-hz 30 puts the overworld back on the console's two waits");
@@ -705,13 +735,9 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "130") == 0,
           "PLATREVAMP_CAMERA_DISTANCE carries the percent to the mod");
     s.camera = 100;
-    s.pace = MMO_PACE_UNLIMITED;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
-          "a plan at unlimited pace is built");
-    v = env_of(&p, "PC_PACE");
-    CHECK(v != NULL && strcmp(v, "0") == 0,
-          "PC_PACE=0 is passed when the pacer is turned off");
+          "a plan at the fixed camera is built");
     v = env_of(&p, "PC_FIELD_HZ");
     CHECK(v != NULL && strcmp(v, "60") == 0,
           "PC_FIELD_HZ=60 is STATED by default, so a leftover in the"
@@ -719,6 +745,35 @@ static void check_plan(void)
     v = env_of(&p, "PC_GPU3D_LIGHT");
     CHECK(v != NULL && strcmp(v, "full") == 0,
           "PC_GPU3D_LIGHT=full is stated by default, for the same reason");
+    /*
+     * AND THE PRODUCER THAT DRAWS IT, which is the whole of what the row
+     * was worth: stated full and left on the software rasterizer, the
+     * desktop drew vanilla and the row did nothing at all.
+     */
+    v = env_of(&p, "PC_GPU3D");
+    CHECK(v != NULL && strcmp(v, "gl") == 0,
+          "a lit row asks for the gl producer, or nothing draws it");
+    v = env_of(&p, "PC_GPU3D_LAMPS");
+    CHECK(v != NULL && strcmp(v, "1") == 0, "the lamps are stated too");
+    v = env_of(&p, "PC_GPU3D_WATER");
+    CHECK(v != NULL && strcmp(v, "1") == 0, "and the water");
+    {
+        int light_was = s.light;
+
+        s.light = MMO_LIGHT_VANILLA;
+        CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                    "chan-0", 0, &p, err, sizeof err) == 0,
+              "a plan at the DS's own lighting is built");
+        v = env_of(&p, "PC_GPU3D");
+        CHECK(v != NULL && strcmp(v, "soft") == 0,
+              "and it states soft, so a PC_GPU3D left in the environment"
+              " cannot outvote the row either way");
+        s.light = light_was;
+    }
+    v = env_of(&p, "PC_PACE");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "PC_PACE is the console's in every plan: a run above realtime"
+          " overruns the audio ring, so it is not a row");
     s.field_hz = MMO_FIELD_HZ_30;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -1319,17 +1374,30 @@ static void check_menu_keys(void)
           s.scale == MMO_LAUNCH_SCALE_AUTO,
           "left puts it back");
 
-    m.sel = MMO_LAUNCH_R_PACE;
-    CHECK(s.pace == MMO_PACE_CONSOLE &&
-          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_PACE, scratch,
-                                       sizeof scratch),
-                 "CONSOLE RATE (60 FPS)") == 0,
-          "pacing starts at the console's rate");
+    m.sel = MMO_LAUNCH_R_LAMPS;
+    CHECK(s.lamps == 1 &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_LAMPS, scratch,
+                                       sizeof scratch), "ON") == 0,
+          "the lamps start on");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.pace == MMO_PACE_UNLIMITED,
-          "right on PACING turns the pacer off");
+          s.lamps == 0,
+          "right on LAMPS puts the night back the way the DS drew it");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
-    CHECK(s.pace == MMO_PACE_CONSOLE, "and again wraps back");
+    CHECK(s.lamps == 1, "and again turns them back on");
+    {
+        int light_was = s.light;
+
+        s.light = MMO_LIGHT_VANILLA;
+        CHECK(strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_LAMPS, scratch,
+                                           sizeof scratch),
+                     "OFF (DS LIGHTING)") == 0 &&
+              strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_WATER, scratch,
+                                           sizeof scratch),
+                     "OFF (DS LIGHTING)") == 0,
+              "and both read OFF at the DS's lighting, which is what they"
+              " draw there whatever they hold");
+        s.light = light_was;
+    }
 
     m.sel = MMO_LAUNCH_R_FIELD_HZ;
     CHECK(s.field_hz == MMO_FIELD_HZ_60 &&

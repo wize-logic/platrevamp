@@ -1,0 +1,31 @@
+--- a/src/applications/pokedex/footprint.c
++++ b/src/applications/pokedex/footprint.c
+@@ -4,14 +4,28 @@
+ 
+ enum NarcID GetPokedexFootprintsNarcID(void)
+ {
+     return NARC_INDEX_POKETOOL__POKEFOOT__POKEFOOT;
+ }
+ 
++/* platrevamp: a species this game did not ship with has no footprint anywhere.
++ * Gen 5 dropped them: there is no footprint archive on a Black cartridge, so
++ * this is an absence rather than a fill nobody has written yet. The member this
++ * would otherwise compute is past the end of an archive of 497, which the dex
++ * entry screen would then read.
++ *
++ * The blank one at the base is the honest answer and it is the engine's own:
++ * that is the member species 0 resolves to, and what it draws is nothing. */
++extern int platrevamp_pokedex_ported(unsigned species);
++
+ int GetSpeciesFootprintTiles(enum Species species)
+ {
++    if (platrevamp_pokedex_ported((unsigned)species)) {
++        return none_footprint_NCGR_lz;
++    }
++
+     return none_footprint_NCGR_lz + species;
+ }
+ 
+ int GetSharedFootprintPalette(void)
+ {
+     return footprint_NCLR;

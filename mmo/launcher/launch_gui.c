@@ -68,7 +68,6 @@ static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
 /* The three 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
  * multiplier behind each one is the plan's business, not the panel's. */
 static const char *const hd3d_opts   = "SD;HD;ULTRA";
-static const char *const pace_opts   = "console rate (60 fps);unlimited";
 /* The overworld's tick rate: the console's 30, or once a vblank. */
 static const char *const field_hz_opts = "30 fps (console);60 fps";
 /* The launch_plan light enum, in its order. */
@@ -1521,7 +1520,10 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 560.0f, wh = 520.0f;
+    /* 460, not the 520 this was while it carried a pacing row: the frame
+     * shrank with the content it lost, rather than leaving a hand's width
+     * of nothing between Fullscreen and Back. */
+    float ww = 560.0f, wh = 460.0f;
     float wx, wy, y, lx, fx, fw, half;
     int rs, hd;
     Rectangle panel;
@@ -1575,9 +1577,6 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     }
     y += 32;
 
-    /* Retail's per-map distance is 100; farther out shows more world. */
-    y += 32;
-
     label_left((Rectangle){ lx, y, 140, 26 }, "Render scale");
     GuiSpinner((Rectangle){ fx, y, half, 26 }, NULL, &rs, 1,
                MMO_LAUNCH_RS_MAX, false);
@@ -1587,14 +1586,46 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, hd3d_opts, &hd);
     s->hd3d = MMO_LAUNCH_HD3D_MIN + hd;
     y += 32;
-    label_left((Rectangle){ lx, y, 140, 26 }, "Frame pacing");
-    GuiComboBox((Rectangle){ fx, y, fw, 26 }, pace_opts, &s->pace);
-    y += 32;
     label_left((Rectangle){ lx, y, 140, 26 }, "Overworld rate");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, field_hz_opts, &s->field_hz);
     y += 32;
     label_left((Rectangle){ lx, y, 140, 26 }, "Lighting");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, light_opts, &s->light);
+    y += 32;
+    /*
+     * The two the lit producer draws, on the row under the one that turns
+     * it on, and greyed at vanilla because that is where they draw
+     * nothing. A player comparing a lamp's pool or the water's sparkle
+     * against the DS's own picture does it here rather than with an
+     * environment variable.
+     */
+    {
+        int lit = s->light != MMO_LIGHT_VANILLA;
+        /*
+         * TICKED FOR WHAT THEY DRAW, not for what they hold. At the DS's
+         * lighting the producer's lit program never runs, so a ticked box
+         * would promise a pool of light that is not on the screen -- the
+         * keyboard menu says "OFF (DS LIGHTING)" in words and this is the
+         * same sentence in a box. The stored value is left alone, and the
+         * write-back is guarded for that: drawn false and written back, a
+         * player who merely OPENED this panel while the lighting was
+         * vanilla would have lost both rows.
+         */
+        bool lamps = lit && s->lamps != 0;
+        bool water = lit && s->water != 0;
+
+        if (!lit)
+            GuiDisable();
+        GuiCheckBox((Rectangle){ fx, y + 2, 22, 22 }, "Lamps at night", &lamps);
+        GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 },
+                    "Water", &water);
+        if (!lit)
+            GuiEnable();
+        if (lit) {
+            s->lamps = lamps;
+            s->water = water;
+        }
+    }
     y += 32;
 
     label_left((Rectangle){ lx, y, 140, 26 }, "Layout");

@@ -23,17 +23,26 @@
 
 #include "constants/narc.h"
 #include "constants/species.h"
+#include "generated/text_banks.h"
 
+#include "heap.h"
 #include "message.h"
 #include "message_util.h"
 #include "narc.h"
 #include "pc_modfs.h"
+#include "pokedex.h"
+#include "pokedex_heightweight.h"
 #include "pokemon.h"
 #include "string_gf.h"
 #include "struct_defs/species_sprite_data.h"
 
 #include "../../../include/charcode.h"
+#include "../../../include/learnset_port.h"
 #include "../../../include/species_port.h"
+
+/* platrevamp_pokedex.c: whether this build has a dex page to draw for a species,
+ * which the probe below asks before reading the four banks one comes out of. */
+extern int platrevamp_pokedex_has_entry(unsigned species);
 
 #define SPECIES_NARC "poketool/personal/pl_personal.narc"
 
@@ -90,6 +99,32 @@ int platrevamp_species_member_index(int species)
     }
 
     return species;
+}
+
+/* The level up learnset of a ported species, which is the one thing about one
+ * that no appended member can carry: a wotbl entry packs the move into nine
+ * bits and stops at 511, where these reach 559. tools/portspecies.py writes
+ * those members empty because of it, so until this answered, a ported species
+ * had no level up moves anywhere. A wild one came out of the engine's own
+ * roller with four empty slots and could only Struggle, a caught one learned
+ * nothing on a level up, and the relearner had nothing to offer.
+ *
+ * Three engine walks read a learnset and all three now ask here first
+ * (BoxPokemon_SetDefaultMoves, Pokemon_LevelUpMove,
+ * Pokemon_LoadLevelUpMoveIdsOf). A count of 0 is every species this game
+ * shipped with, and the engine walks the archive exactly as it always did.
+ *
+ * No fill check, unlike everything above: the table is compiled in rather than
+ * filled, and it cannot be asked about a monster that does not exist, because a
+ * species no fill served is refused before it is ever a Pokemon. */
+int platrevamp_species_learnset_count(int species)
+{
+    return mmo_learnset_port_count(species);
+}
+
+int platrevamp_species_learnset_entry(int species, int index, int *level, int *move)
+{
+    return mmo_learnset_port_entry(species, index, level, move);
 }
 
 int platrevamp_species_icon_member(unsigned species, unsigned *out)
@@ -205,6 +240,26 @@ int platrevamp_species_no_sinnoh_dex(unsigned species)
 }
 
 
+/* Whether this species is one a fill appends, asked by name rather than by
+ * range so the two ids the engine spends on its own eggs cannot be mistaken for
+ * ported ones.
+ *
+ * The Pokedex holds all of them now: its bit arrays and its language array are
+ * sized from PLATREVAMP_DEX_SPECIES_MAX and an old, narrower block is carried
+ * across rather than refused (platrevamp_save_blocks.c). So what pokedex.c asks
+ * here is not whether a species belongs in the dex, it is what counts towards
+ * FINISHING one, which is still the run this cartridge shipped with.
+ *
+ * The catch sequence asks the same question for a different reason, and that
+ * one is temporary: the entry screen it opens reads a height, a weight, a
+ * footprint and a paragraph of text out of archives no fill has grown yet. */
+int platrevamp_species_is_ported(unsigned species)
+{
+    bind_once();
+    return mmo_species_port_is_ported((int)species);
+}
+
+
 /* What the engine actually reads for a ported species, asked through its own
  * getters rather than through the tables above.
  *
@@ -244,6 +299,108 @@ void platrevamp_species_dump_ported(int species)
             String_Free(other);
         }
         mmo_charcode_to_utf8((const mmo_charcode *)name, utf8_util, sizeof utf8_util);
+    }
+
+    /* The learnset, asked through the engine's own roller rather than off the
+     * table. Pokemon_InitWith is the door a wild encounter, a gift and a trade
+     * all come through, and until platrevamp_species_learnset_* answered, a ported
+     * species came out of it with four empty slots and could only Struggle. At
+     * level 100 the whole list has been walked, so the four printed are the
+     * last four it keeps. */
+    {
+        Pokemon *mon = Pokemon_New(HEAP_ID_SYSTEM);
+
+        if (mon != NULL) {
+            int slot;
+
+            Pokemon_InitWith(mon, (u16)species, 100, INIT_IVS_RANDOM, FALSE, 0,
+                OTID_NOT_SET, 0);
+            printf("learnset %d entries %d moves", species,
+                mmo_learnset_port_count(species));
+            for (slot = 0; slot < LEARNED_MOVES_MAX; slot++)
+                printf(" %u", Pokemon_GetValue(mon, MON_DATA_MOVE1 + slot, NULL));
+            printf("\n");
+
+            /* And what this game's Pokedex does with the same monster, which
+             * is record it. A fresh dex, one catch, then the bit back out and
+             * the counts it moved: before the dex grew, the catch fired the
+             * engine's assertion (counted, so a clean run is the whole claim),
+             * read as uncaught for ever after, and took the height and the
+             * weight off the end of a 493 row heap block. `rows` is what the
+             * archive actually holds, which is the ceiling those two now have
+             * and the number a fill moves when it serves them. */
+            {
+                Pokedex *dex = Pokedex_New(HEAP_ID_SYSTEM);
+                HeightWeightData *hw = Pokedex_HeightWeightData(HEAP_ID_SYSTEM);
+
+                Pokedex_Init(dex);
+                Pokedex_Capture(dex, mon);
+                Pokedex_HeightWeightData_Load(hw, 0, HEAP_ID_SYSTEM);
+                printf("dex %d seen %d caught %d count %d/%d height %d weight %d"
+                       " rows %d\n",
+                    species,
+                    Pokedex_HasSeenSpecies(dex, (u16)species) != 0,
+                    Pokedex_HasCaughtSpecies(dex, (u16)species) != 0,
+                    Pokedex_CountSeen_National(dex),
+                    Pokedex_CountCaught_National(dex),
+                    Pokedex_HeightWeightData_Height(hw, species),
+                    Pokedex_HeightWeightData_Weight(hw, species),
+                    hw->rows);
+                Pokedex_HeightWeightData_Release(hw);
+                Pokedex_HeightWeightData_Free(hw);
+                Heap_Free(dex);
+
+                /* And the four banks the entry screen reads, through the
+                 * engine's own getters rather than off the fill. A species
+                 * with no fill answers an empty line here, which is the
+                 * archive saying so rather than a read past its end. */
+                do {
+                    MessageLoader *ml;
+                    String *str;
+                    charcode_t chars[256];
+                    char utf8[512];
+                    int b, banks[4] = { TEXT_BANK_SPECIES_HEIGHT,
+                                        TEXT_BANK_SPECIES_WEIGHT,
+                                        TEXT_BANK_SPECIES_CATEGORY,
+                                        TEXT_BANK_SPECIES_POKEDEX_ENTRY_EN };
+                    const char *what[4] = { "height", "weight", "category", "entry" };
+
+                    /* Only where there IS a page. Without a fill these banks
+                     * hold 493 rows, the engine's readers say so through their
+                     * own assertion, and the catch sequence skips the screen
+                     * for exactly that reason; asking anyway would count an
+                     * assertion the game never fires. */
+                    if (!platrevamp_pokedex_has_entry((unsigned)species)) {
+                        printf("dextext %d none (no fill has grown the dex"
+                               " archives)\n", species);
+                        break;
+                    }
+                    for (b = 0; b < 4; b++) {
+                        /* On demand, which is what PokedexText_DexEntry does.
+                         * Preloading the entry bank whole is what the screen
+                         * does NOT do, and asking for all 652 of them at once
+                         * fills the system heap. */
+                        ml = MessageLoader_Init(MSG_LOADER_LOAD_ON_DEMAND,
+                            NARC_INDEX_MSGDATA__PL_MSG, (u32)banks[b], HEAP_ID_SYSTEM);
+                        if (ml == NULL)
+                            continue;
+                        str = String_Init(256, HEAP_ID_SYSTEM);
+                        if (str != NULL) {
+                            MessageLoader_GetString(ml, species, str);
+                            memset(chars, 0, sizeof chars);
+                            String_ToChars(str, chars, 255);
+                            mmo_charcode_to_utf8((const mmo_charcode *)chars, utf8,
+                                sizeof utf8);
+                            printf("dextext %d %s %s\n", species, what[b], utf8);
+                            String_Free(str);
+                        }
+                        MessageLoader_Free(ml);
+                    }
+                } while (0);
+            }
+
+            Heap_Free(mon);
+        }
     }
 
     printf("ported %d type %u %u stats %u %u %u %u %u %u name %s util %s\n", species,

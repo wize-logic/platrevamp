@@ -1,0 +1,188 @@
+--- a/src/pokedex.c
++++ b/src/pokedex.c
+@@ -9,12 +9,33 @@
+ 
+ #include "inlines.h"
+ #include "pokedex_language.h"
+ #include "pokemon.h"
+ #include "savedata.h"
+ 
++/* platrevamp: the species this game did not ship with have their dex bits in
++ * mods/platrevamp/src/platrevamp_pokedex.c rather than in the struct below, and that
++ * file says why at length: `Pokedex` is a save table entry, the engine lays the
++ * save out by adding those entries up, and the offline front door reads a
++ * PLAYER'S OWN Platinum save through the offsets that arithmetic produces. A
++ * wider struct moves every block after it in a file this project did not write.
++ * It does not fit either; there are 28 spare bytes in that save block and the
++ * sector count is already at its cap.
++ *
++ * So every entry point that takes a species asks here first. Nothing else about
++ * this file moves, and SpeciesInvalid still says exactly what it always said
++ * about the range the struct covers. */
++extern int platrevamp_pokedex_ported(unsigned species);
++extern int platrevamp_pokedex_seen(unsigned species);
++extern int platrevamp_pokedex_caught(unsigned species);
++extern int platrevamp_pokedex_gender(unsigned species, int secondary);
++extern void platrevamp_pokedex_set_seen(unsigned species, int gender);
++extern void platrevamp_pokedex_set_caught(unsigned species, int gender);
++extern int platrevamp_pokedex_count_seen(void);
++extern int platrevamp_pokedex_count_caught(void);
++
+ static const u16 sExcludedMonsNational[] = {
+     SPECIES_MEW,
+     SPECIES_LUGIA,
+     SPECIES_HO_OH,
+     SPECIES_CELEBI,
+     SPECIES_JIRACHI,
+@@ -725,12 +746,16 @@
+     for (species = 1; species <= NATIONAL_DEX_COUNT; species++) {
+         if (Pokedex_HasCaughtSpecies(pokedexData, species) == TRUE) {
+             caughtCount++;
+         }
+     }
+ 
++    /* platrevamp: and the ported species, counted where they are stored rather
++     * than by walking a range this struct has no bits for. */
++    caughtCount += platrevamp_pokedex_count_caught();
++
+     return caughtCount;
+ }
+ 
+ u16 Pokedex_CountSeen_National(const Pokedex *pokedex)
+ {
+     CheckPokedexIntegrity(pokedex);
+@@ -740,12 +765,17 @@
+     for (species = 1; species <= NATIONAL_DEX_COUNT; species++) {
+         if (Pokedex_HasSeenSpecies(pokedex, species) == TRUE) {
+             seenCount++;
+         }
+     }
+ 
++    /* platrevamp: and the ported species, as above. The LOCAL counts below need
++     * no such line: both are gated on a Sinnoh dex number and a ported species
++     * has none, so they are the numbers they always were. */
++    seenCount += platrevamp_pokedex_count_seen();
++
+     return seenCount;
+ }
+ 
+ u16 Pokedex_CountSeen(const Pokedex *pokedex)
+ {
+     if (Pokedex_IsNationalDexObtained(pokedex)) {
+@@ -843,12 +873,16 @@
+ }
+ 
+ BOOL Pokedex_HasCaughtSpecies(const Pokedex *pokedex, u16 species)
+ {
+     CheckPokedexIntegrity(pokedex);
+ 
++    if (platrevamp_pokedex_ported(species)) {
++        return platrevamp_pokedex_caught(species) ? TRUE : FALSE;
++    }
++
+     if (SpeciesInvalid(species)) {
+         return FALSE;
+     }
+ 
+     if (SpeciesCaught(pokedex, species) && SpeciesSeen(pokedex, species)) {
+         return TRUE;
+@@ -858,12 +892,16 @@
+ }
+ 
+ BOOL Pokedex_HasSeenSpecies(const Pokedex *pokedex, u16 species)
+ {
+     CheckPokedexIntegrity(pokedex);
+ 
++    if (platrevamp_pokedex_ported(species)) {
++        return platrevamp_pokedex_seen(species) ? TRUE : FALSE;
++    }
++
+     if (SpeciesInvalid(species)) {
+         return FALSE;
+     }
+ 
+     return SpeciesSeen(pokedex, species);
+ }
+@@ -886,12 +924,19 @@
+ }
+ 
+ u32 Pokedex_DisplayedGender(const Pokedex *pokedexData, u16 species, int displaySecondary)
+ {
+     CheckPokedexIntegrity(pokedexData);
+ 
++    if (platrevamp_pokedex_ported(species)) {
++        if (!platrevamp_pokedex_seen(species)) {
++            return -1;
++        }
++        return (u32)platrevamp_pokedex_gender(species, displaySecondary);
++    }
++
+     if (SpeciesInvalid(species)) {
+         return -1;
+     }
+ 
+     if (!SpeciesSeen(pokedexData, species)) {
+         return -1;
+@@ -1002,12 +1047,20 @@
+     u16 species = Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL);
+     u32 personality = Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL);
+     u32 gender = Pokemon_GetGender(mon);
+ 
+     CheckPokedexIntegrity(pokedexData);
+ 
++    /* platrevamp: a ported species has no room in the struct and no form arrays
++     * that are keyed on it, so the whole of what this records for one is the
++     * sighting and the sex it was seen at. */
++    if (platrevamp_pokedex_ported(species)) {
++        platrevamp_pokedex_set_seen(species, (int)(gender == GENDER_FEMALE));
++        return;
++    }
++
+     if (SpeciesInvalid(species)) {
+         return;
+     }
+ 
+     if (!SpeciesSeen(pokedexData, species)) {
+         SetForm_Spinda(pokedexData, species, personality);
+@@ -1030,12 +1083,21 @@
+     u32 language = Pokemon_GetValue(mon, MON_DATA_LANGUAGE, NULL);
+     u32 personality = Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL);
+     u32 gender = Pokemon_GetGender(mon);
+ 
+     CheckPokedexIntegrity(pokedexData);
+ 
++    /* platrevamp: as above, and the language bitfield is deliberately not written
++     * either. It is one byte per species to 495 and it records which languages
++     * this player has read the entry in; a ported species has no dex entry in
++     * any language yet, so there would be nothing to spend the bit on. */
++    if (platrevamp_pokedex_ported(species)) {
++        platrevamp_pokedex_set_caught(species, (int)(gender == GENDER_FEMALE));
++        return;
++    }
++
+     if (SpeciesInvalid(species)) {
+         return;
+     }
+ 
+     if (!SpeciesSeen(pokedexData, species)) {
+         SetForm_Spinda(pokedexData, species, personality);
+@@ -1084,12 +1146,19 @@
+     int bitIndex;
+ 
+     GF_ASSERT(languageIndex < 8);
+ 
+     CheckPokedexIntegrity(pokedexData);
+ 
++    /* platrevamp: refused rather than stored, the pair of Pokedex_Capture's
++     * comment. The array is one byte per species to 495 and a ported id would
++     * read past it. */
++    if (platrevamp_pokedex_ported(species)) {
++        return FALSE;
++    }
++
+     bitIndex = species;
+     languageIndex = PokedexLanguage_LanguageToIndex(languageIndex);
+ 
+     return pokedexData->recordedLanguages[bitIndex] & (1 << languageIndex);
+ }
+ 

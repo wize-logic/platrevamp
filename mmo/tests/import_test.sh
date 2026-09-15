@@ -466,6 +466,69 @@ else
     tail -2 "$tmp/hdr.log"
 fi
 
+# The learnset header is the third committed generated file in this family, and
+# it is held OUTSIDE the block above on purpose: its source is a repository file
+# rather than a cartridge, so a machine with no Black image can still answer it
+# and should. codegen/gen5/species.json is also what the server's
+# LearnsetRegistry is generated from, which is the whole reason these pairs are
+# compiled in rather than filled -- wotbl packs a move into nine bits and stops
+# at 511 where Gen 5 reaches 559, so the archive cannot carry them and the two
+# sides would otherwise have no single source to agree through.
+GEN5_SPECIES="$ROOT/../codegen/gen5/species.json"
+if [ ! -f "$ROOT/src/learnset_port.gen.h" ]; then
+    bad "mmo/src/learnset_port.gen.h is committed beside the tool that writes it"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to regenerate the learnset port header)"
+elif [ ! -f "$GEN5_SPECIES" ]; then
+    bad "codegen/gen5/species.json is the learnset header's source and is committed"
+elif python3 "$ROOT/tools/gen_learnset_port.py" "$GEN5_SPECIES" \
+        "$tmp/learnset_port.gen.h" > "$tmp/learnset.log" 2>&1 \
+        && cmp -s "$tmp/learnset_port.gen.h" "$ROOT/src/learnset_port.gen.h"; then
+    ok "the committed learnset port header is what its tool emits"
+else
+    bad "the committed learnset port header is what its tool emits"
+    echo "       regenerate: python3 mmo/tools/gen_learnset_port.py"
+    tail -2 "$tmp/learnset.log"
+fi
+
+# AND THE POKEDEX HALF OF IT, which is its own door because the entry is drawn
+# from a second archive and four message banks rather than from the species
+# tables. Both fills are run over the same two cartridges into temp directories
+# and every byte of all six members has to match: a player composes the package
+# with the C one at Play and has no Python, so the only thing keeping the two
+# one fill is running both. The same argument followcompose.c and soundcompose.c
+# make about their own pairs.
+if [ ! -x "$BUILD/platrevamp-launch" ]; then
+    echo "  SKIP (no launcher built to run the Pokedex fill)"
+elif ! command -v python3 >/dev/null 2>&1; then
+    echo "  SKIP (no python3 to run the porter's half)"
+elif [ ! -f "$SRC5" ]; then
+    echo "  SKIP (no Gen 5 cartridge at $SRC5; set PLATREVAMP_GEN5_ROM)"
+elif [ ! -f "$ROM" ]; then
+    echo "  SKIP (no built image at $ROM to grow the Pokedex banks from)"
+elif ! "$BUILD/platrevamp-launch" --compose-pokedex "$SRC5" "$ROM" \
+        "$tmp/cdex" > "$tmp/cdex.log" 2>&1; then
+    bad "the launcher's own Pokedex fill runs"
+    tail -2 "$tmp/cdex.log" | sed 's/^/       /'
+elif ! python3 -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+from pathlib import Path
+import gen5_tables, portdex, portspecies
+engine = Path(sys.argv[4])
+black = gen5_tables.nitro_rom(Path(sys.argv[2]), engine)
+plat = gen5_tables.nitro_rom(Path(sys.argv[3]), engine)
+pkg = Path(sys.argv[5]); pkg.mkdir(parents=True, exist_ok=True)
+portdex.fill(pkg, portdex.black_dex(black), plat, engine, portspecies.write_member, black)
+' "$ROOT" "$SRC5" "$ROM" "$ENGINE" "$tmp/pdex" > "$tmp/pdex.log" 2>&1; then
+    bad "the porter's own Pokedex fill runs"
+    tail -2 "$tmp/pdex.log" | sed 's/^/       /'
+elif diff -r "$tmp/pdex/narc" "$tmp/cdex/narc" > "$tmp/dexdiff.log" 2>&1; then
+    ok "the launcher's Pokedex fill is the porter's, byte for byte"
+else
+    bad "the launcher's Pokedex fill is the porter's, byte for byte"
+    head -3 "$tmp/dexdiff.log" | sed 's/^/       /'
+fi
+
 if [ ! -f "$ROOT/TRAINER_GFX" ]; then
     bad "mmo/TRAINER_GFX is committed beside the recipe that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then

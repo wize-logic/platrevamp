@@ -188,3 +188,87 @@ int platrevamp_cry_play(int species, int pan, int volume)
            species, row->samples, row->rate, pan, volume);
     return 1;
 }
+
+
+/* ------------------------------------------------- the Pokedex's own graph
+ *
+ * The dex's cry page draws a bar graph of the wave and animates it as the cry
+ * plays, out of a SNDWaveData it gets from Sound_LoadPokedexDataForSpecies.
+ * That function is the engine's, it clamps anything past its own last species
+ * to Bulbasaur's, and unlike the two PLAYBACK functions beside it, it was never
+ * patched: a ported species made its own sound and drew Bulbasaur's picture of
+ * it. This is the missing half.
+ *
+ * The header is built to say what a native one says, read out of the running
+ * game rather than assumed: species 1 answers format 0 (PCM8), rate 10512,
+ * looplen 2046. 2046 at 10512 Hz would be a fifth of a second and a cry is not;
+ * 2046 THIRTY-TWO BIT WORDS is 8184 samples, which is four fifths of a second
+ * and is one. So looplen is in words, the DS's own convention, and the graph
+ * reads the first quarter of the wave. Saying the same thing here makes a
+ * ported cry's graph behave exactly like a native one instead of merely being
+ * in bounds.
+ *
+ * The samples are PCM8, which the amplitude walk reads as signed: it counts
+ * sign changes in a window. The pack holds PCM16, so it is shifted down by
+ * eight on the way into this buffer. Nothing plays from here: the cry itself
+ * still goes out through platrevamp_cry_play as the wave it is. */
+#define CRY_TIMER_CLOCK 16756991u
+
+static SNDWaveData *s_wave;
+
+const void *platrevamp_cry_wave_data(int species)
+{
+    const struct cry_row *row = NULL;
+    int wire = mmo_species_port_wire_id(species);
+    unsigned i, take;
+    s8 *out;
+
+    bind_once();
+    for (i = 0; i < (unsigned)s_nrows; i++) {
+        if (s_rows[i].species == wire) {
+            row = &s_rows[i];
+            break;
+        }
+    }
+    if (row == NULL || s_file == NULL || row->samples == 0)
+        return NULL;
+    take = row->samples;
+    if (take > (unsigned)CRY_BUFFER_SAMPLES)
+        take = (unsigned)CRY_BUFFER_SAMPLES;
+
+    if (s_wave == NULL) {
+        s_wave = malloc(sizeof *s_wave + (size_t)CRY_BUFFER_SAMPLES);
+        if (s_wave == NULL)
+            return NULL;
+    }
+    /* Read in chunks through a buffer of this function's own rather than
+     * through s_pcm: that one is handed to the mixer as the LIVE buffer a cry
+     * is playing out of, and the dex asks for wave data on a page where a cry
+     * may already be sounding. Borrowing it would have overwritten the audio
+     * mid-note for the sake of a picture. */
+    if (fseek(s_file, (long)row->offset, SEEK_SET) != 0)
+        return NULL;
+    out = (s8 *)s_wave->samples;
+    for (i = 0; i < take; ) {
+        short chunk[512];
+        unsigned want = take - i;
+        unsigned got, k;
+
+        if (want > (unsigned)(sizeof chunk / sizeof chunk[0]))
+            want = (unsigned)(sizeof chunk / sizeof chunk[0]);
+        got = (unsigned)fread(chunk, 2, want, s_file);
+        if (got != want)
+            return NULL;
+        for (k = 0; k < got; k++)
+            out[i + k] = (s8)(chunk[k] >> 8);
+        i += got;
+    }
+
+    s_wave->param.format = 0;                 /* PCM8, as every cry here is */
+    s_wave->param.loopflag = 0;
+    s_wave->param.rate = row->rate;
+    s_wave->param.timer = (u16)(CRY_TIMER_CLOCK / (row->rate ? row->rate : 1));
+    s_wave->param.loopstart = 0;
+    s_wave->param.looplen = take / 4;         /* words, the way a native says it */
+    return s_wave;
+}

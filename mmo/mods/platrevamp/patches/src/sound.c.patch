@@ -1,6 +1,9 @@
---- a/src/sound.c	2026-09-03 00:15:39.954153965 -0400
-+++ b/src/sound.c	2026-09-03 00:15:39.995544842 -0400
-@@ -391,11 +391,20 @@
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -388,17 +388,26 @@
+ 
+ static void Sound_Impl_ResumeAndSwitchFieldBGM(u16 bgmID, u16 unused)
+ {
      u16 *currentBGM = SoundSystem_GetParam(SOUND_SYSTEM_PARAM_FIELD_BGM);
      u16 currentBankID = Sound_GetBankIDFromSequenceID(*currentBGM);
  
@@ -26,7 +29,13 @@
      }
  
      SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_BGM));
-@@ -417,12 +426,21 @@
+     Sound_SetBGMPlayerPaused(PLAYER_FIELD, FALSE);
+     Sound_FadeInBGM(SOUND_VOLUME_MAX, 40, BGM_FADE_IN_TYPE_FROM_ZERO);
+     Sound_SetFieldBGMBankState(FIELD_BGM_BANK_STATE_IDLE);
+@@ -414,18 +423,27 @@
+         Sound_SetSubScene(0);
+         SoundSystem_LoadSequenceEx(*newFieldBGM, NNS_SND_ARC_LOAD_BANK);
+         SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_BGM_BANK));
          Sound_LoadSoundEffectsForScene(SOUND_SCENE_FIELD);
          SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_SFX));
  
@@ -53,7 +62,41 @@
          }
  
          SoundSystem_SaveHeapState(SoundSystem_GetParam(SOUND_SYSTEM_PARAM_HEAP_STATE_BGM));
-@@ -1336,6 +1354,14 @@
+     }
+ }
+ 
+@@ -1118,12 +1136,27 @@
+ }
+ 
+ const SNDWaveData *Sound_LoadPokedexDataForSpecies(int species)
+ {
+     SoundSystem_LoadHeapState(Sound_GetHeapState(SOUND_HEAP_STATE_SUB_SFX));
+ 
++    /* platrevamp: a ported species' cry is not on this shelf at all. The pack
++     * holds it as raw PCM beside the archive (mods/platrevamp/src/platrevamp_cries.c),
++     * so the clamp below would have handed the Pokedex Bulbasaur's wave. The
++     * two PLAYBACK functions are patched and make the right sound; this is the
++     * one that feeds the cry page's bar graph, so without it a Gen 5 species
++     * sounded like itself and drew Bulbasaur. */
++    {
++        extern const void *platrevamp_cry_wave_data(int species);
++        const SNDWaveData *ported = platrevamp_cry_wave_data(species);
++
++        if (ported != NULL) {
++            return ported;
++        }
++    }
++
+     u16 waveArcID = species;
+ 
+     if (waveArcID != chatot_cry_swar) {
+         if (species > MAX_SPECIES || species == SPECIES_NONE) {
+             waveArcID = bulbasaur_cry_swar;
+         }
+@@ -1333,12 +1366,20 @@
+ }
+ 
+ void Sound_ConfigureBGMChannelsAndReverb(enum SoundChannelConfig config)
  {
      if (config == SOUND_CHANNEL_CONFIG_DEFAULT) {
          Sound_SetBGMAllocatableChannels(BGM_PLAYER_NORMAL_CHANNELS);
@@ -68,7 +111,13 @@
          Sound_StopReverb(0);
      } else if (config == SOUND_CHANNEL_CONFIG_TITLE) {
          Sound_SetBGMAllocatableChannels(BGM_PLAYER_EXTRA_CHANNELS);
-@@ -1358,9 +1384,11 @@
+         Sound_StartReverb(30);
+     } else { // SOUND_CHANNEL_CONFIG_ENDING or anything else
+         Sound_SetBGMAllocatableChannels(BGM_PLAYER_EXTRA_CHANNELS);
+@@ -1355,15 +1396,17 @@
+         Sound_SetBGMPlayerPaused(PLAYER_FIELD, TRUE);
+     } else {
+         Sound_StopWaveOutAndSequences();
      }
  }
  
@@ -81,3 +130,6 @@
  }
  
  void Sound_Set2PokemonCriesAllowed(BOOL allowed)
+ {
+     u8 *param = SoundSystem_GetParam(SOUND_SYSTEM_PARAM_ALLOW_2_POKEMON_CRIES);
+     *param = allowed;

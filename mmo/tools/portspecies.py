@@ -126,20 +126,27 @@ import porticons  # noqa: E402  (and it owns the icon half)
 import portsprites  # noqa: E402  (and it owns the icon half)
 import portmoves  # noqa: E402  (the 92 moves: table, text, animation, stub)
 import portabilities  # noqa: E402  (and the 41 abilities they and the species name)
+import portdex  # noqa: E402  (and the Pokedex entry a species id indexes)
 
 PERSONAL_NARC = "poketool/personal/pl_personal.narc"
 PERSONAL_NARC_BLACK = gen5_tables.PERSONAL_NARC
 
-# The learnset archive pokemon.c indexes by species carries nothing a ported
-# species needs -- the server owns a monster's moveset and platrevamp_seat_build_mon
-# overwrites the moves the engine would have chosen -- but it is READ on every
-# seat, so an id past its end is a read off the end rather than a missing
-# feature. It is filled with an empty learnset, which is the true answer as well
-# as the safe one.
+# THE LEARNSET ARCHIVE STAYS EMPTY, and it is the only member here that does.
+# Not because a ported species has no learnset, which was the old reason and was
+# wrong twice over: this game packs a learnset entry as `u16 move : 9; u16 level
+# : 7`, and nine bits stop at move 511 where Black's table reaches 559, so a Gen
+# 5 learnset cannot be spelled in this archive at any member index. The member is
+# still WRITTEN, because pokemon.c reads it on every seat and an id past its end
+# is a read off the end rather than a missing feature.
 #
-# A Gen 5 learnset could not be carried even if it were wanted: this game packs a
-# learnset entry as `u16 move : 9; u16 level : 7`, and nine bits stop at move 511
-# where Black's table reaches 559.
+# The real pairs are compiled into the client instead, unpacked, out of
+# codegen/gen5/species.json by tools/gen_learnset_port.py, and the three engine
+# walks that read a learnset ask that table first (mmo/include/learnset_port.h).
+# Until they did, a wild Gen 5 came out of the engine's own roller with four
+# empty slots, a caught one learned nothing on a level up, and the move relearner
+# had nothing to offer. The server was never the owner of that: it rolls a
+# moveset for a monster it creates, and the client rolls the wild one it is
+# fighting.
 LEARNSET_NARC = "poketool/personal/wotbl.narc"
 EMPTY_LEARNSET = b"\xff\xff\xff\xff"
 
@@ -656,6 +663,7 @@ def main(argv):
     black_sprites = rom.narc_members(portsprites.SPRITE_NARC_BLACK)
     move_rows, move_names, move_descs = portmoves.black_moves(rom)
     ability_names, ability_uppers, ability_descs = portabilities.black_abilities(rom)
+    dex = portdex.black_dex(rom)
     anims = portmoves.read_anims(MMO / "MOVE_ANIMS")
     plat_pokegra = plat.narc_members(portsprites.POKEGRA_NARC)
     plat_height = plat.narc_members(portsprites.HEIGHT_NARC)
@@ -696,6 +704,10 @@ def main(argv):
         ability_names, ability_uppers, ability_descs, plat, engine)
     failures += ability_failures
     for line in ability_lines:
+        print("  " + line)
+    dex_failures, dex_lines = portdex.check(dex, plat, engine, rom)
+    failures += dex_failures
+    for line in dex_lines:
         print("  " + line)
 
     seed, messages = read_bank(messages_narc[SPECIES_NAME_BANK])
@@ -752,6 +764,8 @@ def main(argv):
         print("  " + line)
     for line in portabilities.fill(pkg, ability_names, ability_uppers, ability_descs,
                                    plat, engine, write_member):
+        print("  " + line)
+    for line in portdex.fill(pkg, dex, plat, engine, write_member, rom):
         print("  " + line)
     if unknown_machines:
         print("  %d of this game's %d machines teach a move Gen 5 has none for, so "

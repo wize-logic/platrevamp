@@ -1,6 +1,27 @@
 --- a/src/battle/battle_script.c
 +++ b/src/battle/battle_script.c
-@@ -2127,7 +2127,14 @@
+@@ -73,12 +73,17 @@
+ #include "unk_0201567C.h"
+ #include "unk_0208C098.h"
+ 
+ #include "res/battle/scripts/sub_seq.naix"
+ #include "res/text/bank/battle_strings.h"
+ 
++/* platrevamp: whether this build has a Pokedex page to draw for this species
++ * (mods/platrevamp/src/platrevamp_pokedex.c). True for everything this game shipped
++ * with, and for a ported one once a fill has grown the dex archives. */
++extern int platrevamp_pokedex_has_entry(unsigned species);
++
+ typedef BOOL (*BtlCmd)(BattleSystem *, BattleContext *);
+ 
+ typedef struct BattleMessageParams {
+     int id; //< ID of the message in the battle text bank
+     int tags; //< Tags defining what each parameter should be interpreted as
+     int params[6]; //< Params for the rendered message
+@@ -2139,13 +2144,20 @@
+     }
+ 
+     if (battleCtx->defender == BATTLER_NONE) {
          battleCtx->commandNext = BATTLE_CONTROL_UPDATE_MOVE_BUFFERS;
          BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
      } else {
@@ -16,7 +37,13 @@
      }
  
      return FALSE;
-@@ -2892,8 +2899,13 @@
+ }
+ 
+ /**
+@@ -2904,14 +2916,19 @@
+                         battleCtx->msgBuffer.tags = TAG_NICKNAME_ABILITY;
+                         battleCtx->msgBuffer.params[0] = BattleSystem_NicknameTag(battleCtx, battleCtx->sideEffectMon);
+                         battleCtx->msgBuffer.params[1] = battleCtx->battleMons[battleCtx->sideEffectMon].ability;
                      }
  
                      result = 1;
@@ -31,7 +58,13 @@
                      if (battleCtx->sideEffectType == SIDE_EFFECT_TYPE_ABILITY) {
                          SetupNicknameAbilityNicknameAbilityMsg(battleCtx, BattleStrings_Text_PokemonsAbilitySuppressedPokemonsAbility_AllyAlly); // "{0}'s {1} suppressed {2}'s {3}!"
                      } else {
-@@ -3515,7 +3527,14 @@
+                         SetupNicknameAbilityStatMsg(battleCtx, BattleStrings_Text_PokemonsAbilityPreventsBufferStatLoss, statOffset); // "{0}'s {1} prevents {2} loss!"
+                     }
+ 
+@@ -3527,13 +3544,20 @@
+ 
+         if (battleCtx->defender == BATTLER_NONE) {
+             battleCtx->commandNext = BATTLE_CONTROL_UPDATE_MOVE_BUFFERS;
              BattleScript_Jump(battleCtx, NARC_INDEX_BATTLE__SKILL__SUB_SEQ, subscript_no_target);
          } else {
              ATTACKER_ACTION[BATTLE_ACTION_CHOOSE_TARGET] = battleCtx->defender;
@@ -47,7 +80,13 @@
          }
      } else {
          battleCtx->selfTurnFlags[battleCtx->attacker].skipPressureCheck = TRUE;
-@@ -3679,13 +3698,19 @@
+     }
+ 
+     return FALSE;
+@@ -3691,19 +3715,25 @@
+         TrainerMonWithMovesAndItem *party = (TrainerMonWithMovesAndItem *)rawParty;
+         lastLevel = party[trainer.header.partySize - 1].level;
+         break;
      }
      }
  
@@ -70,7 +109,13 @@
      }
  
      Heap_Free(rawParty);
-@@ -8365,6 +8390,16 @@
+     return prize;
+ }
+ 
+@@ -8377,12 +8407,22 @@
+  */
+ static BOOL BtlCmd_CheckEffectActivation(BattleSystem *battleSys, BattleContext *battleCtx)
+ {
      BattleScript_Iter(battleCtx, 1);
      int jumpNoEffect = BattleScript_Read(battleCtx);
  
@@ -87,3 +132,30 @@
      u16 effectChance;
      if (Battler_Ability(battleCtx, battleCtx->attacker) == ABILITY_SERENE_GRACE) {
          effectChance = CURRENT_MOVE_DATA.effectChance * 2;
+     } else {
+         effectChance = CURRENT_MOVE_DATA.effectChance;
+     }
+@@ -10529,13 +10569,22 @@
+                     mon = BattleSystem_GetPartyPokemon(data->battleSys, battler, data->battleCtx->selectedPartySlot[battler]);
+                     BattleSystem_SetPokemonCatchData(data->battleSys, data->battleCtx, mon);
+                     sub_02015738(BattleSystem_GetPaletteAnimator(data->battleSys), 1);
+                     PaletteData_StartFade(paletteData, PLTTBUF_MAIN_BG_F | PLTTBUF_SUB_BG_F | PLTTBUF_MAIN_OBJ_F | PLTTBUF_SUB_OBJ_F, 0xFFFF, 1, 0, 16, 0);
+                     PokemonSpriteManager_StartFadeAll(monSpriteMan, 0, 16, 0, 0);
+                     data->seqNum = SEQ_CATCH_MON_DONE;
+-                } else if (BattleSystem_HasCaughtSpecies(data->battleSys, Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL))) {
++                /* platrevamp: the dex records a ported species and, once the
++                 * player's own cartridges have been read, has a page to show
++                 * for one. Until they have, the archives the screen draws from
++                 * hold 493 rows and it would open blank, so the catch is
++                 * recorded and the screen is skipped, which is the same answer
++                 * a species already caught gets. Asked of the archive rather
++                 * than of the species, so a filled client shows the page and an
++                 * unfilled one is exactly as it was. */
++                } else if (!platrevamp_pokedex_has_entry(Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL))
++                        || BattleSystem_HasCaughtSpecies(data->battleSys, Pokemon_GetValue(mon, MON_DATA_SPECIES, NULL))) {
+                     sub_02015738(BattleSystem_GetPaletteAnimator(data->battleSys), 1);
+                     PaletteData_StartFade(paletteData, PLTTBUF_MAIN_BG_F | PLTTBUF_MAIN_OBJ_F, 0xFFFF, 1, 0, 16, 0);
+                     PokemonSpriteManager_StartFadeAll(monSpriteMan, 0, 16, 0, 0);
+                     data->seqNum = SEQ_CATCH_MON_SKIP_POKEDEX;
+                 } else {
+                     BattleMessage msg;

@@ -1519,20 +1519,75 @@ to all five out of the same cartridge:
 | archive | held | appended |
 |---|---|---|
 | `poketool/personal/pl_personal.narc` | 508 | 156 at 508, SYNTHESISED from Gen 5's own 60-byte entry |
-| `poketool/personal/wotbl.narc` | 508 | 156 empty learnsets |
-| `poketool/personal/evo.narc` | 508 | 156 empty evolution tables |
+| `poketool/personal/wotbl.narc` | 508 | 156 empty learnsets; the real ones are compiled in, see below |
+| `poketool/personal/evo.narc` | 508 | 156 evolution tables, the cartridge's own |
 | `poketool/icongra/pl_poke_icon.narc` | 547 | 156 icons at 547 |
 | `msgdata/pl_msg.narc` member 412 | 496 entries | rewritten with 156 names at 496 |
+
+and, through `tools/portdex.py`, the six a Pokedex ENTRY is drawn from:
+
+| archive | held | appended |
+|---|---|---|
+| `application/zukanlist/.../zukan_data.narc` member 0 | 494 heights | grown to 652 |
+| `application/zukanlist/.../zukan_data.narc` member 1 | 494 weights | grown to 652 |
+| `msgdata/pl_msg.narc` bank 709 | 494 height strings | grown to 652 |
+| `msgdata/pl_msg.narc` bank 707 | 494 weight strings | grown to 652 |
+| `msgdata/pl_msg.narc` bank 711 | 494 categories | grown to 652 |
+| `msgdata/pl_msg.narc` bank 706 | 494 dex entries | grown to 652 |
+| `application/zukanlist/.../zukan_data.narc` member 11 | 493 national order | grown to 649 |
+| `application/zukanlist/.../zukan_data.narc` members 13-57 | 45 sort and filter lists | rebuilt over 649 |
+
+The numbers are Black's own personal entry at offset 36 and 38, in this game's
+units. The strings are the cartridge's own with only their presentation changed,
+because no single conversion constant reproduces all 493 of this game's. The
+category crosses untouched. The paragraph is re-wrapped to 240 px, the width
+`RenderDexEntry` centres to, measured in the engine's own `FONT_SYSTEM` glyph
+widths: in characters 72 of the 156 appeared not to fit three lines, and in
+pixels every one does. Four oracles hold the reading, and every one of them
+disagrees on Giratina alone, whose Origin forme this game keeps in a second
+archive that Gen 5 has no counterpart for.
+
+Member 11 is the order the dex screen walks, and the ported species go on it in
+NATIONAL order: Victini and Snivy are national 494 and 495 though they carry 650
+and 651 in here, so they sort between Arceus and Tepig and print those numbers.
+The 45 sort and filter lists behind it are rebuilt whole rather than appended to,
+and each rule reproduces this game's own member from its own data. Two were not
+what they looked like: the name sort is on the decoded text rather than on
+charcodes (the hyphen in HO-OH sorts before a letter, which it does not in
+charcode order), and the key is the name the BANK will hold rather than the one
+the cartridge spells, because the fill uppercases. Body shape is the one default
+in any of it: a ported species has none anywhere, so it takes the engine's
+default of 0. The Sinnoh list is not grown, because a ported species has no
+Sinnoh number.
+
+Gen 5 has no footprints at all, so a ported species draws the blank one, and no
+size comparison, so those arrays stay this game's own.
 
 The personal entry is the only one that is built rather than copied, and its
 oracle is the same shape as the icons': build all 493 species both games have
 and compare them against this game's OWN archive, byte for byte. Every field
 that means the same thing in both comes out identical, and the five that differ
-are named in the tool. The learnsets and evolutions are deliberately EMPTY --
-the server owns both, and this game packs a learnset move into nine bits, which
-stops at 511 where the Gen 5 table reaches 559. The name bank is rewritten, so
-the writer is checked by rewriting it unchanged first and insisting on the same
-12,180 bytes.
+are named in the tool. The name bank is rewritten, so the writer is checked by
+rewriting it unchanged first and insisting on the same 12,180 bytes.
+
+The learnset member is the one that stays empty, and it is the only fact about a
+ported species that no appended member can carry: this game packs a learnset
+entry as `u16 move : 9; u16 level : 7`, and nine bits stop at move 511 where
+Black's table reaches 559. So the pairs are compiled in instead, unpacked, out
+of `codegen/gen5/species.json`, which is the same file the server's
+`LearnsetRegistry` is generated from; `tools/gen_learnset_port.py` writes
+`mmo/src/learnset_port.gen.h` and `mmo/include/learnset_port.h` is the door. Both
+ends reading one list is what makes the moveset this client rolls for a monster
+and the moveset the server rolls for it the same list by construction. Three
+engine walks read a learnset and all three ask that table first: the initial
+moveset, the level up learn and the move relearner's offer. Until they did, a
+wild Gen 5 came out of `CreateWildMon_Scripted` with four empty slots and could
+only Struggle.
+
+The evolution member was empty beside it until 2026-09-06 on the same stated
+grounds, and those grounds were wrong: nothing on the server ever sends the
+evolution prompt, because THIS side runs the game's own evolution screen off
+`evo.narc`. It carries the cartridge's own rows now.
 
 `mmo/POKE_ICONS` is the icon table and `mmo/src/species_port.gen.h` is where the
 client looks. What the running fused binary says with a fill loaded

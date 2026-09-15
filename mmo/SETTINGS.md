@@ -186,13 +186,15 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 41 keys, nine of them retired and read as nothing, named
+`launcher.cfg`, 47 keys, ten of them retired and four the handheld's own,
+all fourteen read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
-`render-scale`, `hd3d`, `pace`, `field-hz`, `light`, `layout`,
+`render-scale`, `hd3d`, `pace`, `field-hz`, `light`, `lamps`, `water`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
-`soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`. The `feed` rows are the update
+`soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`,
+`ui-scale`, `touch`, `touch-alpha`, `touch-size`. The `feed` rows are the update
 inventory: the directory of signed documents, the public key they verify
 under, the URL (https, or plain http for a server on a laptop) a Play fetches
 them (and stale files) from first, and `feed-ca`, a PEM file of certificates
@@ -225,25 +227,59 @@ moved up one, once: 1 becomes sd, 2 or more becomes hd, and the next save
 writes the name. The port itself rasterizes to 4, and since the rasterizer
 stopped smearing wide frames there the front door offers it as **ultra**
 (PC_HD3D=4); a machine that cannot hold its frames at 4 drops pictures rather
-than pacing, so the row is the player's to try. pace is console (default) or unlimited
-(PC_PACE, the port's pacer). field-hz is 60 (default) or 30 (PC_FIELD_HZ):
+than pacing, so the row is the player's to try. field-hz is 60 (default) or 30 (PC_FIELD_HZ):
 the console's overworld ticks thirty times a second, its loop waiting two
 vblanks a tick, so a 60 Hz panel shows every field picture twice; 60 ticks
 the field once a vblank, each step halved and every counter gated so nothing
 plays faster, while battles, menus and the title keep their 30. The engine's
 own default stays 30, the console's, so the diff instrument keeps its oracle;
 the front door states 60. light is full (default), soft or vanilla
-(PC_GPU3D_LIGHT): how the gl producer lights the 3D layer, the DS's own
+(PC_GPU3D_LIGHT **and PC_GPU3D**: anything but vanilla asks for the gl
+producer as well, since nothing else draws any of it — until 2026-09-14 the
+row was stated and then drawn by the software rasterizer, which is a setting
+that is not one; a machine that can give no context says so and stays soft,
+which draws what vanilla would have): how the producer lights the 3D layer, the DS's own
 per-vertex light, per pixel from the game's material and lights, or that plus
 the sun's shadow from a 2048-square depth map. The sun rides the game's
-clock, which is the server's world clock in a session: up in the east at six,
-south and high at noon, down in the west at eighteen, then the moon on the
-same arc with a fainter shadow, the shadow fading out through dawn and dusk
-so its direction never jumps (the game's own lights are a headlight and the
-SDK's defaults at every hour, so the sun is the port's; PC_GPU3D_SUN fixes
-one). It reaches the picture wherever the gl producer
-draws, the handheld's keep mode above all; the desktop's software rasterizer
-draws vanilla whatever the row says. layout is fill (default), smart, stacked or
+clock, which is the server's world clock in a session: round from the east at
+six through the south at noon to the west at eighteen, then the moon on the
+same round with a fainter shadow, the shadow fading out through the hour after
+each switch so its direction never jumps. It stays high the whole day, since
+this is a town seen from above and a low sun laid every building's shadow
+across the street: a wall's shadow is most of the wall's height at six and a
+third at noon. Every polygon the game submits casts, on screen or just off it,
+and a person's sprite casts standing up and facing the sun; the shadow falls
+only on an outdoor map, never in a room, a cave, a battle or on the title.
+(The game's own lights are a headlight and the SDK's defaults at every hour,
+so the sun is the port's; PC_GPU3D_SUN fixes one.) Since 2026-09-14 the sun
+also lights: outdoors every pixel is the DS's colour times ambient plus sun
+by how the surface faces the sun and whether it is in shadow, held so the
+game's own day and night colouring keeps its brightness and only the
+direction is added. A wall toward the sun sits at the game's colour and a
+wall away from it drops toward the ambient, a person standing in shade is
+shaded, and the shade's tone is the same 0.62 by day and 0.80 by night the
+shadow painted flat before. PC_GPU3D_DAYLIGHT=A,S scales the ambient and
+sun columns for tuning; S above one is more contrast. By night the map's
+lamps light it too: a street lamp is part of the map's own model under a
+material named for what it is, the port watches those names as the map
+draws, and the eight nearest become pools of warm light on the street,
+fading in through the hour after eighteen and out through the hour after
+five; a cave's stay on, and a lit window is a smaller glow on its own wall.
+lamps and water are the two switches under that row (PC_GPU3D_LAMPS,
+PC_GPU3D_WATER, both on, both nothing at vanilla): the newest things in the
+picture, kept as switches so a player can put either back the way the DS
+drew it and look at the two side by side.
+The names are a built-in table read off the picture in every Sinnoh town
+(the game draws a bulb or a lit window as bright by night as by day, and
+the port's survey tool stood in each town and measured it); PC_LAMPS_TRACE=2
+lists a map's material names and a PC_LAMPS file adds tokens for one the
+survey did not see, PC_GPU3D_LAMPS=0 turns the pools off. The water (the
+sea, a lake, a puddle, a waterfall, by their material names) sparkles on
+its own brightest ripples by the sun's height, leans toward the hour's sky
+and softens at its edge where the ground under it is near; PC_GPU3D_WATER=0
+puts the DS's water back. It reaches the picture
+wherever the gl producer draws, the handheld's keep mode above all; the
+desktop's software rasterizer draws vanilla whatever the row says. layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing
@@ -336,12 +372,24 @@ came back live at the owner's ask (2026-08-24), on the terms that kept it out:
 it holds the window's own --bind string, written by the launcher's Controls
 panel, only what differs from the window's defaults — never a second table
 (see The key map, above). `server`, `gameport`, `session`,
-`save`, `character`, `world`, `pass`, `soundfont` and `camera-distance` are
-the nine retired keys: still
+`save`, `character`, `world`, `pass`, `soundfont`, `camera-distance` and
+`pace` are the ten retired keys: still
 accepted, read as nothing (`pass` is also scrubbed from the file on read,
 since the client signs in with a token now), so a `launcher.cfg` written
 before any of those changes still opens rather than stopping the front
-door on an unknown key. A player
+door on an unknown key. The last four are the app's own rows -- the shim's
+UI scale and the three that describe a pad drawn on glass -- which have no
+question to answer on a desktop but are written into this same file by the
+handheld's front door, since either file is meant to read as the other
+(mmo/ANDROID.md). Refusing them made a `launcher.cfg` carried off a device
+fail to open here at all, which is the refusal doing the opposite of its
+job: it is there to catch a typo, and a row belonging to the other end of
+the same file is not one. `pace` went on 2026-09-14 and is the one worth a
+sentence: the mixer makes one frame of audio per emulated frame and the
+ring is a second long, so a run above the console's rate overruns it and
+the sound breaks up — which the port's own help for that flag says in those
+words. That makes it a development flag, not a choice to put in front of a
+player, and the suite and `PC_PACE` still reach it. A player
 who wants the pokeplatinum port's own single-player boot has the port's own
 front door for it (`mmo/play.sh`), which is where it always ran.
 `tests/settings_test.sh` reads the pin the build used out of

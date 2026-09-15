@@ -1010,8 +1010,12 @@ static void engine_env(struct android_app *app)
     /* The overworld once a vblank, as the desktop's front door defaults;
      * platrevamp.env can still say 30 (PC_FIELD_HZ, pc/src/pc_tick.c). */
     setenv("PC_FIELD_HZ", "60", 0);
-    /* The sun's shadow, as the desktop's front door defaults; platrevamp.env
-     * can still say soft or vanilla (PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c). */
+    /* The sun's shadow, as the desktop's front door defaults. This is the
+     * FALLBACK, not the setting: the door's Lighting row runs ahead of this
+     * and sets the same variable with no overwrite (mmo_frontdoor_apply),
+     * so a run with a door takes the row and a run without one -- a scripted
+     * boot, the viewer off -- takes this. platrevamp.env beats both
+     * (PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c). */
     setenv("PC_GPU3D_LIGHT", "full", 0);
     /* THE CHANNEL IS PART OF THIS OR THE FIX WAS HALF A FIX. The first split
      * moved only the rom and the save here, and a cartridge supplied through
