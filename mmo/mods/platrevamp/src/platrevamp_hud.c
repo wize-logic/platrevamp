@@ -744,6 +744,60 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
 
         snap.underground = platrevamp_underground_active() ? 1u : 0u;
     }
+    /* A scene is running, so the rows that end a session are not offered:
+     * leaving now drops what the scene has written and plays it again
+     * (platrevamp_boot.c). Distinct from guest_busy above, which is true of every
+     * dialog, menu and screen and would take Exit away for an open bag. */
+    {
+        extern int platrevamp_scene_in_progress(void);
+
+        snap.scene = platrevamp_scene_in_progress() ? 1u : 0u;
+        /* Said out loud because the alternative is guessing. Whether the window
+         * greys the rows that end a session is otherwise invisible in a log:
+         * the bit is published, the window draws off it, and nothing writes
+         * down that it happened. A report of "Exit was still pressable" can
+         * then be answered from the log instead of from a theory. */
+        {
+            static int said = -1;
+
+            if ((int)snap.scene != said) {
+                said = (int)snap.scene;
+                printf("platrevamp: the window's exit rows are %s\n",
+                       said ? "standing down for a scene" : "live again");
+            }
+        }
+    }
+    /*
+     * THE HEAVY HALF RUNS AT FIFTEEN HERTZ. Everything above this line is a
+     * few loads; everything below rebuilds the chat, the party, the friends,
+     * the guild, the map, the objectives, the GTL, the mail, the bag and the
+     * net from the game's own state -- about sixty kilobytes filled and then
+     * compared -- and it ran on every frame to find, nearly every frame,
+     * that nothing had changed. Measured in the owner's Windows sessions of
+     * 2026-09-16: 2.5 ms of every 16.7, the largest single thing this side
+     * of the door did. The fields above are the ones a player feels late --
+     * which screen the window lays out, whether the guest is busy, the line
+     * being typed -- so a change in any of them still rebuilds at once; the
+     * rest waits for the next fourth frame, 66 ms at most, which no panel
+     * on the window shows.
+     */
+    {
+        static unsigned nth;
+
+        if (g_have_last
+            && snap.lower == g_last.lower && snap.app == g_last.app
+            && snap.composing == g_last.composing
+            && snap.send_type == g_last.send_type
+            && snap.font_ready == g_last.font_ready
+            && snap.guest_busy == g_last.guest_busy
+            && snap.has_dex == g_last.has_dex
+            && snap.underground == g_last.underground
+            && snap.scene == g_last.scene
+            && strcmp(snap.compose, g_last.compose) == 0
+            && strcmp(snap.compose_to, g_last.compose_to) == 0
+            && (++nth & 3u) != 0u)
+            return;
+    }
     fill_chat(&snap, c);
     fill_party(&snap, c, fs);
     fill_friends(&snap, c);

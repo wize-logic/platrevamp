@@ -394,7 +394,15 @@ constructor(
     const val TWINLEAF_HOUSE_STATE_VAR = "sinnoh/VAR_PLAYER_HOUSE_STATE"
     const val TWINLEAF_HOUSE_STATE_AFTER_BATTLE = 3
     const val SINNOH_REGION: Byte = 3
-    const val FLAG_HAS_PARTNER = 2408
+    /**
+     * The decomp's `FLAG_HAS_PARTNER`. 2401, and it was 2408 until 2026-09-15: the engine's own
+     * generated table says 2401, and that 2408 is `FLAG_CONTEST_MASTER_COOL`. Both ends carried the
+     * same wrong number, so they agreed with each other and with nothing else, and the client's
+     * seat wrote a contest flag while the engine's own LockAll, item-use and field-move checks
+     * never saw a partner at all. `FLAG_STRENGTH_ACTIVE` beside it was always right, which is what
+     * proves the client's ids and the engine's are one space.
+     */
+    const val FLAG_HAS_PARTNER = 2401
     const val MOVEMENT_FOLLOW_PLAYER = 48
   }
 }

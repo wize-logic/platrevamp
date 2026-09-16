@@ -66,12 +66,12 @@ constructor(
    * a forced-movement tile, a host that runs a hair over sixty) spent the burst and then refused a
    * step every few seconds for the rest of the ride.
    *
-   * That refusal is not a cheap one. The client is answered with a position correction, and a
-   * correction is a teleport: it re-seats the avatar, and one that lands mid-step has wedged the
-   * land streamer before now. The faster the player is going the likelier a correction is to land
-   * mid-step, so a ceiling set close to the bike's own speed does its worst damage exactly where it
-   * is most likely to be wrong. Refusing an honest step costs far more than letting an impossible
-   * one through, and the ceiling is set accordingly.
+   * That refusal used to be an expensive one: the client was answered with a position, and a
+   * position was a teleport that re-seated the avatar and cancelled the action underneath it. It is
+   * cheap now: a refusal that leaves the player where they already are goes back as a face turn
+   * ([correct]), and the client holds a position until the avatar has finished its step before it
+   * so much as looks at it. The ceiling stays where it is regardless: refusing an honest step still
+   * costs more than letting an impossible one through.
    *
    * The burst is two seconds of it, so a connection that goes quiet and then delivers a handful at
    * once is not refused. Past that the step is dropped and the client is snapped back to the tile
@@ -96,6 +96,7 @@ constructor(
         ) ?: return
     val fromX = stored.info.positionX.toInt()
     val fromY = stored.info.positionY.toInt()
+    val atServerTile = msg.x == fromX && msg.y == fromY
 
     // A step the game could not have taken this soon: more than one in a console frame, which is
     // more often than the engine can commit an action. Refused rather than delayed, and counted.
@@ -104,11 +105,15 @@ constructor(
           charId,
           ViolationLog.Kind.IMPOSSIBLE_PACE,
           "is taking tiles faster than the engine can commit them; the step was dropped")
-      correct(Reason.PACE, ctx, charId, Seat(currentMap, fromX, fromY, state.facingDirection))
+      correct(
+          Reason.PACE,
+          ctx,
+          charId,
+          Seat(currentMap, fromX, fromY, state.facingDirection),
+          agrees = atServerTile,
+      )
       return
     }
-
-    val atServerTile = msg.x == fromX && msg.y == fromY
 
     when {
       // Drop every step until the client asks for its player, else one left over from the old map
@@ -116,7 +121,13 @@ constructor(
       state.justWarped -> return
       // A script owns the player, like the decomp's lockall.
       state.inDialog -> {
-        correct(Reason.DIALOG, ctx, charId, Seat(currentMap, fromX, fromY, state.facingDirection))
+        correct(
+            Reason.DIALOG,
+            ctx,
+            charId,
+            Seat(currentMap, fromX, fromY, state.facingDirection),
+            agrees = atServerTile,
+        )
         return
       }
       !atServerTile -> {
@@ -167,6 +178,7 @@ constructor(
             charId,
             Seat(currentMap, fromX, fromY, msg.direction),
             "no connection carries a step to ($toX, $toY)",
+            agrees = true,
         )
         return
       }
@@ -196,6 +208,7 @@ constructor(
             charId,
             Seat(currentMap, fromX, fromY, msg.direction),
             "($entryX, $entryY) on the far map is not somewhere to land",
+            agrees = true,
         )
         return
       }
@@ -219,7 +232,13 @@ constructor(
     }
 
     if (fieldMoveService.tryPushBoulder(ctx, state, currentMap, toX, toY, msg.direction)) {
-      correct(Reason.BOULDER, ctx, charId, Seat(currentMap, fromX, fromY, msg.direction))
+      correct(
+          Reason.BOULDER,
+          ctx,
+          charId,
+          Seat(currentMap, fromX, fromY, msg.direction),
+          agrees = true,
+      )
       return
     }
 
@@ -238,6 +257,7 @@ constructor(
           charId,
           Seat(currentMap, fromX, fromY, msg.direction),
           "($toX, $toY) is not a tile this server can be stood on",
+          agrees = true,
       )
       return
     }
@@ -337,10 +357,21 @@ constructor(
   private data class Seat(val map: MapDef, val x: Int, val y: Int, val direction: Direction)
 
   /**
-   * Refuse a step and put the client back on the tile the server has.
+   * Refuse a step, and answer it the way the game client answers one of its own.
    *
-   * A correction is a teleport on the far end, so each one is said out loud with the reason it
-   * happened and where it landed.
+   * Five of the six refusals fire while the client is standing exactly where this server has it:
+   * only [Reason.DESYNC] is about a disagreement over the tile. For those five a position packet
+   * says nothing the far end does not already know, and for a year it was the thing that said it: a
+   * teleport that cancelled whatever action the avatar was in, once per refused step.
+   *
+   * The game client refuses its own steps the same way and does not send a position for one either:
+   * `bI` answers a blocked step with the face-turn packet and nothing else. [agrees] is that case,
+   * and the client's own controller treats a position equal to the one it holds as a no-op anyway
+   * (`FL1.lf` skips its whole move block), so this is the same answer in one packet instead of a
+   * round trip through a teleport. A real disagreement still gets the position.
+   *
+   * Every refusal is said out loud with its reason either way: six of them look identical from the
+   * outside, and a live server could not answer "it keeps clamping me" while they were all debug.
    */
   private fun correct(
       reason: Reason,
@@ -348,10 +379,16 @@ constructor(
       charId: Long,
       seat: Seat,
       detail: String? = null,
+      agrees: Boolean = false,
   ) {
     log.info {
-      "$reason: char=$charId put back on (${seat.x}, ${seat.y}) facing ${seat.direction}" +
+      "$reason: char=$charId ${if (agrees) "kept on" else "put back on"} (${seat.x}, ${seat.y})" +
+          " facing ${seat.direction}" +
           if (detail == null) "" else "; $detail"
+    }
+    if (agrees) {
+      ctx.send(EntityFaceTurnPacket(entityId = charId, facing = seat.direction.ordinal.toByte()))
+      return
     }
     sendPositionReset(ctx, charId, seat.map, seat.x, seat.y, seat.direction)
   }
@@ -424,6 +461,7 @@ constructor(
               state.facingDirection,
           ),
           "a face turn arrived while a script held the player",
+          agrees = true,
       )
       return
     }

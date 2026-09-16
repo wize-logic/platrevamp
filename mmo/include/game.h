@@ -439,8 +439,14 @@
 /* The decomp's FLAG_HAS_PARTNER. Same 0x2A shape as Strength: the server
  * decides a cutscene npc is following and tells, so the engine's LockAll
  * and item-use checks see a partner. The walk itself is movement type
- * MMO_MOVEMENT_FOLLOW_PLAYER on the 0x12 that names the body. */
-#define MMO_FLAG_HAS_PARTNER 2408
+ * MMO_MOVEMENT_FOLLOW_PLAYER on the 0x12 that names the body.
+ *
+ * 2401, and it was 2408 until 2026-09-15. The engine's own table says
+ * FLAG_HAS_PARTNER is 2401 and that 2408 is FLAG_CONTEST_MASTER_COOL, so the
+ * seat wrote a contest flag and the partner never reached the checks named
+ * above. Strength beside it was always right and is what proves the two id
+ * spaces are one: 2402 there, FLAG_STRENGTH_ACTIVE 2402 in the engine. */
+#define MMO_FLAG_HAS_PARTNER 2401
 
 /* The decomp's MOVEMENT_TYPE_FOLLOW_PLAYER (generated/movement_types.txt:49).
  * This server packs the movement id into NpcSpawn.unk3's high byte. */

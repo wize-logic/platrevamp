@@ -48,6 +48,7 @@ typedef struct {
     int shiny;
     u32 personality;    /* ours: a lead the server changed under us */
     int inhibit;        /* SaveFollowMon.inhibitFlag */
+    int partner_away;   /* ours: put away because an npc is following instead */
     int saved_map;      /* SaveFollowMon.mapNo */
     int unused2;        /* SaveFollowMon's unused two bits, kept for the record */
     int arm_anim;       /* followMon.unk4 */

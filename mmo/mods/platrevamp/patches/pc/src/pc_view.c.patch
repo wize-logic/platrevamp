@@ -38,7 +38,7 @@
  {
      view_hd_s = (scale >= 2 && scale <= (int)PC_VIEW_HD_MAX) ? scale : 1;
      pc_gpu3d_set_hd(view_hd_s);
-@@ -142,6 +149,333 @@
+@@ -142,6 +149,354 @@
      pc_gpu2d_set_hd(view_hd_s);
  }
  
@@ -324,14 +324,35 @@
 +        return;
 +    }
 +    if (ahead <= 5000000LL) {
-+        /* Neither late nor comfortable: a try's window still runs, and
-+         * nothing else moves. */
++        /*
++         * Neither late nor comfortable -- AND THAT IS STILL A FRAME THAT
++         * MADE ITS DEADLINE, which is why it pays down the debt too.
++         *
++         * It used not to, and that made the drop a one-way ratchet on any
++         * machine whose slack sits under a third of a frame. Measured from
++         * the owner's own log, a desktop at 1360 x 768 asking for 4x: mean
++         * slack 3.1 ms, so almost nothing ever reached the five here, `over`
++         * only ever climbed, and the scale walked 4x to 3x to 2x to 1x in
++         * about twenty seconds and stayed at 1x. The run was holding 60.0
++         * fps at every one of those scales and the mean work never moved
++         * off 12 ms, so every step down bought nothing and cost the
++         * sharpness the player had asked for -- `hd3d ultra` delivering SD,
++         * which is the report this comes from.
++         *
++         * A miss still weighs four and a met deadline pays one, so a scene
++         * that really cannot be drawn still steps down (it takes better
++         * than one frame in five going over), while a machine that is
++         * making its frames keeps the scale it was asked for.
++         */
++        if (over > 0u) over--;
 +        if (trying != 0u && --trying == 0u) {
 +            goto passed;
 +        }
 +        return;
 +    }
-+    /* A third of the frame to spare. */
++    /* A third of the frame to spare is better evidence than merely making
++     * the deadline, so it pays down twice as fast. */
++    if (over > 0u) over--;
 +    if (over > 0u) over--;
 +    if (trying != 0u) {
 +        if (--trying == 0u) {
@@ -372,7 +393,7 @@
  void pc_view_set_aspect(int width)
  {
      view_aspect_mode = width;
-@@ -911,17 +1245,28 @@
+@@ -911,17 +1266,28 @@
  
  static void view_publish_frame(uint64_t frame)
  {
@@ -404,7 +425,7 @@
              view_compose_hd(pw, (uint32_t)view_hd_s);
              if (view_digest_on()) {
                  view_digest_compose(pw * (uint32_t)view_hd_s,
-@@ -934,7 +1279,35 @@
+@@ -934,7 +1300,35 @@
      view_map->seq++;                    /* odd: writer busy */
      __sync_synchronize();
  
@@ -441,7 +462,7 @@
          const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
                                                          : PC_VIEW_W);
          const size_t n = (size_t)pw * view_hd_s * PC_VIEW_H * view_hd_s;
-@@ -977,6 +1350,21 @@
+@@ -977,6 +1371,21 @@
      __sync_synchronize();
      view_map->seq++;                    /* even: stable */
      PC_BENCH_END(PC_BENCH_PUBLISH, bench_t);
@@ -463,7 +484,7 @@
  }
  
  /*
-@@ -1048,6 +1436,28 @@
+@@ -1048,6 +1457,28 @@
          return;
      }
  
@@ -492,7 +513,7 @@
      /* Taken every frame, not only when traced: the pacer's skip decides on
       * the publish cost below, and a decision may not depend on whether a
       * diagnostic was asked for. */
-@@ -1098,6 +1508,17 @@
+@@ -1098,6 +1529,17 @@
          /* What dropping a picture would save, from the last frame that drew
           * one -- see where the skip is decided. */
          static unsigned long long picture_ns, render_mark;
@@ -510,7 +531,7 @@
  
          if (pace < 0) {
              const char *env = getenv("PC_PACE");
-@@ -1123,19 +1544,202 @@
+@@ -1123,19 +1565,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -716,7 +737,7 @@
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1204,9 +1808,30 @@
+@@ -1204,9 +1829,30 @@
                      }
                  }
  
@@ -750,7 +771,7 @@
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1220,8 +1845,8 @@
+@@ -1220,8 +1866,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -761,7 +782,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1300,7 +1925,10 @@
+@@ -1300,7 +1946,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -773,7 +794,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1308,8 +1936,8 @@
+@@ -1308,8 +1957,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -784,7 +805,7 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1319,6 +1947,14 @@
+@@ -1319,6 +1968,14 @@
                      }
                  }
  
@@ -799,7 +820,7 @@
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
-@@ -1361,6 +1997,16 @@
+@@ -1361,6 +2018,16 @@
                                              " %u pictures skipped)\n",
                                      dt > 0.0 ? since / dt : 0.0, dt,
                                      late, paced ? paced : since, skipped);
@@ -816,7 +837,7 @@
                              fprintf(stderr, "pc-pace:   every frame  work"
                                              " %.2f (max %.2f)  publish %.2f"
                                              " (max %.2f)  slip %.2f (max"
-@@ -1432,7 +2078,8 @@
+@@ -1432,7 +2099,8 @@
                                  view_hd_s, paced, late, skipped,
                                  view_hd_s - 1);
                      }

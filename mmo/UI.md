@@ -230,7 +230,8 @@ and presents guest pixels — never a skewed read. The frame page
    [PLAY.md](PLAY.md); a new setting in [SETTINGS.md](SETTINGS.md).
 
 Keys already spoken for: Esc (a popup, then the frontmost frame, then the
-window / cancel field), F10 (UI canvas), F11 (fullscreen), F12
+window / cancel field), F8 and F9 (the world's clock forward and back, a
+development build's), F10 (UI canvas), F11 (fullscreen), F12
 (screenshot), Enter (chat / Start), Backspace (Select), Z X S A Q W (the
 pad map), B C D G H I N P V (the HUD bar and its popups, on 31914's own
 defaults), K (the Poketch) and M (the Pokegear, both ours), O (fold the

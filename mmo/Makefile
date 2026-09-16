@@ -228,6 +228,7 @@ TESTOBJ:= $(patsubst $(ROOT)/tests/%.c,$(BUILD)/obj/tests/%.o,$(TESTSRC)) \
           $(BUILD)/obj/launcher/launch_plan.o $(BUILD)/obj/launcher/launch_menu.o \
           $(BUILD)/obj/launcher/feed.o \
           $(BUILD)/obj/launcher/feed_verify.o \
+          $(BUILD)/obj/launcher/host_rules.o \
           $(BUILD)/obj/android/mmo_device_rules.o
 DEPS   := $(OBJS:.o=.d) $(TESTOBJ:.o=.d)
 
@@ -243,7 +244,7 @@ print-%:
 .PHONY: all lib status cflags clean test abicheck fused enginecheck patchcheck viewcheck \
         world worldcheck where \
         viewer launcher package dist porttest portbench portasan portubsan portmelon \
-        portroot portdiff portreach portscope portbattle enginewip pincheck \
+        portroot portdiff portreach portscope portbattle enginewip pincheck pin \
         datacheck tablediff import soundtrack
 .DEFAULT_GOAL := all
 all: $(TARGET)
@@ -306,9 +307,12 @@ $(BUILD)/obj/viewer/%.o: $(ROOT)/viewer/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(ROOT)/viewer -c -o $@ $<
 
+# -I android/src for host_rules.c: the desktop's rules and the handheld's
+# share one list of the names a software rasteriser gives itself, and it lives
+# with the handheld's (mmo_device_gl_is_soft).
 $(BUILD)/obj/launcher/%.o: $(ROOT)/launcher/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -I$(ROOT)/launcher -c -o $@ $<
+	$(CC) $(CFLAGS) -I$(ROOT)/launcher -I$(ROOT)/android/src -c -o $@ $<
 
 $(LIB): $(LIBOBJS)
 	@mkdir -p $(BUILD)
@@ -898,6 +902,8 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR) $(PIN)
 LAUNCHER  ?= $(BUILD)/platrevamp-launch$(EXE)
 LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/launch_plan.c \
+             $(ROOT)/launcher/host_rules.c \
+             $(ROOT)/android/src/mmo_device_rules.c \
              $(ROOT)/launcher/nitrorom.c \
              $(ROOT)/launcher/speciescompose.c \
              $(ROOT)/src/blackcompose.c \
@@ -920,6 +926,8 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/src/codec.c \
              $(ROOT)/viewer/view_font.c
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
+             $(ROOT)/launcher/host_rules.h \
+             $(ROOT)/android/src/mmo_device_rules.h \
              $(ROOT)/include/save_bundle.h \
              $(ROOT)/launcher/nitrorom.h \
              $(ROOT)/launcher/speciescompose.h \
@@ -1059,7 +1067,7 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(PIN) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_L
 	@mkdir -p $(BUILD)
 	$(CC) $(VIEWFLAGS) -I$(ROOT)/launcher -I$(ROOT)/third_party \
 	    -I$(ROOT)/src -I$(dir $(FEEDPIN)) -I$(BUILD)/gen \
-	    -I$(ROOT)/mods/platrevamp/include \
+	    -I$(ROOT)/mods/platrevamp/include -I$(ROOT)/android/src \
 	    $(RAYLIB_CFLAGS) $(MBEDTLS_CFLAGS) -o $@ \
 	    $(LAUNCHSRC) $(MBEDTLS_LIB) $(LAUNCHLINK)
 	@echo "launcher: ok ($(LAUNCHER))"
@@ -1245,6 +1253,19 @@ enginecheck:
 # enginecheck. tools/engine_surface.sh carries the reasoning.
 pincheck:
 	@$(ROOT)/tools/engine_surface.sh --engine $(ENGINE) --root $(ROOT) --check
+
+# The bump itself, as one command. The gates that can run without a boot run
+# first (patchcheck, abicheck); then the tool reads the engine's committed HEAD
+# and writes ENGINE_COMMIT and ENGINE_SURFACE together. Nothing is typed by
+# hand: the sha is read out of git, so the two files cannot name different
+# commits and a mistyped tail cannot be recorded. It refuses a mid-edit engine
+# for the same reason a sha cannot name one. The fused build and its boot
+# checks are still yours to run before this -- see the README's "What a bump
+# has to prove" -- and the commit is yours to make: this leaves the two files
+# changed in the tree and prints the diff.
+pin: patchcheck abicheck
+	@$(ROOT)/tools/engine_surface.sh --engine $(ENGINE) --root $(ROOT) --update
+	@git -C $(ROOT) --no-pager diff --stat -- ENGINE_COMMIT ENGINE_SURFACE
 
 # The same question one level out, and the opposite answer about where it runs:
 # pokeplatinum is checked out twice -- the engine the client renders from and the

@@ -14,6 +14,43 @@
      if (MapObjectMan_IsDrawInitialized(mapObjMan) == TRUE) {
          sub_02062B7C(mapObj);
      }
+@@ -1156,13 +1156,36 @@
+     return mapObj->status;
+ }
+ 
++/* platrevamp: the same miss MapObject_SwitchMovementType refuses further down,
++ * at the other end a script reaches for an object that is not on the map.
++ * ScrCmd_SetObjectFlagIsPersistent hands whatever the lookup returned to
++ * MapObject_SetFlagIsPersistent, which calls straight through to these two,
++ * and status is the first word of the struct: a null object is an access
++ * violation reading 0. Resolved from the owner's Windows crash log
++ * 2026-09-15, Route201_ResetRivalPartner's SetObjectFlagIsPersistent
++ * LOCALID_RIVAL with the rival absent.
++ *
++ * Eighteen script commands in scrcmd.c take an object from
++ * MapObjMan_LocalMapObjByIndex without checking it, so this is not the whole
++ * class. It is the two the Route 201 escort actually reaches, and they are
++ * low enough to cover every other caller of them. */
+ void MapObject_SetStatusFlagOn(MapObject *mapObj, u32 flag)
+ {
++    if (mapObj == NULL) {
++        GF_ASSERT(FALSE);
++        return;
++    }
++
+     mapObj->status |= flag;
+ }
+ 
+ void MapObject_SetStatusFlagOff(MapObject *mapObj, u32 flag)
+ {
++    if (mapObj == NULL) {
++        GF_ASSERT(FALSE);
++        return;
++    }
++
+     mapObj->status &= ~flag;
+ }
+ 
 @@ -2403,6 +2408,27 @@
          v0++;
      } while (v0->unk_00 != 0xffff);
@@ -42,3 +79,41 @@
      /* Cooked billboard person: clone youngster's renderer. The four
       * overlay005 tables are sentinel lists, not sized by the enum. */
      if (pc_modfs_billboard_nsbtx((int)param0) >= 0) {
+@@ -2478,6 +2478,37 @@
+ 
+ void MapObject_SwitchMovementType(MapObject *mapObj, u32 movementType)
+ {
++    /* platrevamp: a script naming an object that is not on this map.
++     *
++     * On the cartridge this cannot happen, so nothing checks: the scene and
++     * the objects it names ship together and a save carries both. Here the
++     * objects are the server's and the scene is the client's, so a session
++     * that comes back without an npc it left following runs the scene anyway,
++     * and the very next line took the process down. sub_02062B28 calls the
++     * object's own movement callback, which is read at offset 0xC0 of nothing
++     * at all. Measured from the owner's Windows crash log 2026-09-15:
++     * ScrCmd_SetMovementType passes the null it got from
++     * MapObjMan_LocalMapObjByIndex straight in.
++     *
++     * Refused the way ScrCmd_ApplyMovement already refuses the same miss: the
++     * assert says so in the log and the scene carries on without it, which is
++     * a scene that does not finish rather than a game that stops. */
++    if (mapObj == NULL) {
++        GF_ASSERT(FALSE);
++        return;
++    }
++
++    /* platrevamp: and remember who it was, while anybody still knows. A scene
++     * that puts an npc behind the player hides that npc's header row straight
++     * afterwards, so from here on the map cannot say which object it was, and
++     * a session that ends mid-escort has no way to put them back
++     * (mods/platrevamp/src/platrevamp_boot.c). */
++    {
++        extern void platrevamp_partner_switched(void *mapObj, int movementType);
++
++        platrevamp_partner_switched(mapObj, (int)movementType);
++    }
++
+     sub_02062B28(mapObj);
+     MapObject_SetMovementType(mapObj, movementType);
+     sub_0206239C(mapObj);

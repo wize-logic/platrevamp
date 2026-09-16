@@ -49,9 +49,17 @@ int mmo_device_gl_is_soft(const char *renderer)
      * emulator's default and Android's own fallback, llvmpipe and softpipe
      * are Mesa's, and "Software" is what a few vendors' fallback strings say.
      * The emulator wraps the name it forwards in "Android Emulator OpenGL ES
-     * Translator (...)", so the match is a substring, not a prefix. */
+     * Translator (...)", so the match is a substring, not a prefix.
+     *
+     * The last two are Windows', and they are here rather than in a second
+     * list beside the desktop's own rules (launcher/host_rules.c, the other
+     * caller) because two lists of the same names are two lists to keep in
+     * step: "GDI Generic" is what opengl32 answers with no driver at all, and
+     * "Basic Render" catches the Microsoft Basic Render Driver, which is what
+     * a machine with no display driver and a remote desktop both get. */
     static const char *const soft[] = {
-        "SwiftShader", "llvmpipe", "softpipe", "Software", NULL
+        "SwiftShader", "llvmpipe", "softpipe", "Software", "GDI Generic",
+        "Basic Render", NULL
     };
     int i;
 

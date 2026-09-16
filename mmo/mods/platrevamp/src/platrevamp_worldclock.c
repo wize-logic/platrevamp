@@ -22,6 +22,21 @@
  * time() of its own that answers 0 for the whole run in the fused build), so
  * an hour of play is an hour of world time and midnight arrives while the
  * player is standing there.
+ *
+ * AND THAT IS WHY A TESTER NEEDS A KEY. An hour of world time is an hour of
+ * sitting there: seeing dusk fall on a ported map, or a night encounter's
+ * light, or the month rolling into the next season means waiting for it at the
+ * rate the world runs at. The window's F8 and F9 move this clock forward and
+ * back (CMD_TIME, viewer.c) and platrevamp_world_clock_shift below keeps what
+ * they have asked for, as one signed offset held apart from the seat, so a
+ * seat arriving afterwards moves the world's own time without taking the
+ * tester's skip away, and the offset is the only thing that has to be
+ * explained when the clock and the server disagree.
+ *
+ * Nothing is sent. The server rolls its encounters and its seasons off its own
+ * clock and never hears about this, which is the whole reason the key is a
+ * development build's: a player who could move their own hour would be a
+ * player whose night is not the world's.
  */
 
 #include <stdio.h>
@@ -33,6 +48,7 @@
 #include "field_system.h"
 #include "unk_020559DC.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/platform.h"
 
 extern FieldSystem *pc_lab_field_system(void);
@@ -43,6 +59,7 @@ extern FieldSystem *pc_lab_field_system(void);
 static int s_have;
 static int s_year, s_month, s_day, s_hour, s_min, s_sec;
 static long s_at;      /* mmo_plat_seconds() when the seat arrived */
+static long s_shift;   /* seconds the tester's keys have moved the clock by */
 
 static const u8 kDaysInMonth[13] = {
     0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
@@ -125,7 +142,7 @@ static void report(int h, int mi)
  * before the server has said, and the engine keeps its own clock then. */
 int platrevamp_world_clock(RTCDate *date, RTCTime *time)
 {
-    long elapsed;
+    long elapsed, secs, days;
     int y, mo, d, h, mi, s;
 
     if (!s_have)
@@ -137,30 +154,57 @@ int platrevamp_world_clock(RTCDate *date, RTCTime *time)
     y = s_year;
     mo = s_month;
     d = s_day;
-    s = s_sec + (int)(elapsed % 60);
-    elapsed /= 60;
-    mi = s_min + (int)(elapsed % 60);
-    elapsed /= 60;
-    h = s_hour + (int)(elapsed % 24);
-    elapsed /= 24;
 
-    if (s >= 60) { s -= 60; mi++; }
-    if (mi >= 60) { mi -= 60; h++; }
-    if (h >= 24) { h -= 24; elapsed++; }
-    while (elapsed > 0) {
+    /* The seat's time of day, the seconds since it arrived and whatever the
+     * tester's keys have asked for, as one signed count of seconds, because
+     * the skip can be backwards, and a rewind past midnight is a day taken off
+     * the date rather than an hour taken off a negative one. C truncates a
+     * negative quotient towards zero, so the borrow is made by hand. */
+    secs = (long)s_hour * 3600 + (long)s_min * 60 + s_sec + elapsed + s_shift;
+    days = secs / 86400;
+    secs %= 86400;
+    if (secs < 0) {
+        secs += 86400;
+        days--;
+    }
+    h = (int)(secs / 3600);
+    mi = (int)(secs / 60 % 60);
+    s = (int)(secs % 60);
+
+    while (days > 0) {
         int dim = days_in_month(y, mo);
         long step = (long)(dim - d) + 1;
 
-        if (elapsed < step) {
-            d += (int)elapsed;
+        if (days < step) {
+            d += (int)days;
             break;
         }
-        elapsed -= step;
+        days -= step;
         d = 1;
         if (++mo > 12) {
             mo = 1;
             y++;
         }
+    }
+    /* Back the same way: to day 0 of this month, which is the last day of the
+     * one before it. The epoch is the floor: 2000-01-01 is the first date
+     * this file's two-digit year can spell, and a rewind stops there rather
+     * than spelling one it cannot. */
+    while (days < 0) {
+        if (d + days >= 1) {
+            d += (int)days;
+            break;
+        }
+        if (y == 0 && mo == 1) {
+            d = 1;
+            break;
+        }
+        days += d;
+        if (--mo < 1) {
+            mo = 12;
+            y--;
+        }
+        d = days_in_month(y, mo);
     }
 
     if (date != NULL) {
@@ -176,4 +220,68 @@ int platrevamp_world_clock(RTCDate *date, RTCTime *time)
     }
     report(h, mi);
     return 1;
+}
+
+/* The window's F8 and F9, in minutes. Positive is forward.
+ *
+ * Held apart from the seat rather than folded into it, so the server saying
+ * what time it is out there moves the world without undoing the skip: the two
+ * are different facts and a tester who has gone six hours forward has not
+ * asked to be put back by the next map change.
+ *
+ * With no seat yet, in a session that has not joined or one carrying on
+ * offline, the host's own wall clock is taken as the starting point, which
+ * is the clock a cartridge would have been reading anyway. Taking it here
+ * rather than at boot keeps the untouched case exactly as it was: a client
+ * nobody presses a key on still leaves the engine's own clock alone until the
+ * server seats one.
+ */
+void platrevamp_world_clock_shift(int minutes)
+{
+    RTCDate date;
+    RTCTime time;
+
+    if (!platrevamp_dev_features()) {
+        static int said;
+
+        if (!said) {
+            said = 1;
+            printf("platrevamp: moving the world's clock is a development"
+                   " build's key and this build ignores it\n");
+        }
+        return;
+    }
+    if (minutes == 0)
+        return;
+
+    if (!s_have) {
+        char stamp[32];
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+
+        mmo_plat_stamp(stamp, sizeof stamp);
+        if (sscanf(stamp, "%d-%d-%d %d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6
+            || y < 2000 || y > 2099) {
+            printf("platrevamp: no world clock to move and the host's is \"%s\","
+                   " which is not a date\n", stamp);
+            return;
+        }
+        s_year = y - 2000;
+        s_month = mo;
+        s_day = d;
+        s_hour = h;
+        s_min = mi;
+        s_sec = s;
+        s_at = mmo_plat_seconds();
+        s_have = 1;
+        printf("platrevamp: no world clock yet, started one at the host's"
+               " %s\n", stamp);
+    }
+
+    s_shift += (long)minutes * 60;
+    if (platrevamp_world_clock(&date, &time))
+        printf("platrevamp: the clock moved %+d minute(s), to"
+               " 20%02d-%02d-%02d %02d:%02d (%+ld minute(s) off the world)\n",
+               minutes, (int)date.year, (int)date.month, (int)date.day,
+               (int)time.hour, (int)time.minute, s_shift / 60);
+    fflush(stdout);
 }

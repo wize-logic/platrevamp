@@ -1782,6 +1782,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     int audio_started = 0, running = 1, stalled = 0, rc = 0, focus_shown = -1;
     uint64_t starved_seen = 0;
     Uint64 governor_next = 0;       /* the governor's next pass, in ticks */
+    Uint64 clock_next = 0;          /* when a held clock key may step again */
     uint32_t last_seq = 0;
     unsigned tick = 0, waited_ms = 0, shot_frames = 0;
     Uint64 next_tick = 0, t0 = SDL_GetTicks64();
@@ -1839,6 +1840,41 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
 
                     SDL_SetWindowFullscreen(vw->win, fs ? 0 :
                                             SDL_WINDOW_FULLSCREEN_DESKTOP);
+                }
+                /*
+                 * The world's clock: an hour a press, ten minutes a step
+                 * while the key is held, and the step rate is this
+                 * window's rather than the desktop's.
+                 *
+                 * THE HOLD IS WHY THE RATE IS OURS. A held key repeats at
+                 * whatever rate the desktop is set to, and an hour a
+                 * repeat turned one hold into thirty-two hours: that run
+                 * is in the owner's own log, consecutive, the day after
+                 * the key landed, which is a key that cannot be aimed
+                 * (2026-09-15). Ten minutes every hundred milliseconds
+                 * sweeps a whole day in about fourteen seconds and lets
+                 * dusk be stopped on.
+                 *
+                 * The window only asks. The guest is where the key is
+                 * refused outside a development build, the same way every
+                 * other command on this ring is decided there.
+                 */
+                if (ev.key.keysym.sym == SDLK_F8 ||
+                    ev.key.keysym.sym == SDLK_F9) {
+                    int back = ev.key.keysym.sym == SDLK_F9;
+                    Uint64 now = SDL_GetTicks64();
+
+                    if (!ev.key.repeat) {
+                        view_hud_push(&vw->hud, PLATREVAMP_HUD_CMD_TIME,
+                                      back ? -60 : 60);
+                        /* The sweep starts after a pause long enough for a
+                         * second deliberate press to land in it. */
+                        clock_next = now + 500;
+                    } else if (now >= clock_next) {
+                        view_hud_push(&vw->hud, PLATREVAMP_HUD_CMD_TIME,
+                                      back ? -10 : 10);
+                        clock_next = now + 100;
+                    }
                 }
                 if (ev.key.keysym.sym == SDLK_F12) {
                     char stamp[64], path[1024];
@@ -2463,7 +2499,11 @@ static void usage(const char *argv0)
            "The chat box sits over the picture in every layout: Enter opens\n"
            "the line (Enter sends, Esc closes), the wheel scrolls it, and a\n"
            "click on it is the box's, not the pen's. F10 moves the window's\n"
-           "UI between both screens, the top one and the bottom one.\n"
+           "UI between both screens, the top one and the bottom one. F8 and\n"
+           "F9 move the world's clock an hour on and an hour back, and ten\n"
+           "minutes a step while held, so dusk, night and the next season\n"
+           "are things to look at rather than wait for; a release build of\n"
+           "the game ignores them.\n"
            "\n"
            "The in-game UI is the retail client's. The HUD bar is bottom\n"
            "right -- Bag, Trainer, Community, PvP, Pokedex, Egg Incubators,\n"

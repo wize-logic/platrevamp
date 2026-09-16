@@ -1340,6 +1340,18 @@ const char *mmo_plat_os_name(void)
     return "windows";
 }
 
+/* kernel32 is already imported by everything here, so this asks nothing of the
+ * loader -- which matters because this archive is also linked into the game,
+ * whose first act is claiming the console's identity-mapped addresses (see
+ * mmo_plat_machine_id below for what a DLL loaded before that costs). */
+int mmo_plat_cpus(void)
+{
+    SYSTEM_INFO si;
+
+    GetSystemInfo(&si);
+    return (int)si.dwNumberOfProcessors;
+}
+
 /*
  * The MachineGuid the Windows installer wrote: one value, per installation,
  * stable across reboots and reinstalls of everything but Windows itself. That
@@ -2306,6 +2318,20 @@ const char *mmo_plat_os_name(void)
     return "linux";
 #else
     return "";
+#endif
+}
+
+/* _SC_NPROCESSORS_ONLN is not in POSIX proper, but Linux, the BSDs and macOS
+ * all answer it; a host that does not says 0 and the rules that read this fall
+ * back to the constant they replaced. */
+int mmo_plat_cpus(void)
+{
+#if defined(_SC_NPROCESSORS_ONLN)
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+
+    return n > 0 ? (int)n : 0;
+#else
+    return 0;
 #endif
 }
 

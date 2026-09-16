@@ -395,9 +395,15 @@ void mmo_launch_defaults(mmo_launch_settings *s)
      * and since 2026-09-14 the row asks for that producer itself. */
     s->light        = MMO_LIGHT_FULL;
     s->lamps        = 1;
+    s->hd3d_dynamic = 1;
     s->water        = 1;
     s->render_scale = 2;
-    s->hd3d         = MMO_LAUNCH_HD3D_MIN;
+    /* HD, and a named step rather than the floor or the handheld's `auto`
+     * (owner, 2026-09-15): a desktop that cannot hold 3x is stepped down by
+     * the engine's own scaler within a few seconds of play, which is what
+     * the scaler is for, while a default of SD gave every new install the
+     * console's own resolution and no sign that there was more. */
+    s->hd3d         = MMO_LAUNCH_HD3D_MIN + 1;
     s->layout       = MMO_LAYOUT_FILL;
     s->filter       = MMO_FILTER_LINEAR;
     s->fit          = MMO_FIT_ASPECT;
@@ -761,6 +767,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = enum_field(&s->light, light_names, MMO_LIGHT_N, v, line, key, err, errcap);
         else if (strcmp(key, "lamps") == 0)
             rc = int_field(&s->lamps, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "hd3d-dynamic") == 0)
+            rc = int_field(&s->hd3d_dynamic, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "water") == 0)
             rc = int_field(&s->water, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "button-mode") == 0)
@@ -853,6 +861,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "field-hz %s\n", field_hz_names[s->field_hz]);
     addf(out, cap, &at, "light %s\n", light_names[s->light]);
     addf(out, cap, &at, "lamps %d\n", s->lamps);
+    addf(out, cap, &at, "hd3d-dynamic %d\n", s->hd3d_dynamic);
     addf(out, cap, &at, "water %d\n", s->water);
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
@@ -1792,6 +1801,17 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
     }
     /* The pacer is always the console's from here (launch_plan.h). */
     bad |= push_env(p, "PC_PACE", "1");
+    /*
+     * AND THE FRAME'S OWN SPLIT, BECAUSE THE PACE TRACE ALONE CANNOT NAME
+     * WHAT A SLOW FRAME SPENT ITS TIME ON. Every performance report from a
+     * player so far has arrived as "work 12 ms" with nothing to say which
+     * twelve, and the answer decides whether the picture or the game is the
+     * thing to look at. The timers are two clock reads per span; the audio
+     * mixer is the only one called more than once a frame, at tens of
+     * microseconds over five hundred calls, which is under a thousandth of
+     * the budget and does not move the numbers it reports.
+     */
+    bad |= push_env(p, "PC_BENCH", "1");
     /* Stated either way, so a PC_FIELD_HZ left in the environment cannot
      * outvote the row. */
     bad |= push_env(p, "PC_FIELD_HZ", field_hz_names[s->field_hz]);
@@ -1808,6 +1828,9 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_env(p, "PC_GPU3D",
                     s->light == MMO_LIGHT_VANILLA ? "soft" : "gl");
     bad |= push_env(p, "PC_GPU3D_LAMPS", s->lamps ? "1" : "0");
+    /* Stated either way, so one left in the environment cannot outvote the
+     * row: off means the hd3d above is the level the run keeps. */
+    bad |= push_env(p, "PC_HD3D_DYNAMIC", s->hd3d_dynamic ? "1" : "0");
     bad |= push_env(p, "PC_GPU3D_WATER", s->water ? "1" : "0");
     /* The mixer's output, the same in every session and stated for the reason
      * above: 48,000 a second with cubic interpolation between a channel's

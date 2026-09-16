@@ -60,6 +60,8 @@
 #include "player_avatar.h"      /* PlayerAvatar_New/Delete/TryFace/GetMapObject/GetXPos */
 #include "player_move.h"        /* PlayerAvatar_SetMapObjMovement/GetMovementActionAnimCode */
 #include "map_header_data.h"  /* MapHeaderData_GetNumObjectEvents */
+#include "system_flags.h"      /* SystemFlag_CheckHasPartner */
+#include "map_matrix.h"         /* MapMatrix_GetWidth / GetHeight: the field's own extent */
 #include "map_object.h"         /* MapObject_SetLocalID, MapObjMan_LocalMapObjByIndex, _Delete */
 #include "map_object_move.h"    /* MapObject_GetDxFromDir / GetDzFromDir */
 #include "map_tile_behavior.h"  /* TileBehavior_IsDoor / IsWarpEntrance* */
@@ -117,6 +119,9 @@ const char *platrevamp_hud_cmd_name(int32_t arg);
  * own tap-a-player menu runs. */
 void platrevamp_player_do(int act, const char *name);
 
+/* platrevamp_worldclock.c: the tester's clock key, in minutes. */
+void platrevamp_world_clock_shift(int minutes);
+
 /* platrevamp_presence.c: the two lines Discord is shown -- where the player is and
  * who they are -- when the front door turned it on. */
 void platrevamp_presence_tick(FieldSystem *fs, platrevamp_client *c);
@@ -140,6 +145,9 @@ void platrevamp_follow_tick(void *fieldSystemVoid, int fieldReady);
 void platrevamp_follow_reset(void);
 void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c);
 void platrevamp_script_state_flush(void *fieldSystemVoid, platrevamp_client *c);
+/* The paced report, run now rather than at the next half second: what the
+ * last frames of a scene wrote leaves with the rest of the scene. */
+void platrevamp_script_state_commit(void *fieldSystemVoid, platrevamp_client *c);
 
 /* platrevamp_import.c: the first monster in a save this build has no tables for,
  * and a sentence naming it and the package it needs. 0 when there is none. */
@@ -1673,6 +1681,271 @@ static int g_scene_ran;
  * level-up away. */
 static int g_scene_fought;
 
+/*
+ * A SCENE IS ONE WRITE. WHY LOGGING OUT OF ONE USED TO STRAND A CHARACTER.
+ *
+ * A cartridge cannot save during a cutscene, so turning the machine off in the
+ * middle of one costs the scene and nothing else: the last save is from before
+ * it, and it plays again. A session has no save button, the server is being
+ * told what the VM writes every half second, so half a scene became the record
+ * instead. The flag that says the scene played was already stored while the
+ * scene that sets it had not yet moved the npc, opened the path or handed over
+ * the monster, and a character that came back to that could not make the scene
+ * happen again: it was over as far as the story was concerned, and it had not
+ * happened. Force-closing the game and leaving by the menu both did it.
+ *
+ * So the writes are held. From the frame a local script starts until the first
+ * frame the field is at rest again, the four record ops (the ledger in
+ * client.c) are collected rather than sent, and they leave together at the end.
+ * A session that ends in between sends none of them, which puts the cartridge's
+ * bargain back: either the whole scene is the record, or none of it is and the
+ * scene plays again.
+ *
+ * WHERE THE PLAYER STANDS needs nothing added, and that is why this works at
+ * all: a scene walks the avatar with ApplyMovement, which the step hook does
+ * not report, and both position reports below are gated on the field being
+ * settled, which it never is inside a scene. Position already committed at the
+ * end of a scene and nowhere else. The ledger makes everything else agree.
+ *
+ * WHAT IS DELIBERATELY NOT HELD. A battle's outcome and the party sweep behind
+ * it are already sent only from a settled field (platrevamp_encounter.c), so a
+ * scene that fights carries its fight the way it carries its tile. Chat, steps
+ * and keepalives are not records of this character at all.
+ */
+/* "The field is at rest", defined once further down and wanted up here by the
+ * ledger. One definition of settled in the build, which is the whole point of
+ * it being a function. */
+static int field_settled(FieldSystem *fs);
+
+/* WHERE A ROLLED-BACK SCENE PUTS THE PLAYER, and why it is not where they are
+ * standing when it starts.
+ *
+ * A step is reported the moment it begins, from the tile it is leaving, so by
+ * the time the tile it lands on fires a coord event the server already holds
+ * that tile. Roll a scene back and the player comes round standing ON its
+ * trigger, and a coord event fires on the step onto a tile and not on being
+ * there: they walk away and the event never happens at all. The scene was
+ * unplayed and unplayable, which is skipping the story rather than repeating
+ * it (owner, 2026-09-15).
+ *
+ * So the restore point is the tile the last step LEFT, and the server is put
+ * back on it for as long as the scene is held. Stepping forward from there
+ * crosses the trigger again. The map is checked because the last step may have
+ * been on the other side of a door: a scene that starts on arrival needs no
+ * step back, since the arrival script runs again when the map loads.
+ */
+static struct {
+    int valid;
+    int header;
+    int x, z, dir;
+} g_step_from;
+
+static int g_scene_hold;        /* the ledger is open for a scene */
+/* The link died while this scene was playing, so what it had written is already
+ * gone from the server's side and the scene is now running against a record
+ * that does not know about it. Everything it writes from here is dropped too,
+ * and the re-seat that undoes it waits for the scene to finish rather than
+ * pulling the block out from under a running script. */
+static int g_scene_void;
+static int g_scene_hold_busy;   /* the field has been unsettled since it opened */
+static int g_scene_hold_rest;   /* settled frames since it opened, before that */
+static int g_scene_hold_frames; /* how long it has been open, for the one line */
+
+/* The script gate runs before the engine has built the script's field task, so
+ * the frame a scene is armed on can still look settled. Wait a few frames for
+ * the field to go busy before believing a settled one: a script that never
+ * started then closes the ledger here instead of leaving it open. */
+#define SCENE_HOLD_GRACE 8
+/* A ledger open this long is worth a line in the log. Nothing is wrong at this
+ * point: a shop menu or a battle inside a scene holds for as long as the player
+ * takes over it, and that is the ledger working. The line is here so that a
+ * scene which has genuinely wedged can be told apart from one that is only
+ * slow, without a second build. */
+#define SCENE_HOLD_LOUD  900
+
+/* Put the server back on the tile the step before this scene left, so a scene
+ * that never commits is one the player can walk into again. Sent on the warp
+ * report's own op, which is what says "I am here now" without asking for a map;
+ * the scene's own end report corrects it to wherever the scene finished, and a
+ * scene that never finishes leaves this standing, which is the point.
+ *
+ * Nothing is sent when there is nothing to step back to, and the server refuses
+ * a tile that is not a real place, so the worst case is the behaviour before
+ * this existed. */
+static void scene_entry_report(void)
+{
+    FieldSystem *fs = pc_lab_field_system();
+    int header;
+
+    if (g_client == NULL || !g_seated || fs == NULL || fs->location == NULL
+        || fs->playerAvatar == NULL)
+        return;
+    header = (int)fs->location->mapHeaderID;
+    if (!g_step_from.valid || g_step_from.header != header)
+        return;
+    if (PlayerAvatar_GetXPos(fs->playerAvatar) == g_step_from.x
+        && PlayerAvatar_GetZPos(fs->playerAvatar) == g_step_from.z)
+        return; /* the scene did not start on a step; nowhere to go back to */
+    if (platrevamp_client_send_script_warp(g_client, header, g_step_from.x,
+                                        g_step_from.z, g_step_from.dir) == 0)
+        printf("platrevamp: a scene starts here; the server is held one step back"
+               " at (%d,%d) until it commits\n", g_step_from.x, g_step_from.z);
+}
+
+/* `from_the_ground` is the scene that a coord event or the on-frame table
+ * started, the only kind whose trigger the player has to walk over again. A
+ * scene an npc or a sign started is re-entered by pressing A, which needs no
+ * step back and would otherwise shuffle the player a tile in front of everyone
+ * else on the map every time they read a sign. */
+static void scene_hold_arm(int from_the_ground)
+{
+    /* Nothing to hold for an offline game: its record is a save file written
+     * on the player's own say-so, and the engine's start menu is already out of
+     * reach inside a script, which is the cartridge's own version of this. */
+    if (g_client == NULL || !session_configured() || g_scene_hold)
+        return;
+    if (from_the_ground)
+        scene_entry_report();
+    g_scene_hold = 1;
+    g_scene_void = 0;
+    g_scene_hold_busy = 0;
+    g_scene_hold_rest = 0;
+    g_scene_hold_frames = 0;
+    platrevamp_client_hold_records(g_client, 1);
+}
+
+/* A session starting over: whatever a scene was holding belonged to the session
+ * that is gone. */
+static void scene_hold_reset(void)
+{
+    g_scene_hold = 0;
+    g_scene_void = 0;
+    g_scene_hold_busy = 0;
+    g_scene_hold_rest = 0;
+    g_scene_hold_frames = 0;
+    if (g_client != NULL)
+        platrevamp_client_drop_records(g_client);
+}
+
+/* One frame of the ledger, `settled` being this frame's answer to "the field is
+ * at rest". Everything the scene wrote goes out the first time it is.
+ *
+ * Returns 1 on the frame it closes a scene the session did not survive, so the
+ * caller can drop that scene's other errands with it. */
+static int scene_hold_tick(FieldSystem *fs, int settled)
+{
+    if (!g_scene_hold || g_client == NULL)
+        return 0;
+    g_scene_hold_frames++;
+    if (!settled) {
+        g_scene_hold_busy = 1;
+        if (g_scene_hold_frames == SCENE_HOLD_LOUD)
+            printf("platrevamp: a scene has been holding its writes for %d frames,"
+                   " %d record(s) waiting\n", g_scene_hold_frames,
+                   platrevamp_client_held_records(g_client));
+        return 0;
+    }
+    if (!g_scene_hold_busy && ++g_scene_hold_rest < SCENE_HOLD_GRACE)
+        return 0;
+
+    g_scene_hold = 0;
+    if (g_scene_void) {
+        /* The link died partway through this one. The server lost the first
+         * half when the session did, so sending the second half would record a
+         * scene nobody played. It goes in the bin with the first, and the seat
+         * waiting behind this (platrevamp_script.c) puts the block back to what
+         * the server holds, so the scene plays again. */
+        printf("platrevamp: the scene outlived its session, %d record(s) dropped"
+               " and it will play again\n",
+               platrevamp_client_held_records(g_client));
+        g_scene_void = 0;
+        platrevamp_client_drop_records(g_client);
+        return 1;
+    }
+    /* Collected while the ledger is still open, so the scene's last writes
+     * leave with the rest of it rather than half a second behind. */
+    platrevamp_script_state_commit(fs, g_client);
+    if (platrevamp_client_held_records(g_client) > 0)
+        printf("platrevamp: the scene is over, %d record(s) go out together\n",
+               platrevamp_client_held_records(g_client));
+    platrevamp_client_hold_records(g_client, 0);
+    return 0;
+}
+
+/* There is a scene on the field right now: the ledger is open and the field has
+ * not come back to rest. Exactly the condition scene_hold_tick releases on, so
+ * this is true for precisely as long as the ledger holds and false the frame it
+ * lets go.
+ *
+ * IT USED TO ASK FOR A RUNNING FIELD MAP AS WELL, and that was wrong in the one
+ * place it mattered. A scene that opens a battle or an application takes the
+ * field map down for as long as it runs; the ledger went on holding, correctly,
+ * while this went quiet, so the window offered Exit in the middle of a scene it
+ * was supposed to be standing in front of. Measured from the owner's Windows
+ * log, 2026-09-15: `local script 2` held its writes for 900 frames with the
+ * field map down the whole time, and the window closed inside it. The extra
+ * question was there to stop the greying outliving its scene; a dead link is
+ * already covered by the IN_GAME test below, and a session starting over by
+ * scene_hold_reset, so it was buying nothing and costing this. */
+static int scene_on_screen(void)
+{
+    FieldSystem *fs = pc_lab_field_system();
+
+    return g_scene_hold && fs != NULL && !field_settled(fs);
+}
+
+/* The link died while this scene was playing and it is still playing. Two
+ * callers, and they want it for the same reason: the rest of the scene is
+ * dropped rather than sent (scene_hold_tick), and the re-seat that undoes it
+ * waits for the script to finish rather than emptying the block underneath one
+ * (platrevamp_script.c). */
+int platrevamp_scene_orphaned(void)
+{
+    return g_scene_void && scene_on_screen();
+}
+
+/* Whether the window should stand down the rows that end a session. Leaving
+ * during a scene is safe, the scene simply plays again, but it is not what the
+ * player meant to do, and a cartridge's start menu is not reachable from inside
+ * a cutscene either.
+ *
+ * Only while there is a session to lose the scene from. A link that has already
+ * gone has nothing left to protect, and an Exit greyed out over a dead session
+ * would be the one case where this could strand somebody rather than save them
+ * something. */
+int platrevamp_scene_in_progress(void)
+{
+    return scene_on_screen() && g_client != NULL
+        && platrevamp_client_status(g_client) == PLATREVAMP_IN_GAME;
+}
+
+/* The link is gone, and with it everything this scene had written: the report
+ * never left, and on the far side the character is still standing where the
+ * scene started. If the scene is STILL PLAYING, that leaves the engine running
+ * a script against a record that has never heard of it, so the ledger stays
+ * open across the break and the rest of the scene goes the same way as the
+ * first half. Idempotent, because the rejoin calls it again to put the hold
+ * back: `platrevamp_client_start` empties the ledger with the rest of the session
+ * blocks on its way through. */
+static void scene_hold_orphan(void)
+{
+    if (!g_scene_hold)
+        return;
+    if (!scene_on_screen()) {
+        scene_hold_reset();
+        return;
+    }
+    if (!g_scene_void) {
+        g_scene_void = 1;
+        printf("platrevamp: the link died inside a scene, so what it wrote is"
+               " dropped and the scene will play again\n");
+    }
+    if (g_client != NULL) {
+        platrevamp_client_drop_records(g_client);
+        platrevamp_client_hold_records(g_client, 1);
+    }
+}
+
 /* A map this client did not ship. The porter appends a ported header after the
  * engine's own last one, so 594 is the first (tools/portmap.py). Three places
  * ask: the sight scan, the script gate, and the A press. */
@@ -1718,7 +1991,11 @@ int platrevamp_trainer_sight_blocked(FieldSystem *fieldSystem)
     return 0;
 }
 
-int platrevamp_allow_local_script(unsigned scriptID)
+/* `object` is the map object the scene was started ON: an npc or a sign the
+ * player pressed A against. NULL is a scene the GROUND started, a coord event
+ * under the tile just stepped onto, and that is the only kind that can be
+ * skipped by being rolled back onto its own trigger (see g_step_from). */
+int platrevamp_allow_local_script(unsigned scriptID, void *object)
 {
     if (script_would_be_underground()) {
         printf("platrevamp: refused underground script %u\n", scriptID);
@@ -1738,6 +2015,8 @@ int platrevamp_allow_local_script(unsigned scriptID)
         printf("platrevamp: local script %u\n", scriptID);
         g_scene_ran = 1;
         g_scene_fought = 1;
+        /* Nothing this scene writes is the server's record until it ends. */
+        scene_hold_arm(object == NULL);
         return 1;
     }
     printf("platrevamp: refused local script %u\n", scriptID);
@@ -2054,6 +2333,7 @@ int platrevamp_allow_on_frame_script(unsigned scriptID)
         printf("platrevamp: on-frame script %u\n", scriptID);
         g_scene_ran = 1;
         g_scene_fought = 1;
+        scene_hold_arm(1);
         return 1;
     }
     /* The var that would retire this table entry never moves, so the
@@ -2539,6 +2819,19 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
     tiles = action_step_tiles(movementAction);
     printf("platrevamp: step from (%d,%d) dir %d run=%d tiles=%d\n",
            x, z, dir, running, tiles);
+    /* The tile this step is leaving, kept as the restore point for a scene the
+     * tile ahead is about to start (see g_step_from). */
+    {
+        FieldSystem *sfs = pc_lab_field_system();
+
+        if (sfs != NULL && sfs->location != NULL) {
+            g_step_from.header = (int)sfs->location->mapHeaderID;
+            g_step_from.x = x;
+            g_step_from.z = z;
+            g_step_from.dir = dir;
+            g_step_from.valid = 1;
+        }
+    }
     /* The Underground counts dwell off the comm slot's step timer, and nothing
      * else down there knows a step started (platrevamp_underground.c). */
     platrevamp_underground_note_step(running);
@@ -2719,6 +3012,7 @@ static void maybe_start_from_env(void)
      * showing, so the HUD is live from here on. */
     platrevamp_script_state_reset();
     platrevamp_follow_reset();
+    scene_hold_reset();
     g_started = 1;
     g_status_flags |= PLATREVAMP_STATUS_F_SESSION;
     status_page_open();
@@ -2782,6 +3076,10 @@ static void rejoin_attempt(void)
                 g_rejoin.tries);
     else
         fprintf(stderr, "platrevamp: rejoin attempt %d\n", g_rejoin.tries);
+    /* After the start, not before it: adopt_config empties the ledger with the
+     * rest of the session's blocks, so a scene still playing needs its hold put
+     * back on the far side of that. */
+    scene_hold_orphan();
 }
 
 /* How long a parting report may take to leave. A frame is 16 ms and the report
@@ -2802,7 +3100,17 @@ static void report_and_hang_up(void)
 {
     if (g_client == NULL)
         return;
-    platrevamp_script_state_flush(pc_lab_field_system(), g_client);
+    if (g_scene_hold) {
+        /* Leaving from inside a scene. Half a scene is not a record anybody
+         * can play on, so what it wrote goes no further and the scene plays
+         * again next time, which is what a cartridge does. */
+        printf("platrevamp: leaving mid-scene, its %d held write(s) are dropped"
+               " and the scene will play again\n",
+               platrevamp_client_held_records(g_client));
+        scene_hold_reset();
+    } else {
+        platrevamp_script_state_flush(pc_lab_field_system(), g_client);
+    }
     platrevamp_client_flush(g_client, LEAVE_FLUSH_MS);
     platrevamp_client_disconnect(g_client);
 }
@@ -3043,6 +3351,12 @@ static void apply_hud_cmds(void)
 
             platrevamp_offline_export_request(
                 (ws != NULL && ws->valid) ? ws->name : NULL);
+        } else if (kind == PLATREVAMP_HUD_CMD_TIME) {
+            /* The window's F8 and F9: the world's clock forward or back by
+             * the minutes it names. Nothing is sent: this moves what this
+             * client is lit by and nothing else, and the clock itself
+             * refuses the whole thing outside a development build. */
+            platrevamp_world_clock_shift((int)arg);
         }
     }
 }
@@ -3092,6 +3406,34 @@ static void osk_line_utf8(const osk_state *k, char *dst, size_t cap)
     dst[n] = '\0';
 }
 
+/*
+ * A KEY THIS PUMP TAKES FOR ITSELF HAS TO LEAVE THE HELD LEVEL TOO.
+ *
+ * The obvious spelling, clearing the bit out of pressedKeys, is undone before
+ * the field ever reads it. The port ticks the overworld once a vblank when
+ * PC_FIELD_HZ is 60, which is what the launcher and the handheld app both ask
+ * for by default, and a press is an edge the game computes against the level
+ * one tick ago. So pc/src/pc_tick.c rebuilds that edge itself at the top of
+ * the field tick: pressedKeys becomes heldKeys minus the level on the last
+ * counting tick. It runs from HandleInputsEventsAndProcesses, after this whole
+ * pump, so a bit cleared here comes straight back out of heldKeys and the
+ * field takes the press as though nothing had eaten it. Measured 2026-09-15
+ * against the live server, one binary, one character: X opened the engine
+ * start menu in a windowed session at 60 and did not at 30.
+ *
+ * Clearing the held level as well is the fix, and it is the honest statement
+ * of what we mean: while this pump owns the key, the field is not holding it.
+ * heldKeysRaw is deliberately left alone. That is what the next frame's edge
+ * is computed against in ReadKeypadAndTouchpad, and a lie there would invent
+ * a press the moment we stop eating.
+ */
+static void eat_keys(u32 mask)
+{
+    gSystem.pressedKeys &= ~mask;
+    gSystem.pressedKeysRepeatable &= ~mask;
+    gSystem.heldKeys &= ~mask;
+}
+
 /* Drive the on-screen keyboard from the engine's already-debounced input
  * and from the host keyboard on the .text page. gSystem holds this frame's
  * edges (pressedKeys), autorepeat (for held D-pad navigation) and the
@@ -3126,9 +3468,11 @@ static void drive_osk(void)
      * drive_chat, which closes compose. */
     eat = PAD_KEY_UP | PAD_KEY_DOWN | PAD_KEY_LEFT | PAD_KEY_RIGHT
         | PAD_BUTTON_A | PAD_BUTTON_B;
-    gSystem.pressedKeys &= ~eat;
-    gSystem.pressedKeysRepeatable &= ~eat;
+    eat_keys(eat);
+    /* The pen goes the same way, held level and all, for the reason eat_keys
+     * gives: the field's own tick rebuilds touchPressed out of touchHeld. */
     gSystem.touchPressed = 0;
+    gSystem.touchHeld = 0;
 
     if (osk_committed(&g_osk)) {
         char line[OSK_MAX_TEXT + 1];
@@ -3379,8 +3723,7 @@ static void drive_chat(void)
         chat_close_compose(1);
     else
         mmo_chatwin_toggle_compose(&g_chat);
-    gSystem.pressedKeys &= ~PAD_BUTTON_START;
-    gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_START;
+    eat_keys(PAD_BUTTON_START);
 }
 
 /* SELECT opens the debug menu. Measured free: the field's own input table
@@ -3391,8 +3734,7 @@ static void drive_debug(void)
 {
     if ((gSystem.pressedKeys & PAD_BUTTON_SELECT) == 0)
         return;
-    gSystem.pressedKeys &= ~PAD_BUTTON_SELECT;
-    gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_SELECT;
+    eat_keys(PAD_BUTTON_SELECT);
     platrevamp_debug_request_open();
 }
 
@@ -4143,6 +4485,30 @@ static int seat_from_server(int region, int bank, int map, int x, int z, int dir
     return 1;
 }
 
+/* The header we last told the server we were standing on after it corrected us
+ * onto another map's tile, or -1 for nobody. One report per falling-out: the
+ * refusal that lost the first one is a rule and will lose the next, and each
+ * attempt is an IMPOSSIBLE_POSITION on the character's own violation tally
+ * (twelve in ten minutes is the line an operator is woken for). Cleared by
+ * finish_seat, so a later disagreement gets its own one report. */
+static int g_told_where = -1;
+
+/* Whether a tile is one the field we are standing in could have ground for at
+ * all. The matrix behind a header is the whole extent of its plane: one 32x32
+ * cell for a house, thirty by thirty for Sinnoh, and a tile outside it belongs
+ * to some other map. Answers yes when there is no matrix to ask, so a caller
+ * that cannot measure is left with the judgement it had. */
+static int tile_on_this_field(FieldSystem *fs, int x, int z)
+{
+    int w, h;
+
+    if (fs == NULL || fs->mapMatrix == NULL)
+        return 1;
+    w = MapMatrix_GetWidth(fs->mapMatrix) * MAP_TILES_COUNT_X;
+    h = MapMatrix_GetHeight(fs->mapMatrix) * MAP_TILES_COUNT_Z;
+    return x >= 0 && x < w && z >= 0 && z < h;
+}
+
 static void snap_avatar(FieldSystem *fs, int x, int z, int dir)
 {
     if (fs->playerAvatar != NULL) {
@@ -4156,12 +4522,31 @@ static void snap_avatar(FieldSystem *fs, int x, int z, int dir)
         MapObject *obj = PlayerAvatar_GetMapObject(fs->playerAvatar);
         VecFx32 kept;
         int have = 0;
+        int standing = PlayerAvatar_GetXPos(fs->playerAvatar) == x
+                       && PlayerAvatar_GetZPos(fs->playerAvatar) == z;
 
         if (obj != NULL) {
             MapObject_GetPosPtr(obj, &kept);
             have = 1;
         }
-        PlayerAvatar_SetPosDirFromCoords(fs->playerAvatar, x, z, dir);
+        /* Already on the tile. Most corrections name it: one answers the step
+         * the server refused, and the steps already in flight when it left
+         * earn a duplicate each. The teleport is not free -- it re-seats the
+         * height, forces the avatar's move state back to WALKING
+         * (PlayerAvatar_SetPosDirFromCoords) and cancels the action the map
+         * object is in the middle of -- so several a second is what a clamp
+         * feels like to the player. The tile is the whole of what the server
+         * compares, so agree with it and turn rather than teleport, and only
+         * while no action is running: a facing written into a step in flight
+         * is the one thing a turn here could break. */
+        if (standing) {
+            if (obj != NULL && PlayerAvatar_GetFacingDir(fs->playerAvatar) != dir
+                && LocalMapObj_IsAnimationSet(obj))
+                PlayerAvatar_TryFace(fs->playerAvatar, dir);
+            have = 0;
+        } else {
+            PlayerAvatar_SetPosDirFromCoords(fs->playerAvatar, x, z, dir);
+        }
         if (have) {
             VecFx32 pos;
             int settled;
@@ -4250,27 +4635,205 @@ static void apply_local_strength(FieldSystem *fs)
     printf("platrevamp: strength on\n");
 }
 
+/* WHO IS WALKING BEHIND THE PLAYER, kept so that a session can put them back.
+ *
+ * The local id plus one, so zero is nobody. Written when a script switches an
+ * object to FOLLOW_PLAYER (the patch on MapObject_SwitchMovementType calls in
+ * here), carried across sessions as synthetic var MMO_SCRIPT_VAR_PARTNER, and
+ * read by restore_partner below. Our own Pokemon follower wears the same
+ * movement type and is filtered out by its local id: it is the party's, not the
+ * story's, and it is rebuilt from the party every join already. */
+static int g_partner_id;
+/* And where they were standing, tracked while they walk so that the tile they
+ * come back on is the one they left rather than the one their header row was
+ * written for. */
+static int g_partner_x, g_partner_z, g_partner_dir;
+
+int platrevamp_partner_id_get(void);
+void platrevamp_partner_id_set(int value);
+void platrevamp_partner_pos_get(int *x, int *z, int *dir);
+void platrevamp_partner_pos_set(int x, int z, int dir);
+
+int platrevamp_partner_id_get(void)
+{
+    return g_partner_id;
+}
+
+void platrevamp_partner_id_set(int value)
+{
+    g_partner_id = value;
+}
+
+void platrevamp_partner_pos_get(int *x, int *z, int *dir)
+{
+    *x = g_partner_x;
+    *z = g_partner_z;
+    *dir = g_partner_dir;
+}
+
+void platrevamp_partner_pos_set(int x, int z, int dir)
+{
+    g_partner_x = x;
+    g_partner_z = z;
+    g_partner_dir = dir;
+}
+
+/* Where the npc is standing now, read once a settled frame while one is
+ * following. Cached rather than asked for at report time because the report
+ * runs off a save and a clock, and the object it would have to ask is the
+ * field's. */
+static void track_partner(FieldSystem *fs)
+{
+    extern MapObject *platrevamp_npc_following_object(FieldSystem *fs);
+    MapObject *obj;
+
+    if (fs == NULL || g_partner_id <= 0)
+        return;
+    obj = platrevamp_npc_following_object(fs);
+    if (obj == NULL)
+        return;
+    g_partner_x = MapObject_GetX(obj);
+    g_partner_z = MapObject_GetZ(obj);
+    g_partner_dir = MapObject_GetFacingDir(obj);
+}
+
+/* The patch on MapObject_SwitchMovementType. A script has just told an object
+ * to walk behind the player, which is the only moment anybody knows which
+ * object it is: the scene then HIDES that object's header row, so afterwards
+ * the map cannot say. */
+void platrevamp_partner_switched(void *mapObjVoid, int movementType);
+
+void platrevamp_partner_switched(void *mapObjVoid, int movementType)
+{
+    MapObject *obj = mapObjVoid;
+    int id;
+
+    if (obj == NULL || movementType != MOVEMENT_TYPE_FOLLOW_PLAYER)
+        return;
+    id = (int)MapObject_GetLocalID(obj);
+    /* 253 is PLATREVAMP_FOLLOW_ID (mods/platrevamp/src/platrevamp_follow_internal.h),
+     * the id our own Pokemon follower wears. It binds its movement callbacks
+     * directly rather than through this function, so it should never arrive
+     * here, and the test is the belt on that. */
+    if (id == 253)
+        return; /* the party's Pokemon, not the story's npc */
+    if (g_partner_id == id + 1)
+        return;
+    g_partner_id = id + 1;
+    printf("platrevamp: npc %d is walking with the player; remembered so a"
+           " session can put them back\n", id);
+}
+
+/* Put the npc back, on the first settled frame of a session that came back
+ * mid-escort.
+ *
+ * A scripted partner is a map object the scene marks persistent and whose
+ * header row it then hides, so a map load cannot spawn a second copy. On a
+ * cartridge the persistent object rides the saved object table. A session has
+ * no save, so the object is gone and only the hidden row is left, and the next
+ * scene reaches for an npc who is not there. Rebuilt from that same row by
+ * local id, which is what the engine's own AddObject command does, and put back
+ * on the follow the flag says is still running. */
+static void restore_partner(FieldSystem *fs)
+{
+    extern MapObject *platrevamp_npc_following_object(FieldSystem *fs);
+    MapObject *obj;
+    int id = g_partner_id - 1;
+
+    if (fs == NULL || fs->saveData == NULL || fs->mapObjMan == NULL
+        || fs->location == NULL || g_partner_id <= 0)
+        return;
+    if (SystemFlag_CheckHasPartner(SaveData_GetVarsFlags(fs->saveData)) != TRUE)
+        return;
+    if (platrevamp_npc_following_object(fs) != NULL)
+        return; /* somebody already is */
+    obj = MapObjMan_LocalMapObjByIndex(fs->mapObjMan, id);
+    if (obj == NULL) {
+        /* Built from the map's own row by hand rather than through
+         * MapObjectMan_AddMapObjectFromLocalID, WHICH REFUSES A ROW WHOSE HIDE
+         * FLAG IS SET. The scene set that flag on purpose, so that a map load
+         * could not spawn a second copy of the npc beside the persistent one it
+         * was walking with. We are the copy it was protecting, so its own
+         * protection is the only thing in the way. Measured 2026-09-15: the
+         * refusal is the `if (!FieldSystem_CheckFlag(fieldSystem, hiddenFlag))`
+         * in map_object.c. */
+        const ObjectEvent *events = MapHeaderData_GetObjectEvents(fs);
+        u32 n = MapHeaderData_GetNumObjectEvents(fs);
+        u32 i;
+
+        for (i = 0; i < n && obj == NULL; i++) {
+            if (ObjectEvent_GetLocalID(&events[i]) == id)
+                obj = MapObjectMan_AddMapObjectFromHeader(
+                    fs->mapObjMan, &events[i], fs->location->mapHeaderID);
+        }
+    }
+    if (obj == NULL) {
+        /* No such row on this map. The escort has walked somewhere its npc does
+         * not exist, and the scene there spawns its own. The id is LEFT ALONE:
+         * clearing it here reported a zero, and the server drops a var that
+         * goes back to zero, so one map without the row threw away the only
+         * record of who was following. */
+        return;
+    }
+    /* On the tile they were left on, not the one their row names. The height
+     * comes off the object the row just built, because passing zero puts a
+     * body inside the ground on any slope (the same trap snap_avatar carries
+     * for the player's own teleport). Written ONCE, here: it is what places a
+     * spawn, and it is only writing it every frame that clears END_MOVEMENT
+     * and pins an npc to its tile. */
+    if (g_partner_x != 0 || g_partner_z != 0) {
+        MapObject_SetPosDirFromCoords(obj, g_partner_x, MapObject_GetY(obj),
+                                      g_partner_z, g_partner_dir);
+        printf("platrevamp: npc %d is walking with the player again, put back at"
+               " (%d,%d)\n", id, g_partner_x, g_partner_z);
+    } else {
+        printf("platrevamp: npc %d is walking with the player again, from the"
+               " tile their map names\n", id);
+    }
+    MapObject_SetFlagIsPersistent(obj, TRUE);
+    MapObject_SwitchMovementType(obj, MOVEMENT_TYPE_FOLLOW_PLAYER);
+}
+
 /* Put FLAG_HAS_PARTNER where LockAll and item-use read it. The walk is
  * the FOLLOW_PLAYER movement type on the seated MapObject, applied in
- * apply_npcs; this flag is only the engine's "a partner is present". */
+ * apply_npcs; this flag is only the engine's "a partner is present".
+ *
+ * SET ONLY, NEVER CLEARED, and that is the whole of what this function had to
+ * learn. The flag has two writers: a server that decides an npc is following
+ * and says so on 0x2A, and THE CLIENT'S OWN VM, which is what runs Platinum's
+ * partner scenes and sets the flag with the engine's own script command. Only
+ * the first of those is in the story store this reads. So a clear branch here
+ * does not mean "the server says no partner", it means "the server has not
+ * been told about this one", and the answer to that is to leave it alone.
+ *
+ * It read `want == have` and cleared otherwise until 2026-09-15, and that was
+ * invisible for as long as the constant beside it named the wrong flag: it was
+ * clearing FLAG_CONTEST_MASTER_COOL, which nothing in a partner scene asks
+ * about. Correcting the constant to the engine's real 2401 pointed the same
+ * clear at the partner itself, one settled frame after each scene set it, and
+ * the scene then ran on with no partner: the npc gone, the follower never
+ * stood down because the flag it watches was already back down, and a script
+ * command that looks the partner object up dereferenced the NULL it got.
+ * Measured from the owner's Windows log the same day: `partner off` at the
+ * first settled frame of a session, then `local script 3` asserting and
+ * reading 0xC0 off a null pointer, three runs out of three.
+ *
+ * The VM clears it itself when the scene ends, with the command HG and
+ * Platinum both use, which is the writer that actually knows. */
 static void apply_local_partner(FieldSystem *fs)
 {
     VarsFlags *vf;
-    int want, have;
 
     if (fs == NULL || fs->saveData == NULL || g_client == NULL)
         return;
     vf = SaveData_GetVarsFlags(fs->saveData);
-    want = platrevamp_story_flag_is_set(platrevamp_client_story_store(g_client),
-                                     MMO_FLAG_HAS_PARTNER);
-    have = VarsFlags_CheckFlag(vf, MMO_FLAG_HAS_PARTNER);
-    if (want == have)
+    if (!platrevamp_story_flag_is_set(platrevamp_client_story_store(g_client),
+                                   MMO_FLAG_HAS_PARTNER))
         return;
-    if (want)
-        VarsFlags_SetFlag(vf, MMO_FLAG_HAS_PARTNER);
-    else
-        VarsFlags_ClearFlag(vf, MMO_FLAG_HAS_PARTNER);
-    printf("platrevamp: partner %s\n", want ? "on" : "off");
+    if (VarsFlags_CheckFlag(vf, MMO_FLAG_HAS_PARTNER))
+        return;
+    VarsFlags_SetFlag(vf, MMO_FLAG_HAS_PARTNER);
+    printf("platrevamp: partner on\n");
 }
 
 static int npc_seat_index(s64 id)
@@ -4805,6 +5368,186 @@ static int engine_transition_to_seat(FieldSystem *fs)
 
 static void finish_seat(FieldSystem *fs);
 
+/*
+ * A position correction, waiting for a frame in which obeying it is safe.
+ *
+ * This is the game client's own shape, ported from its movement controller
+ * (`NV0` / `FL1` in the 31914 tree; see mmo/ORIGINS.md). There, a server
+ * position for an entity is never applied where it arrives: `AX1` appends it
+ * to that entity's queue, `I6` takes at most one item a frame, and only while
+ * `bj1()` says the entity is free -- not mid-step, not interpolating, and a
+ * beat since the last action it committed. Then `FL1.lf` decides what the
+ * item MEANS: a state equal to the one we hold does nothing at all, a move
+ * the legality routine refuses turns the entity and leaves it where it is,
+ * and only a move that routine accepts moves anything.
+ *
+ * Applying one where it arrived is what every clamp complaint has been. A
+ * correction landing on a step in flight teleports the avatar and cancels the
+ * action underneath it, which is what `PlayerAvatar_SetPosDirFromCoords`
+ * does; the height goes with it, and from a height the ground is not at every
+ * neighbour reads as a cliff.
+ *
+ * One slot, not a list. The queue there carries scripted movement as well as
+ * positions, so it has to keep order; ours carries positions only, and the
+ * newest server position supersedes every older one by definition. A second
+ * correction arriving before the first is taken replaces it.
+ */
+static struct {
+    int have;
+    int x, z, dir;
+} g_correct;
+
+/*
+ * Whether the tile a correction names is one the player may stand on, which
+ * is the port of that controller's `lQ1`: it asks the same questions the
+ * local step asks, and a server position that fails them is disbelieved.
+ *
+ * The engine answers three of the four itself.
+ * `TerrainCollisionManager_WillPlayerCollide` is the whole of the height
+ * rule (a ground 20 units or more off the height we stand at is a cliff and
+ * refuses), the dynamic map features, and the terrain bit, in one call -- the
+ * same predicate a walked step goes through. The fourth, another map object
+ * standing on the tile, is asked separately because the player's own step
+ * asks it separately.
+ *
+ * Land data that is not resident answers behaviour 0xff and is refused here
+ * rather than obeyed: seating the avatar on it is the black overworld with a
+ * shadow in it, and the streamer asserting every frame afterwards.
+ */
+static int correction_is_standable(FieldSystem *fs, int x, int z)
+{
+    MapObject *self = PlayerAvatar_GetMapObject(fs->playerAvatar);
+    const MapObjectManager *man;
+    MapObject *on;
+    VecFx32 pos;
+    s8 vertical = 0;
+
+    if (self == NULL)
+        return 0;
+    if (!tile_on_this_field(fs, x, z))
+        return 0;
+    if (TerrainCollisionManager_GetTileBehavior(fs, x, z) == 0xff)
+        return 0;
+    MapObject_GetPosPtr(self, &pos);
+    if (TerrainCollisionManager_WillPlayerCollide(fs, &pos, x, z, &vertical) == TRUE)
+        return 0;
+    man = MapObject_MapObjectManager(self);
+    on = man != NULL ? sub_0206326C(man, x, z, 1) : NULL;
+    return on == NULL || on == self;
+}
+
+/*
+ * Take at most one pending correction, on a frame where taking it is safe.
+ * The gate is `bj1()`: the avatar has to have finished the action it is in.
+ * `LocalMapObj_IsAnimationSet` is the engine's own test for that -- the same
+ * one the seat and the escalator wait on -- and while it says no the
+ * correction simply waits, which is the whole of what that controller does
+ * with one.
+ */
+static void drain_correction(FieldSystem *fs)
+{
+    MapObject *self;
+    int x, z, dir, cx, cz, dx, dz;
+
+    if (!g_correct.have || !field_has_avatar(fs))
+        return;
+    self = PlayerAvatar_GetMapObject(fs->playerAvatar);
+    if (self == NULL || !LocalMapObj_IsAnimationSet(self))
+        return;
+
+    g_correct.have = 0;
+    x = g_correct.x;
+    z = g_correct.z;
+    dir = g_correct.dir;
+    cx = PlayerAvatar_GetXPos(fs->playerAvatar);
+    cz = PlayerAvatar_GetZPos(fs->playerAvatar);
+
+    /* A state equal to the one we hold. `FL1.lf` skips its entire move block
+     * for this and so does this: turn, and touch nothing else. Most
+     * corrections are this one -- one answers the step the server refused,
+     * and every step that was in flight when it left earns a duplicate. */
+    if (x == cx && z == cz) {
+        if (PlayerAvatar_GetFacingDir(fs->playerAvatar) != dir)
+            PlayerAvatar_TryFace(fs->playerAvatar, dir);
+        if (fs->location != NULL)
+            fs->location->faceDirection = dir;
+        if (g_have_seat) {
+            g_seat.x = x;
+            g_seat.z = z;
+            g_seat.faceDirection = dir;
+        }
+        return;
+    }
+
+    dx = cx - x;
+    dz = cz - z;
+    if (dx < 0) dx = -dx;
+    if (dz < 0) dz = -dz;
+
+    /* Past the ground this map has loaded. Land data streams around the
+     * player and only a map change fetches a new stretch of it, so this is
+     * the one case that is a map change rather than a move -- the controller's
+     * own `yN0`, which drops the queue and re-seats wholesale instead of
+     * walking. Off the matrix entirely there is nothing to load and nowhere
+     * to stand: the server has us on another map, so stay somewhere the
+     * player can still move and say where we actually are, once. */
+    if (dx > SEAT_SNAP_TILES || dz > SEAT_SNAP_TILES) {
+        if (!tile_on_this_field(fs, x, z)) {
+            int here = fs->location != NULL ? (int)fs->location->mapHeaderID : -1;
+
+            printf("platrevamp: the correction to (%d,%d) is not a tile on this"
+                   " map; the server has us somewhere else, so nothing is"
+                   " moved\n", x, z);
+            if (here >= 0 && g_told_where != here) {
+                g_told_where = here;
+                report_local_warp(fs, here);
+            }
+            return;
+        }
+        printf("platrevamp: the correction to (%d,%d) is %d,%d tiles off, past"
+               " the land this map has loaded; the ground is re-loaded rather"
+               " than the avatar dropped into it\n", x, z, dx, dz);
+        if (g_have_seat) {
+            g_seat.x = x;
+            g_seat.z = z;
+            g_seat.faceDirection = dir;
+            g_seat_reload = 1;
+            g_seated = 0;
+        }
+        return;
+    }
+
+    /* `lQ1` said no. The controller keeps the position it has and takes only
+     * the facing; the server is simply not believed about the tile. This is
+     * the refusal that stops a correction walling the player in on open
+     * ground, so it also reports where we really are -- the report the two
+     * halves need to stop disagreeing, which the game client has no packet
+     * for and we do. */
+    if (!correction_is_standable(fs, x, z)) {
+        int here = fs->location != NULL ? (int)fs->location->mapHeaderID : -1;
+
+        printf("platrevamp: the correction to (%d,%d) is not somewhere this"
+               " client can stand; the facing is taken and the position is"
+               " not\n", x, z);
+        if (PlayerAvatar_GetFacingDir(fs->playerAvatar) != dir)
+            PlayerAvatar_TryFace(fs->playerAvatar, dir);
+        if (here >= 0 && g_told_where != here) {
+            g_told_where = here;
+            report_local_warp(fs, here);
+        }
+        return;
+    }
+
+    printf("platrevamp: seated by a correction on (%d,%d) dir %d, %d,%d tiles"
+           " from where we stood\n", x, z, dir, dx, dz);
+    snap_avatar(fs, x, z, dir);
+    if (g_have_seat) {
+        g_seat.x = x;
+        g_seat.z = z;
+        g_seat.faceDirection = dir;
+    }
+}
+
 /* Load the server's map, or snap the avatar onto its tile if that map
  * is already up. Safe to call every frame: a map change in flight or
  * an already-applied seat is a no-op. */
@@ -4817,6 +5560,12 @@ static void try_apply_seat(FieldSystem *fs)
     if (g_engine_warp_frames > 0 && --g_engine_warp_frames == 0)
         g_engine_warp_header = -1;
     if (!g_have_seat || g_seated || !field_has_avatar(fs))
+        return;
+    /* Not into a scene the last session left running. The script seat waits for
+     * the same moment (platrevamp_script.c), and moving the player out from under
+     * a script whose own flags still say the scene is in progress is the worst
+     * of the two halves rather than half of the fix. Both land on the settle. */
+    if (platrevamp_scene_orphaned())
         return;
 
     if ((int)fs->location->mapHeaderID != (int)g_seat.mapHeaderID) {
@@ -4928,6 +5677,13 @@ static void try_apply_seat(FieldSystem *fs)
 static void finish_seat(FieldSystem *fs)
 {
     g_seated = 1;
+    /* A seat is the wholesale re-place, so anything still waiting to be
+     * applied belongs to where we were and not to where we are -- the
+     * controller drops its queue on one for the same reason (`yN0`). */
+    g_correct.have = 0;
+    /* Standing where the server says again, so the one report a falling-out
+     * gets is armed for the next one. */
+    g_told_where = -1;
     /* GameStartNewSave has rolled a trainer id and re-inited the block the
      * name and money live in; write those again. The id it rolled stands
      * until the save-block seat replaces it with this character's own. */
@@ -5903,12 +6659,156 @@ int platrevamp_tick_scale(void)
     return pc_tick_scale == NULL ? 1 : pc_tick_scale();
 }
 
+/*
+ * WHAT THE MOD ITSELF COSTS A FRAME, beside the port's own per-subsystem
+ * split (PC_BENCH, stated by the launcher). A player's performance report
+ * arrives as one number -- the pacer's "work 12 ms" -- and that number
+ * covers the picture, the game's own code and everything on this side of
+ * the door together, so it can name none of them. The port's split names
+ * the picture; this names our half, and the game's own code is what is
+ * left over. Two clock reads a frame.
+ */
+/*
+ * AND WHERE INSIDE IT THEY GO. The number above is a fifth of a 60 fps frame
+ * and had never been broken down, so a player's report of a slow frame could
+ * say "the mod" and stop there. These are the places the body spends its time;
+ * what is left is arithmetic between them and the calls too small to name, and
+ * the report says what share the named spans account for so nobody reads an
+ * unnamed remainder as zero. (At the title screen, where the field half does
+ * not run at all, they are about half of a hundredth of a millisecond.)
+ *
+ * Two clock reads a span, about thirty a frame -- a microsecond and a half,
+ * which is a ten-thousandth of the budget being measured and does not move
+ * it.
+ */
+enum {
+    MOD_SPAN_PUMP = 0,      /* the session: poll, decode, drain            */
+    MOD_SPAN_SCRIPT,        /* the script state the server seats           */
+    MOD_SPAN_FIELD,         /* underground, fishing, apricorns, field moves */
+    MOD_SPAN_ENTITIES,      /* the other players, onto map objects         */
+    MOD_SPAN_AVATAR,        /* our own seat, body, mount, partner          */
+    MOD_SPAN_NPCS,          /* the scene's own people                      */
+    MOD_SPAN_FOLLOW,        /* the follower, ours and the peers'           */
+    MOD_SPAN_PAGES,         /* what the window reads: status, hud          */
+    MOD_SPAN_PRESENCE,      /* Discord                                     */
+    MOD_SPAN_HEAP,          /* the heap watch                              */
+    MOD_SPAN_LOOKS,         /* sprite binds, appearance, play time         */
+    MOD_SPAN_INPUT,         /* the keyboard, the chat box, the creator     */
+    MOD_SPAN_BATTLE,        /* encounters and the link battle's wire       */
+    MOD_SPAN_PARTY,         /* the party and the boxes, both directions    */
+    MOD_SPAN_CMDS,          /* the window's own commands, drive_*          */
+    MOD_SPAN_TRADE,         /* the GTL and a trade in progress             */
+    MOD_SPAN_BAG,           /* the bag's mirror                            */
+    MOD_SPAN_N
+};
+
+static const char *const kModSpanName[MOD_SPAN_N] = {
+    "pump", "script", "field", "entities", "avatar", "npcs", "follow",
+    "pages", "presence", "heap", "looks", "input", "battle", "party",
+    "commands", "trade", "bag"
+};
+static long long g_mod_span[MOD_SPAN_N];
+/* The same ten for THIS frame alone, so a single slow frame can name what it
+ * was rather than being averaged into five seconds of ordinary ones. */
+static long long g_mod_span_frame[MOD_SPAN_N];
+
+static void mod_span_add(int slot, long long t0)
+{
+    long long ns = mmo_plat_mono_ns() - t0;
+
+    g_mod_span[slot] += ns;
+    g_mod_span_frame[slot] += ns;
+}
+
+#define MOD_SPAN(slot, stmt)                                                  \
+    do {                                                                      \
+        long long span_t0_ = mmo_plat_mono_ns();                              \
+        stmt;                                                                 \
+        mod_span_add((slot), span_t0_);                                       \
+    } while (0)
+
+/*
+ * A SINGLE FRAME THAT WENT LONG, SAID WHERE IT HAPPENED. The worst frames in
+ * the owner's Windows logs were 96 and 105 ms with the 3D layer at 7 and 8 of
+ * them, and the only number for our side was a five-second average -- so
+ * nothing could say whether the mod was in those frames or not. Eight
+ * milliseconds is half a frame at sixty and several times the mod's own mean
+ * (2.7 to 3.2 ms), so a line here is rare and always worth reading; a slow
+ * frame with no line beside it is one this side of the door was not in.
+ */
+#define MOD_FRAME_LONG_NS (8ll * 1000000ll)
+
+static void mod_frame_long(long long ns)
+{
+    int dear = 0, i;
+
+    for (i = 1; i < MOD_SPAN_N; i++) {
+        if (g_mod_span_frame[i] > g_mod_span_frame[dear])
+            dear = i;
+    }
+    fprintf(stderr, "platrevamp: one frame spent %.2f ms in the mod, mostly"
+                    " %s (%.2f)\n",
+            (double)ns / 1e6, kModSpanName[dear],
+            (double)g_mod_span_frame[dear] / 1e6);
+}
+
+static void mod_frame_charge(long long ns)
+{
+    static long long total, worst;
+    static unsigned n;
+    long long named = 0;
+    int order[MOD_SPAN_N], i, j;
+
+    total += ns;
+    if (ns > worst) worst = ns;
+    if (ns >= MOD_FRAME_LONG_NS)
+        mod_frame_long(ns);
+    memset(g_mod_span_frame, 0, sizeof g_mod_span_frame);
+    if (++n < 300u) return;
+
+    fprintf(stderr, "platrevamp: the mod's own work is %.2f ms a frame"
+                    " (max %.2f)\n",
+            (double)total / (double)n / 1e6, (double)worst / 1e6);
+    /* Dearest first, by insertion -- ten items, once every five seconds. */
+    for (i = 0; i < MOD_SPAN_N; i++) {
+        named += g_mod_span[i];
+        order[i] = i;
+        for (j = i; j > 0 && g_mod_span[order[j - 1]] < g_mod_span[order[j]];
+             j--) {
+            int t = order[j - 1];
+
+            order[j - 1] = order[j];
+            order[j] = t;
+        }
+    }
+    fprintf(stderr, "platrevamp: ...mostly %s %.2f, %s %.2f, %s %.2f ms a frame;"
+                    " the named spans are %.0f%% of it\n",
+            kModSpanName[order[0]], (double)g_mod_span[order[0]] / (double)n / 1e6,
+            kModSpanName[order[1]], (double)g_mod_span[order[1]] / (double)n / 1e6,
+            kModSpanName[order[2]], (double)g_mod_span[order[2]] / (double)n / 1e6,
+            total > 0 ? (double)named * 100.0 / (double)total : 0.0);
+    memset(g_mod_span, 0, sizeof g_mod_span);
+    total = 0;
+    worst = 0;
+    n = 0;
+}
+
+static void mod_frame_body(void);
+
+void platrevamp_mod_frame(void)
+{
+    long long t0 = mmo_plat_mono_ns();
+
+    mod_frame_body();
+    mod_frame_charge(mmo_plat_mono_ns() - t0);
+}
+
 /* Called once per frame from the engine's main loop, beside CommSys_Update.
  * platrevamp_client_pump does exactly one poll(timeout=0) and a bounded frame
  * decode: a dead or silent server costs this frame a single non-blocking system
  * call, never a stall. Events are drained so the queue cannot grow unbounded and
  * the latest teardown message is kept for the on-screen HUD. */
-void platrevamp_mod_frame(void)
+static void mod_frame_body(void)
 {
     static int primed;
     static int rearmed;
@@ -5934,15 +6834,21 @@ void platrevamp_mod_frame(void)
         mmo_plat_crash_install("client");
     }
 
-    platrevamp_sprite_bind_overlay();
-    platrevamp_sprite_dump_once();
-    appearance_dump_once();
+    {
+        long long t0 = mmo_plat_mono_ns();
 
-    /* Before the session gate below: offline there is no client at all and the
-     * report of what the player has is exactly what an offline run owes. Online
-     * it answers once, on a save the server took: the window is drawing the
-     * character that save replaced, and the join is what reads the new one. */
-    platrevamp_playtime_tick();
+        platrevamp_sprite_bind_overlay();
+        platrevamp_sprite_dump_once();
+        appearance_dump_once();
+
+        /* Before the session gate below: offline there is no client at all and
+         * the report of what the player has is exactly what an offline run
+         * owes. Online it answers once, on a save the server took: the window
+         * is drawing the character that save replaced, and the join is what
+         * reads the new one. */
+        platrevamp_playtime_tick();
+        mod_span_add(MOD_SPAN_LOOKS, t0);
+    }
     if (platrevamp_import_tick(g_client))
         leave_session("your save is this character now; back to the launcher,"
                       " and Play carries on as it", LEAVE_SUPERSEDED);
@@ -6107,15 +7013,20 @@ void platrevamp_mod_frame(void)
         }
     }
 
-    if (!g_in_lobby)
-        creator_sync_osk();
-    chat_sync_entry();
-    if (g_osk_on || g_creator_osk || g_chat_entry)
-        drive_osk();
-    if (!g_in_lobby)
-        drive_creator();
-    drive_chat();
-    drive_debug();
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        if (!g_in_lobby)
+            creator_sync_osk();
+        chat_sync_entry();
+        if (g_osk_on || g_creator_osk || g_chat_entry)
+            drive_osk();
+        if (!g_in_lobby)
+            drive_creator();
+        drive_chat();
+        drive_debug();
+        mod_span_add(MOD_SPAN_INPUT, t0);
+    }
 
     /* Wrap the engine's renderer once it has installed itself, so the HUD is
      * painted into the frame every publish. Idempotent: our own name is skipped,
@@ -6179,15 +7090,20 @@ void platrevamp_mod_frame(void)
         g_field_epoch.valid = 1;
     }
 
-    platrevamp_client_pump(g_client);
-    platrevamp_script_state_tick(fs, g_client);
-    /* The Underground's connection icon, off this client's own round-trip
-     * clock. Driven every frame and not only while down there, because the
-     * frame the climb starts is the frame it has to go. */
-    platrevamp_underground_tick(platrevamp_client_latency_ms(g_client));
-    platrevamp_fishing_tick(fs, g_client);
-    platrevamp_apricorn_tick(fs);
-    platrevamp_fieldmove_tick(fs);
+    MOD_SPAN(MOD_SPAN_PUMP, platrevamp_client_pump(g_client));
+    MOD_SPAN(MOD_SPAN_SCRIPT, platrevamp_script_state_tick(fs, g_client));
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        /* The Underground's connection icon, off this client's own round-trip
+         * clock. Driven every frame and not only while down there, because the
+         * frame the climb starts is the frame it has to go. */
+        platrevamp_underground_tick(platrevamp_client_latency_ms(g_client));
+        platrevamp_fishing_tick(fs, g_client);
+        platrevamp_apricorn_tick(fs);
+        platrevamp_fieldmove_tick(fs);
+        mod_span_add(MOD_SPAN_FIELD, t0);
+    }
 
     /* The image the player asked to carry offline, once the field will stand
      * for it. The session ends on a written one: the launcher adopts what
@@ -6198,6 +7114,20 @@ void platrevamp_mod_frame(void)
 
     int settled = field_settled(fs);
     int peers_ok = field_ready_for_peers(fs);
+
+    /* The ledger first: everything a scene wrote goes out ahead of the two
+     * reports below that say where it left the player, so the server reads the
+     * scene and then the tile, and a session that ends inside one has sent
+     * neither. */
+    if (scene_hold_tick(fs, settled)) {
+        /* A scene the session did not survive. Where it left the player is not
+         * the record either: the server still has them standing where it began,
+         * and the seat waiting behind this puts them back there, so neither
+         * report below may speak for a scene that did not happen. */
+        g_scene_ran = 0;
+        g_scene_fought = 0;
+        g_pending_local_warp = -1;
+    }
 
     if (g_pending_local_warp >= 0 && settled && field_has_avatar(fs)) {
         if (fs->location != NULL
@@ -6218,10 +7148,12 @@ void platrevamp_mod_frame(void)
      * in the model. Seat them the first frame the object table is safe AND
      * the local player is on the map the server put it on. */
     if (peers_ok && !was_settled)
-        apply_live_entities(fs);
+        MOD_SPAN(MOD_SPAN_ENTITIES, apply_live_entities(fs));
     was_settled = peers_ok;
 
-    heap_report_tick(fs, settled, g_field_epoch.valid ? g_field_epoch.mapId : -1);
+    MOD_SPAN(MOD_SPAN_HEAP,
+             heap_report_tick(fs, settled,
+                              g_field_epoch.valid ? g_field_epoch.mapId : -1));
 
     platrevamp_event ev;
     while (platrevamp_client_poll_event(g_client, &ev)) {
@@ -6319,10 +7251,10 @@ void platrevamp_mod_frame(void)
                 apply_entity_event(fs, &ev);
             break;
         case PLATREVAMP_EV_SELF_CORRECT:
-            /* The server snapped the local player back to its authoritative tile.
-             * The client has already re-anchored the from-tile; put the engine
-             * avatar on the same tile so the next predicted step is not a
-             * desync. A snap that arrives mid-transition waits on the seat. */
+            /* The server put the local player back on its authoritative tile.
+             * Posted, not applied: what it means and whether it is obeyed at
+             * all is decided in drain_correction, on a frame where the avatar
+             * has finished the action it is in. */
             /* Never below ground: the tile named is a surface one and the
              * cavern has no land at it, so obeying it drops the avatar onto
              * terrain that is not there. Nothing walked down here is reported
@@ -6334,17 +7266,10 @@ void platrevamp_mod_frame(void)
                        " below ground\n", ev.entity.x, ev.entity.z);
                 break;
             }
-            if (field_has_avatar(fs)) {
-                snap_avatar(fs, ev.entity.x, ev.entity.z, ev.entity.dir);
-                printf("platrevamp: snapped to (%d,%d) dir %d\n",
-                       ev.entity.x, ev.entity.z, ev.entity.dir);
-            }
-            if (g_have_seat) {
-                g_seat.x = ev.entity.x;
-                g_seat.z = ev.entity.z;
-                g_seat.faceDirection = ev.entity.dir;
-                g_seated = 0;
-            }
+            g_correct.x = ev.entity.x;
+            g_correct.z = ev.entity.z;
+            g_correct.dir = ev.entity.dir;
+            g_correct.have = 1;
             break;
         case PLATREVAMP_EV_WARP:
             /* The server warped the local player to a new map and placed it.
@@ -6590,41 +7515,63 @@ void platrevamp_mod_frame(void)
         }
     }
 
-    platrevamp_encounter_poll(fs, g_client);
-    /* The link battle's own wire and scene. Polled every frame rather than
-     * only when the field is settled: a fight runs with the field torn down,
-     * and the two engines are talking through this the whole time. */
-    platrevamp_link_battle_poll(fs, g_client);
-    /* The reconcile runs before the syncs, so what a box screen just did is
-     * reported before any seat could pull it back under the old mirror. */
-    platrevamp_pc_reconcile_tick(fs, g_client);
-    platrevamp_party_report_if_touched(fs, g_client);
-    platrevamp_party_field_sync(fs, g_client);
-    platrevamp_pc_field_sync(fs, g_client);
-    drive_battle_hold();
-    drive_testbattle();
-    drive_shop_cmd();
-    drive_duel_cmd();
-    drive_trade_cmd();
-    drive_dialog_cmd();
-    drive_yesno_cmd();
-    drive_menu_cmd();
-    drive_move_cmd();
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        platrevamp_encounter_poll(fs, g_client);
+        /* The link battle's own wire and scene. Polled every frame rather than
+         * only when the field is settled: a fight runs with the field torn
+         * down, and the two engines are talking through this the whole time. */
+        platrevamp_link_battle_poll(fs, g_client);
+        mod_span_add(MOD_SPAN_BATTLE, t0);
+    }
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        /* The reconcile runs before the syncs, so what a box screen just did
+         * is reported before any seat could pull it back under the old
+         * mirror. */
+        platrevamp_pc_reconcile_tick(fs, g_client);
+        platrevamp_party_report_if_touched(fs, g_client);
+        platrevamp_party_field_sync(fs, g_client);
+        platrevamp_pc_field_sync(fs, g_client);
+        mod_span_add(MOD_SPAN_PARTY, t0);
+    }
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        drive_battle_hold();
+        drive_testbattle();
+        drive_shop_cmd();
+        drive_duel_cmd();
+        drive_trade_cmd();
+        drive_dialog_cmd();
+        drive_yesno_cmd();
+        drive_menu_cmd();
+        drive_move_cmd();
+        mod_span_add(MOD_SPAN_CMDS, t0);
+    }
 
     /* After the events, so a failure's words are already in g_message when the
      * state that explains them is published. */
-    status_page_publish();
+    MOD_SPAN(MOD_SPAN_PAGES, status_page_publish());
     /* Beside the status page because this is the point in the frame where what
      * the session is doing has just been settled. It is off unless the front
      * door turned it on, and it never blocks. */
-    platrevamp_presence_tick(fs, g_client);
+    MOD_SPAN(MOD_SPAN_PRESENCE, platrevamp_presence_tick(fs, g_client));
     platrevamp_hud_open();
     apply_hud_cmds();
-    /* A page the window asked for goes out once the session can carry it. */
-    platrevamp_gtl_tick();
-    /* The trade scene's wire: relayed commands and barrier markers drain
-     * whether or not the field is settled. */
-    platrevamp_trade_tick();
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        /* A page the window asked for goes out once the session can carry
+         * it. */
+        platrevamp_gtl_tick();
+        /* The trade scene's wire: relayed commands and barrier markers drain
+         * whether or not the field is settled. */
+        platrevamp_trade_tick();
+        mod_span_add(MOD_SPAN_TRADE, t0);
+    }
     /* In a windowed session the engine's own start menu is a second copy of
      * the window's UI — every screen it offered is on the HUD bar — so X on
      * the settled field opens nothing. Only there: inside an engine screen
@@ -6645,13 +7592,13 @@ void platrevamp_mod_frame(void)
 
         if (fs != NULL && FieldSystem_IsRunningFieldMap(fs)
             && !FieldSystem_HasChildProcess(fs)) {
-            gSystem.pressedKeys &= ~PAD_BUTTON_X;
-            gSystem.pressedKeysRepeatable &= ~PAD_BUTTON_X;
+            eat_keys(PAD_BUTTON_X);
         }
     }
     {
         char typed[PLATREVAMP_HUD_TEXT];
         int composing = mmo_chatwin_composing(&g_chat);
+        long long t0 = mmo_plat_mono_ns();
 
         if (composing)
             osk_line_utf8(&g_osk, typed, sizeof typed);
@@ -6661,6 +7608,7 @@ void platrevamp_mod_frame(void)
                                 typed, composing,
                                 composing ? g_whisper_name : "",
                                 (uint32_t)g_chat_send_type);
+        mod_span_add(MOD_SPAN_PAGES, t0);
     }
 
     /* --- a broken link is redialed, not obeyed --------------------------
@@ -6730,6 +7678,10 @@ void platrevamp_mod_frame(void)
             extern void platrevamp_mixer_hush(void);
 
             if (!g_rejoin.active) {
+                /* The link is gone, so whatever a scene was holding went
+                 * with it. Said here rather than at the first attempt, so a
+                 * campaign that never gets one still marks the scene. */
+                scene_hold_orphan();
                 g_rejoin.active = 1;
                 g_rejoin.lost_s = now;
                 g_rejoin.next_s = now + REJOIN_FIRST_WAIT_S;
@@ -6879,12 +7831,22 @@ void platrevamp_mod_frame(void)
      * The title path writes the seat into the save before the field
      * starts, so the first settle is already on that map; BOOT_WORLD
      * and a live warp load it from here. */
-    try_apply_seat(fs);
-    apply_local_mount(fs);
-    apply_local_body(fs);
-    apply_local_strength(fs);
-    apply_local_partner(fs);
-    apply_npcs(fs);
+    {
+        long long t0 = mmo_plat_mono_ns();
+
+        /* Before the seat, and every frame: a correction the last frame could
+         * not safely take is taken the moment the avatar settles. */
+        drain_correction(fs);
+        try_apply_seat(fs);
+        apply_local_mount(fs);
+        apply_local_body(fs);
+        apply_local_strength(fs);
+        apply_local_partner(fs);
+        restore_partner(fs);
+        track_partner(fs);
+        mod_span_add(MOD_SPAN_AVATAR, t0);
+    }
+    MOD_SPAN(MOD_SPAN_NPCS, apply_npcs(fs));
     /* Beside the npcs, and on the WEAKER of the two settled tests on purpose.
      * `g_seated` is what a peer waits for, because a peer is placed at a tile
      * the server named and a warp's arrival burst is settled on the map we are
@@ -6894,16 +7856,22 @@ void platrevamp_mod_frame(void)
      * simply re-seated after it. Gating it on the seat would also tie a local
      * thing to a server that has nothing to say about it, which is what made it
      * untestable without one. */
-    platrevamp_follow_tick(fs, field_settled(fs));
     {
+        long long t0 = mmo_plat_mono_ns();
         extern void platrevamp_follow_move_tick(FieldSystem *fs);
+
+        platrevamp_follow_tick(fs, field_settled(fs));
         platrevamp_follow_move_tick(fs);
+        mod_span_add(MOD_SPAN_FOLLOW, t0);
     }
 
     if (fs != NULL && fs->saveData != NULL
         && FieldSystem_IsRunningFieldMap(fs)) {
+        long long t0 = mmo_plat_mono_ns();
+
         platrevamp_bag_sync(fs->saveData, FieldSystem_HasChildProcess(fs));
         platrevamp_bag_aim_cursor(fs);
+        mod_span_add(MOD_SPAN_BAG, t0);
         platrevamp_poketch_report(fs);
     }
     /* Not under `settled`: this is also what notices a screen the window

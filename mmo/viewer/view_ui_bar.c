@@ -62,6 +62,16 @@ static int item_disabled(const struct view_ui_bar *b,
      * same answer retail gives a button it cannot serve. */
     if (it != NULL && it->act == VIEW_UI_ACT_WINDOW && view_ui_offline())
         return 1;
+    /* The three rows that end a session, while a scripted scene is running. A
+     * cartridge has no save button inside a cutscene, and this is the same
+     * answer: what the scene has written is not the record yet, so leaving now
+     * would quietly cost the player the scene they are watching. The window's
+     * own close is still there, and is safe, because the scene simply plays
+     * again. */
+    if (it != NULL && b->hud->snap.scene
+        && (it->act == VIEW_UI_ACT_EXPORT || it->act == VIEW_UI_ACT_QUIT
+            || it->act == VIEW_UI_ACT_LOGOUT))
+        return 1;
     /* Carrying a session out to the offline row needs a session to carry and a
      * position the offline game can be resumed on. Offline there is neither;
      * in the Underground the tile is a cavern the server never hears about and
@@ -100,6 +110,16 @@ static int act(struct view_ui_bar *b, const struct view_ui_item *it,
         if (b->hud->snap.underground && it->act == VIEW_UI_ACT_SCREEN) {
             snprintf(b->notice, sizeof b->notice,
                      "There is no room for that in the Underground.");
+            b->notice_at = SDL_GetTicks64();
+            return 1;
+        }
+        /* Same: name the scene rather than the row, because "Exit is not
+         * available at this time" is true and reads as a fault. */
+        if (b->hud->snap.scene
+            && (it->act == VIEW_UI_ACT_EXPORT || it->act == VIEW_UI_ACT_QUIT
+                || it->act == VIEW_UI_ACT_LOGOUT)) {
+            snprintf(b->notice, sizeof b->notice,
+                     "Not in the middle of a story event.");
             b->notice_at = SDL_GetTicks64();
             return 1;
         }

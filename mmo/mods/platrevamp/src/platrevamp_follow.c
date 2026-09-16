@@ -71,6 +71,8 @@
 #include "player_avatar.h"
 #include "pokemon.h"
 #include "save_player.h"
+#include "savedata.h"
+#include "system_flags.h"
 
 #include "pc_modfs.h"
 
@@ -825,6 +827,95 @@ void platrevamp_follow_save_map(int header)
 
 /* One settled frame. `field_ready` is the caller's own settled test. The
  * source runs the mood decay off its field control; this does the same. */
+/* TWO FOLLOWERS ON ONE TILE.
+ *
+ * A scripted npc partner walks on the tile behind the player, and so does the
+ * follower, so with both out they are drawn on top of each other (owner,
+ * 2026-09-15). This is a seam of the hybrid rather than a bug in either half:
+ * HeartGold's own partner scenes put the Pokemon away themselves, with the
+ * inhibit command, because HeartGold has a follower to put away. Platinum's
+ * partner scenes (Cheryl, Mira, Riley, Marley, Buck) say nothing at all,
+ * because Platinum has no follower, and those are the scenes this game runs.
+ * So the rule the data does not carry is carried here instead.
+ *
+ * The flag is the engine's own "a partner is present", set and cleared by the
+ * script commands Platinum's partner scenes already use
+ * (scrcmd_system_flags.c), so this follows the partner exactly.
+ *
+ * Asserted every pass rather than on the change alone: a map change builds the
+ * follower object again, and the new one knows nothing about the npc still
+ * walking behind the player. Coming back is left to the step that follows, by
+ * marking the follower as waiting to be shown, which is how the source reveals
+ * it anywhere else: with its ball and its grass rather than by appearing. */
+/* An npc is on this map AND walking behind the player.
+ *
+ * ASKED OF THE MAP, NOT OF THE FLAG, and the difference is a trap I built and
+ * the owner walked into. FLAG_HAS_PARTNER says the STORY thinks someone is
+ * following; it says nothing about whether that someone exists. A session that
+ * comes back mid-escort has the flag, because it is saved, and no npc, because
+ * his map object is not. Standing the follower down off the flag alone
+ * therefore put the Pokemon away on every login and never brought it back:
+ * there was nothing to clear the flag and nothing to share a tile with either.
+ *
+ * The scan skips our own follower, which wears the same movement type, and it
+ * is safe here because this runs only on a settled field, where every object
+ * carries MAP_OBJ_STATUS_0 and is findable. */
+MapObject *platrevamp_npc_following_object(FieldSystem *fs);
+
+MapObject *platrevamp_npc_following_object(FieldSystem *fs)
+{
+    MapObject *obj = NULL;
+    int at = 0;
+
+    if (fs == NULL || fs->mapObjMan == NULL) {
+        return NULL;
+    }
+    while (MapObjectMan_FindObjectWithStatus(fs->mapObjMan, &obj, &at,
+                                             MAP_OBJ_STATUS_0) == TRUE) {
+        if (MapObject_GetLocalID(obj) != PLATREVAMP_FOLLOW_ID
+            && MapObject_GetMovementType(obj) == (u32)MOVEMENT_TYPE_FOLLOW_PLAYER) {
+            return obj;
+        }
+    }
+    return NULL;
+}
+
+static int npc_is_following(FieldSystem *fs)
+{
+    if (fs->saveData == NULL
+        || SystemFlag_CheckHasPartner(SaveData_GetVarsFlags(fs->saveData)) != TRUE) {
+        return 0;
+    }
+    return platrevamp_npc_following_object(fs) != NULL;
+}
+
+static void partner_stands_the_follower_down(FieldSystem *fs)
+{
+    MapObject *obj;
+
+    if (fs == NULL || fs->saveData == NULL) {
+        return;
+    }
+    obj = platrevamp_follow_object(fs);
+    if (obj == NULL) {
+        return;
+    }
+    if (npc_is_following(fs)) {
+        platrevamp_follow_hide_quiet(fs);
+        if (!g_follow.partner_away) {
+            g_follow.partner_away = 1;
+            printf("platrevamp: an npc is walking with the player; the follower"
+                   " stands down rather than share its tile\n");
+        }
+        return;
+    }
+    if (g_follow.partner_away) {
+        g_follow.partner_away = 0;
+        platrevamp_follow_hide(obj, 1);
+        printf("platrevamp: the npc has gone; the follower comes back out\n");
+    }
+}
+
 void platrevamp_follow_tick(FieldSystem *fs, int field_ready);
 
 void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
@@ -838,6 +929,7 @@ void platrevamp_follow_tick(FieldSystem *fs, int field_ready)
     platrevamp_follow_talk_step();
     notice_party(fs);
     reevaluate(fs);
+    partner_stands_the_follower_down(fs);
 }
 
 /* Called when the world is left, so a new session does not believe in the

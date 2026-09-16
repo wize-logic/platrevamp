@@ -431,6 +431,55 @@ than by measurement, and this is the list of what was defined (2026-08-24):
   server that took the client's word for "this one shook" would be taking its
   word for which four species it met.
 
+## The correction model is retail's now, and three parts of it could not cross
+
+Taken 2026-09-16, after reading `f/NV0`, `f/FL1`, `f/pC`, `f/Tp0` and `f/ln1.bI`
+end to end. The decision logic is ported and declared in `ORIGINS.md`: a server
+position is queued rather than applied, drained only while the avatar has
+finished the action it is in, a no-op when it names the tile already held, and
+refused for a destination the engine's own collision predicate will not stand on.
+What follows is the part of that client's answer that is not ours to take.
+
+* **The one-tile walk-in is not carried, and cannot be.** `FL1.lf` sets a render
+  source so that every correction, however far, is DRAWN as a single tile of
+  walking, and `AY1` lerps a float position toward it over `mm` milliseconds.
+  Our avatar is a `MapObject` that moves in whole tiles under a movement action,
+  with no float position to lerp and no way to express a partial tile. A
+  correction inside the loaded land is therefore a seat here and a glide there.
+  The jank that mattered was never the glide: it was the seat landing on a step
+  in flight, which the queue and the gate now prevent.
+* **One slot, not a FIFO.** That client's queue carries scripted movement as
+  well as positions, so it must keep order. Ours carries positions only, where
+  the newest supersedes every older one by definition, so a correction arriving
+  before the last is taken replaces it. Keeping a list would mean replaying
+  stale positions the server has already moved past.
+* **Elevation is on their wire and not on ours, so the client derives it.**
+  `f/pC` reads an elevation byte whenever the opcode's mask sets bit 3, and
+  `f/Tp0` (s2c 0x11) always carries one; that value feeds the elevation
+  transition rules in `lQ1`. Our two hand-written members of that family
+  (`EntityMovePacket` at 0xE4, `GbaEntityMovePacket` at 0xEA) cannot express the
+  other fourteen masks at all -- `SURFACES.md` has the reading -- and 0xE4, which
+  is what a Sinnoh correction actually rides, has no slot for the byte. The
+  client asks the terrain instead, which on this engine is the better source:
+  it holds the BDHC the server has never had.
+
+**And one thing this server does that 31914 has no packet for.** A correction
+that names a tile this client refuses ends with the client re-reporting its own
+position. That client simply keeps its position and says nothing, because it has
+nowhere to say it; our local-play block gives us somewhere, so a disagreement
+that would otherwise stand for the rest of the session gets one report to settle
+it. It is one report per falling-out, not per step (`g_told_where`), because each
+one is an `IMPOSSIBLE_POSITION` on the character's violation tally.
+
+**Rejected: sending a server-declared reposition on s2c 0x11.** `Tp0` is that
+client's hard teleport and 0x11 is already bound here as `NpcUpdatePacket` with
+the right shape, so the split is available. It was not taken because the client
+already makes the same soft/hard decision with strictly better information: the
+server knows the tile it wants, the client knows which ground the streamer has
+actually loaded, and that is the question the split turns on. Cost of the
+rejection: a server that knows it has moved a player across a map cannot say so
+in one packet, and relies on the client measuring the distance itself.
+
 ## The anchors
 
 These were re-read against this repository by `tests/divergence_test.sh` until

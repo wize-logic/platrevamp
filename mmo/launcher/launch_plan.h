@@ -217,6 +217,16 @@ typedef struct {
     int  light;                         /* MMO_LIGHT_*, PC_GPU3D_LIGHT, and
                                          * PC_GPU3D=gl when not vanilla */
     int  lamps;                         /* PC_GPU3D_LAMPS, default 1 */
+    /*
+     * Whether the game may lower hd3d under a heavy scene
+     * (PC_HD3D_DYNAMIC, default 1). It is a row because without one the
+     * level a player picks is not the level they get and nothing says so:
+     * a desktop asking for ULTRA walked down to SD in twenty seconds and
+     * stayed there, while holding sixty at every step (owner, 2026-09-15).
+     * Off means the row above is the answer and a scene that cannot be
+     * drawn at it drops pictures instead.
+     */
+    int  hd3d_dynamic;
     int  water;                         /* PC_GPU3D_WATER, default 1 */
     int  layout;
     int  filter;
@@ -444,12 +454,14 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
                       char *view, size_t vcap, char *rom, size_t rcap);
 
 #define MMO_LAUNCH_MAX_ARGV 32
-/* Twenty-one names on the fullest plan, now that every panel setting is stated
- * rather than left to whatever the environment already said, and an offline
- * one names a save file, a clock and a recording as well (a session's names
- * one place to export to). Room for a few more, because a plan that runs out
- * refuses to start the game at all. */
-#define MMO_LAUNCH_MAX_ENV  28
+/* Twenty-eight names on the fullest plan, now that every panel setting is
+ * stated rather than left to whatever the environment already said, and an
+ * offline one names a save file, a clock and a recording as well (a
+ * session's names one place to export to). Room for a few more, because a
+ * plan that runs out refuses to start the game at all -- which is what the
+ * twenty-ninth did, the frame the 3D scaler's own row was added, and the
+ * offline plan is the fullest so it was the one that would not print. */
+#define MMO_LAUNCH_MAX_ENV  36
 #define MMO_LAUNCH_ARENA    6144
 
 /* ------------------------------------------------------------------ */

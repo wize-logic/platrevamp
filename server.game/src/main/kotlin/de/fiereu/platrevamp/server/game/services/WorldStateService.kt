@@ -40,23 +40,8 @@ private val WORLD_FLAG_GROUPS =
  * into the next season. [WorldClock] is the one answer everybody's world gets, the same one the
  * night encounter tables and the seasonal daylight curve already roll against.
  */
-private const val WORLD_CLOCK_BLOCK = 0xC2
-
 @Singleton
 class WorldStateService @Inject constructor(private val worldClock: WorldClock) {
-
-  /** The world's date and time, as the client's clock wants it. */
-  private fun worldClockBytes(): ByteArray {
-    val now = worldClock.now()
-    return byteArrayOf(
-        (now.year - 2000).toByte(),
-        now.monthValue.toByte(),
-        now.dayOfMonth.toByte(),
-        now.hour.toByte(),
-        now.minute.toByte(),
-        now.second.toByte(),
-    )
-  }
 
   /**
    * Set [fullVars] when this is a resync rather than a login, so vars that dropped back to 0 are
@@ -80,7 +65,7 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
             stored.info.positionRegionId,
             stored.storyFlags,
             stored.storyVars,
-            saveBlocks + (WORLD_CLOCK_BLOCK to worldClockBytes()),
+            saveBlocks + (WORLD_CLOCK_BLOCK to worldClock.clockBytes()),
             syntheticFlags = badgeRows(stored) + RUNNING_SHOES_ROW,
             syntheticVars = respawnRows(stored)))
 
@@ -181,6 +166,9 @@ class WorldStateService @Inject constructor(private val worldClock: WorldClock) 
   }
 
   companion object {
+    /** The block id the clock rides on, shared with `/time`, which re-seats it on its own. */
+    const val WORLD_CLOCK_BLOCK = 0xC2
+
     /**
      * The running shoes, on for everybody.
      *

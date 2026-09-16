@@ -32,6 +32,7 @@ import de.fiereu.platrevamp.server.game.services.command.ShopCommand
 import de.fiereu.platrevamp.server.game.services.command.StoryCommand
 import de.fiereu.platrevamp.server.game.services.command.SyncCommand
 import de.fiereu.platrevamp.server.game.services.command.TestBattleCommand
+import de.fiereu.platrevamp.server.game.services.command.TimeCommand
 import de.fiereu.platrevamp.server.game.services.command.UiCommand
 import de.fiereu.platrevamp.server.game.services.command.UndoImportCommand
 import de.fiereu.platrevamp.server.game.services.command.VerifyCommand
@@ -52,6 +53,8 @@ interface ChatCommandModule {
   @Binds @IntoSet fun posCommand(command: PosCommand): ChatCommand
 
   @Binds @IntoSet fun seasonCommand(command: SeasonCommand): ChatCommand
+
+  @Binds @IntoSet fun timeCommand(command: TimeCommand): ChatCommand
 
   @Binds @IntoSet fun pcCommand(command: PcCommand): ChatCommand
 

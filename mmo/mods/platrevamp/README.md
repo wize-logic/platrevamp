@@ -312,8 +312,10 @@ a fused build breaks one day with a compile error deep in an engine source, and
 nothing says the base changed rather than the client.
 
 So the commit the fused build is *known* to build against is recorded in
-`mmo/ENGINE_COMMIT` (the sha on its last line; the rest is comment). `make -C
-mmo enginecheck` compares `$ENGINE_DIR`'s `git HEAD` to that pin. `make -C mmo
+`mmo/ENGINE_COMMIT` (the sha on its last line; the rest is comment). Nobody
+types it: `make -C mmo pin` reads it out of the engine's git and writes the file
+and `mmo/ENGINE_SURFACE` together. `make -C mmo enginecheck` compares
+`$ENGINE_DIR`'s `git HEAD` to that pin. `make -C mmo
 fused` runs that check first, so the drift is the first thing you read, ahead of
 any error the changed engine then produces.
 
@@ -384,10 +386,14 @@ which is where this project was at 43 commits).
    against because the engine does — pool capacities, name lengths, the `main.c`
    pump hook — was read out of engine sources at a point in time. A bump that
    touched those files is a prompt to re-read them, not to assume.
-6. **Replace the sha in `mmo/ENGINE_COMMIT`, then run
-   `mmo/tools/engine_surface.sh --update`, and commit the two together.**
-   `pincheck` fails on a manifest written for a different sha, so half a bump
-   cannot pass unnoticed — which is the likeliest way this goes wrong.
+6. **`make -C mmo pin`, then commit the two files it changed together.** It
+   re-runs `patchcheck` and `abicheck`, reads the engine's committed `HEAD`, and
+   writes `mmo/ENGINE_COMMIT` and `mmo/ENGINE_SURFACE` from it in one step, so
+   the two cannot name different commits and no sha is ever typed. It refuses a
+   mid-edit engine, because a sha cannot name one. `pincheck` still fails on a
+   manifest written for a different sha, in case one file is ever edited alone.
+   The bump's reasoning goes in the commit message; the pin file carries no
+   changelog, its git log is the changelog.
 
 **Who decides:** whoever bumps it, on the evidence of steps 1–4. A commit that
 fails any of them is not pinned; the client stays on the last good one and the

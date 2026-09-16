@@ -140,6 +140,85 @@ what a port run executed, and a played session now executes the same
 commands. The gap between 78 and the top-200 rows above is the honest
 statement of how much of Sinnoh has actually been driven.
 
+## A scene is one write
+
+A cartridge has no save button inside a cutscene, and the cost of that is
+exactly one scene: turn the machine off halfway through and the last save is
+from before it, so the scene plays again. A session has no save button either,
+but for the opposite reason, and until 2026-09-15 that opposite was a trap. The
+server is told what the VM writes every half second, so a session that ended
+inside a scene left half of it as the record: the flag saying the scene had
+played was already stored while the scene that sets it had not yet moved the
+npc, opened the path or handed over the monster. A character that came back to
+that could not make the scene happen again. It was over as far as the story was
+concerned, and it had not happened. Force-closing the game and leaving by the
+menu both did it.
+
+The four record ops a scene writes are now held instead. From the frame a local
+script starts (`platrevamp_allow_local_script`, `platrevamp_allow_on_frame_script`)
+until the first frame the field is at rest again, `ScriptState` (0xCB),
+`ScriptGrantPokemon` (0xCE), `BagDelta` (0xDD) and `MoneyDelta` (0xDE) go onto a
+ledger in the client rather than onto the wire, and the whole of it leaves in
+one burst at the end. A session that ends in between sends none of them, so the
+cartridge's bargain is back: either the whole scene is the record, or none of it
+is and the scene plays again.
+
+**Where the player stands needed nothing, and that is why this works.** A scene
+walks the avatar with `ApplyMovement`, which the step hook deliberately does not
+report, and both position reports (`ScriptWarpArrived`, 0xCC) are gated on the
+field being settled, which it never is inside a scene. Position already
+committed at the end of a scene and nowhere else. The ledger only makes
+everything else agree with it.
+
+**What is deliberately not held.** A battle's outcome and the party sweep behind
+it are already sent from a settled field alone
+(`mods/platrevamp/src/platrevamp_encounter.c`), so a scene that fights carries its
+fight the way it carries its tile. Chat, steps and keepalives are not records of
+this character at all.
+
+**An unintended disconnect is the case this is really for**, and it needs one
+thing more, because the client does not stop playing the scene when the link
+dies. The rejoin campaign comes back two seconds later with a seat from before
+the scene, and applying that seat empties `VarsFlags`, including the map-local
+flags and vars a running script keeps its own progress in. Emptying those under
+a scene that is branching on them is its own way of wedging one.
+
+So a scene that outlives its session is marked
+(`scene_hold_orphan` in `mods/platrevamp/src/platrevamp_boot.c`) and three things
+follow from the mark. The ledger stays open across the break, so the rest of the
+scene is dropped too rather than reported against a record that never heard of
+its first half. Both seats, the script one in
+`mods/platrevamp/src/platrevamp_script.c` and the position one in `try_apply_seat`,
+wait for the field to settle instead of landing mid-script. And when the scene
+finally ends, its position and party errands are dropped with its writes, so
+nothing left over speaks for a scene that did not happen. The player is then
+re-seated where the server still has them, standing where the scene began.
+
+**A rolled-back scene puts the player one step BEFORE its trigger**, not on it.
+A step is reported the moment it begins, from the tile it is leaving, so by the
+time the tile it lands on fires a coord event the server already holds that
+tile. Roll back to there and the player comes round standing on the trigger,
+and a coord event fires on the step onto a tile rather than on being there:
+they walk off and the event never happens at all, which is skipping the story
+instead of repeating it (owner, 2026-09-15). So the tile the last step left is
+kept, and a scene the GROUND started puts the server back on it for as long as
+it is held. A scene an npc or a sign started does not: pressing A again needs no
+step back, and doing it anyway would shuffle the player a tile in front of
+everyone else on the map every time they read a sign. The map is checked too,
+because the last step may have been through a door, and a scene that starts on
+arrival needs no step back since the arrival script runs again on load.
+
+**The menu says so too.** The window greys Continue Offline and Exit while a
+scene is on screen, off a `scene` bit on the hud page
+(`include/hud_channel.h`), because leaving now is safe but silently costs the
+player the scene they are watching. The window's own close, and Escape, are
+untouched and always work, which is the escape hatch that keeps the greying from
+ever being a trap.
+
+Code: the ledger is `platrevamp_client_hold_records` in `src/client.c`; the scene
+that opens and closes it is `scene_hold_arm` / `scene_hold_tick` in
+`mods/platrevamp/src/platrevamp_boot.c`.
+
 ## The anchors
 
 Every bolded number above came out of the two trees this page names — the

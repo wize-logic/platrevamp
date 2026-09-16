@@ -165,10 +165,10 @@ static void check_defaults(void)
           "scale auto and render scale 2, as viewer.c starts");
     CHECK(s.layout == MMO_LAYOUT_FILL, "the fill layout");
     CHECK(s.filter == MMO_FILTER_LINEAR, "linear filtering (sharp-bilinear)");
-    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN &&
-          strcmp(mmo_launch_hd3d_name(s.hd3d), "sd") == 0 &&
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN + 1 &&
+          strcmp(mmo_launch_hd3d_name(s.hd3d), "hd") == 0 &&
           strcmp(s.viewport, "auto") == 0,
-          "3D detail at SD and viewport auto");
+          "3D detail at HD, a named step and never auto, and viewport auto");
     CHECK(s.camera == MMO_LAUNCH_CAMERA,
           "the camera stands where it is fixed, not where a player put it");
     CHECK(s.lamps == 1 && s.water == 1,
@@ -340,7 +340,7 @@ static void check_config(void)
 
         mmo_launch_defaults(&au);
         CHECK(mmo_launch_parse("hd3d auto\n", &au, err, sizeof err) == 0
-              && au.hd3d == MMO_LAUNCH_HD3D_MIN,
+              && au.hd3d == MMO_LAUNCH_HD3D_MIN + 1,
               "the app's `hd3d auto` reads as no choice and keeps the"
               " default, rather than refusing the file it arrived in");
     }
@@ -690,21 +690,21 @@ static void check_plan(void)
           "and --layout fill");
     CHECK(has_flag(p.view_argv, p.view_argc, "--render-scale", "1") &&
           has_flag(p.view_argv, p.view_argc, "--filter", "linear"),
-          "sharp-bilinear over a frame the engine already drew at SD, so the"
+          "sharp-bilinear over a frame the engine already drew big, so the"
           " window's own prescale stands down");
     v = env_of(&p, "PC_ASPECT");
     CHECK(v != NULL && strcmp(v, "auto") == 0,
           "PC_ASPECT=auto so the world follows the window");
     v = env_of(&p, "PC_HD3D");
-    CHECK(v != NULL && strcmp(v, "2") == 0,
-          "PC_HD3D=2 is STATED at the default, so a hand-set one cannot win");
-    s.hd3d = MMO_LAUNCH_HD3D_MIN + 1;
+    CHECK(v != NULL && strcmp(v, "3") == 0,
+          "PC_HD3D=3 is STATED at the default, so a hand-set one cannot win");
+    s.hd3d = MMO_LAUNCH_HD3D_MIN;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
-          "a plan at HD is built");
+          "a plan at SD is built");
     v = env_of(&p, "PC_HD3D");
-    CHECK(v != NULL && strcmp(v, "3") == 0,
-          "PC_HD3D=3 is passed when the panel asks for HD");
+    CHECK(v != NULL && strcmp(v, "2") == 0,
+          "PC_HD3D=2 is passed when the panel asks for SD");
     s.hd3d = MMO_LAUNCH_HD3D_MAX;
     CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
                                 "chan-0", 0, &p, err, sizeof err) == 0,
@@ -753,6 +753,22 @@ static void check_plan(void)
     v = env_of(&p, "PC_GPU3D");
     CHECK(v != NULL && strcmp(v, "gl") == 0,
           "a lit row asks for the gl producer, or nothing draws it");
+    v = env_of(&p, "PC_HD3D_DYNAMIC");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "PC_HD3D_DYNAMIC=1 by default: the game may lower the 3D scale"
+          " under a scene it cannot hold");
+    s.hd3d_dynamic = 0;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "a plan that refuses to lower it is built");
+    v = env_of(&p, "PC_HD3D_DYNAMIC");
+    CHECK(v != NULL && strcmp(v, "0") == 0,
+          "and states PC_HD3D_DYNAMIC=0, so the row above is the level the"
+          " run keeps");
+    s.hd3d_dynamic = 1;
+    CHECK(mmo_launch_plan_build(&s, "/b/pokeplatinum", "/b/platrevamp-view",
+                                "chan-0", 0, &p, err, sizeof err) == 0,
+          "and back");
     v = env_of(&p, "PC_GPU3D_LAMPS");
     CHECK(v != NULL && strcmp(v, "1") == 0, "the lamps are stated too");
     v = env_of(&p, "PC_GPU3D_WATER");
@@ -1442,23 +1458,24 @@ static void check_menu_keys(void)
     s.camera = 100;
 
     m.sel = MMO_LAUNCH_R_HD3D;
-    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN &&
-          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
-                                       sizeof scratch), "SD") == 0,
-          "3D detail starts at SD, and says so rather than saying a number");
-    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
-          s.hd3d == MMO_LAUNCH_HD3D_MIN + 1 &&
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN + 1 &&
           strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
                                        sizeof scratch), "HD") == 0,
-          "right on 3D DETAIL is HD");
+          "3D detail starts at HD -- a named step, never auto -- and says so"
+          " rather than saying a number");
     CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT) == MMO_LAUNCH_MENU_NONE &&
           s.hd3d == MMO_LAUNCH_HD3D_MAX &&
           strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
                                        sizeof scratch), "ULTRA") == 0,
-          "and right again is ULTRA, the port's own ceiling");
+          "right on 3D DETAIL is ULTRA, the port's own ceiling");
     mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
-    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT);
-    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN, "two lefts put it back");
+    CHECK(mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_LEFT) == MMO_LAUNCH_MENU_NONE &&
+          s.hd3d == MMO_LAUNCH_HD3D_MIN &&
+          strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_HD3D, scratch,
+                                       sizeof scratch), "SD") == 0,
+          "and two lefts are SD, the step below");
+    mmo_launch_menu_key(&m, MMO_LAUNCH_KEY_RIGHT);
+    CHECK(s.hd3d == MMO_LAUNCH_HD3D_MIN + 1, "right puts it back");
 
     m.sel = MMO_LAUNCH_R_AUDIO;
     CHECK(s.audio == 1 &&

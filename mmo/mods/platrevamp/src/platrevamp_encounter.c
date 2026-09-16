@@ -402,11 +402,40 @@ int platrevamp_seat_build_mon(Pokemon *mon, SaveData *save,
     return 1;
 }
 
+/* The record each engine slot was last built from, so a seat can tell a
+ * mon that changed from one that only moved. Kept beside s_slot_id. */
+static platrevamp_party_mon s_seated_rec[PLATREVAMP_PARTY_MAX];
+
+/* The same monster in the same state: every field but the server's slot,
+ * which is the one a reorder changes. */
+static int same_record(const platrevamp_party_mon *a, const platrevamp_party_mon *b)
+{
+    platrevamp_party_mon x = *a, y = *b;
+
+    x.slot = 0;
+    y.slot = 0;
+    return memcmp(&x, &y, sizeof x) == 0;
+}
+
 static int seat_engine_party(SaveData *save, const platrevamp_party *p)
 {
+    /*
+     * A SEAT KEEPS WHAT DID NOT CHANGE. This rebuilt all six mons from their
+     * records on every call, and every call is any byte of any record
+     * moving: a reorder from the HUD, the server echoing a friendship the
+     * engine already counted. Building one mon is a dozen engine setters,
+     * each of which decrypts and re-encrypts the whole box block, and the
+     * owner's 2026-09-16 session paid 13 to 50 ms a seat, several times a
+     * walk. A mon whose record is the one its engine slot was built from is
+     * copied across from the old party instead; only the ones that changed
+     * are rebuilt. Static, not automatic: six Pokemon are 1.4 KB, which a
+     * console thread's stack does not have.
+     */
+    static Pokemon old[MAX_PARTY_SIZE];
+    static u8 used[MAX_PARTY_SIZE];
     Party *party;
     Pokemon *mon;
-    int i, n;
+    int i, n, old_n = 0, kept = 0;
 
     if (save == NULL || p == NULL || !p->valid)
         return 0;
@@ -415,6 +444,15 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
         platrevamp_pc_track_reset_container(PLATREVAMP_CONTAINER_PARTY);
     }
     party = SaveData_GetParty(save);
+    if (s_seated) {
+        old_n = Party_GetCurrentCount(party);
+        if (old_n > s_slots)
+            old_n = s_slots;
+        for (i = 0; i < old_n; i++) {
+            old[i] = *Party_GetPokemonBySlotIndex(party, i);
+            used[i] = 0;
+        }
+    }
     Party_Init(party);
     mon = Pokemon_New(HEAP_ID_FIELD2);
     if (mon == NULL)
@@ -422,24 +460,45 @@ static int seat_engine_party(SaveData *save, const platrevamp_party *p)
     n = 0;
     for (i = 0; i < p->count; i++) {
         const platrevamp_party_mon *m = &p->mon[i];
+        int j, reuse = -1;
 
         if (m->species == 0)
             continue;
-        if (!platrevamp_seat_build_mon(mon, save, m))
-            continue;
-        if (!Party_AddPokemon(party, mon))
-            continue;
+        for (j = 0; j < old_n; j++) {
+            if (!used[j] && s_slot_id[j] == m->id
+                && same_record(&s_seated_rec[j], m)) {
+                reuse = j;
+                break;
+            }
+        }
+        if (reuse >= 0) {
+            if (!Party_AddPokemon(party, &old[reuse]))
+                continue;
+            used[reuse] = 1;
+            kept++;
+        } else {
+            if (!platrevamp_seat_build_mon(mon, save, m))
+                continue;
+            if (!Party_AddPokemon(party, mon))
+                continue;
+        }
         if (n < PLATREVAMP_PARTY_MAX) {
+            Pokemon *seated = Party_GetPokemonBySlotIndex(party, n);
+
+            s_seated_rec[n] = *m;
             s_slot_id[n] = m->id;
             {
                 extern void platrevamp_pc_track(u32 pid, s64 id, int cont, int slot);
-                platrevamp_pc_track(Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL),
+                platrevamp_pc_track(Pokemon_GetValue(seated, MON_DATA_PERSONALITY,
+                                                  NULL),
                                  m->id, PLATREVAMP_CONTAINER_PARTY, n);
             }
         }
         n++;
     }
     Heap_Free(mon);
+    if (kept > 0)
+        printf("platrevamp: field party kept %d of %d as they were\n", kept, n);
     s_slots = n > PLATREVAMP_PARTY_MAX ? PLATREVAMP_PARTY_MAX : n;
     /* What this seat was built from, so the window can tell which half of the
      * pair holds the newer party (platrevamp_party_seat_is_current). */

@@ -279,10 +279,13 @@ order the causes take effect: `SD (env)` when `platrevamp.env` names `PC_HD3D`
 (it wins over every row); `AUTO (SD, measured)` when the cap took the rules'
 level down, otherwise `AUTO (HD)`; `ULTRA (ran at SD)` when the last session
 asked for this row and mostly ran below it; the plain level otherwise.
-`auto` is the file's value and the answer is resolved at each Play from the
-rules and the cap, so the file never freezes a level. SD, HD and ULTRA are
-still the player's to pick, and a forced ULTRA that dropped pictures still
-teaches AUTO. The log says `calibration: hd3d 4 (ran at 2) for 312 s, 8 of
+`auto` is what the file says while that step is chosen, and the answer is
+resolved at each Play from the rules and the cap, so the file never freezes a
+level. It is no longer the step a device starts on: since 2026-09-15 both
+front doors default to a NAMED level, HD, because a row that says AUTO says
+nothing about what will run until it has run (owner's call). AUTO, SD, HD and
+ULTRA are all still the player's to pick, and a forced ULTRA that dropped
+pictures still teaches AUTO. The log says `calibration: hd3d 4 (ran at 2) for 312 s, 8 of
 18000 late ... -- held (cap 0, rule 3)` at every flush. `tests/device_test.c`
 pins the fold.
 

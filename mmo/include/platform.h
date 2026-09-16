@@ -384,6 +384,16 @@ int mmo_plat_setenv(const char *name, const char *value, int overwrite);
 const char *mmo_plat_os_name(void);
 
 /*
+ * How many cores this machine is running on, or 0 when it will not say. The
+ * front door asks before it chooses a first-launch detail level: the engine
+ * sizes its raster pool from the same count (host_cpus minus two), so a
+ * machine with three cores has one worker and cannot hold what a machine with
+ * twelve holds. Online cores, not installed ones -- a core the scheduler is
+ * not using is not one the raster can band across.
+ */
+int mmo_plat_cpus(void);
+
+/*
  * This installation's own id, which the login stream hashes into its `hwid`.
  * /etc/machine-id (or dbus's copy) on Linux; the MachineGuid the Windows
  * installer wrote, which is that idea's opposite number there. Returns the

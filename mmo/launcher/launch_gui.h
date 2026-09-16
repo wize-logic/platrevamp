@@ -17,6 +17,17 @@ struct launch_gui_host {
     mmo_launch_settings *set;
     char                *status;
     int                 *status_bad;
+    /*
+     * Whether there was a settings file to read. An install being opened for
+     * the first time has its graphics rows chosen from the machine instead of
+     * from the constants (host_rules.h), which needs the GL context this
+     * window owns; an install that already has a file keeps every row in it,
+     * whoever chose them.
+     */
+    int                  first_run;
+    /* One line for the status bar and the front door's log, from a window
+     * that has no other way to reach either. */
+    void               (*note)(void *ctx, const char *line);
     char                *conn;
     unsigned             conn_colour;
     /* Return 0 if the session ran, -1 if it would not start. */

@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "host_rules.h"
+#include "launch_plan.h"
 #include "mmo_device_rules.h"
 
 static int failures;
@@ -46,6 +48,36 @@ static void expect(const struct known *k)
         || d.ui_scale != k->ui_scale || d.glass != k->glass) {
         printf("       wanted threads %d hd3d %d ui %d glass %d\n",
                k->threads, k->hd3d, k->ui_scale, k->glass);
+    }
+}
+
+/* The desktop's own table (launcher/host_rules.c). Same arrangement, same
+ * reason: the rules were written from measurements on ONE machine -- a GTX
+ * 1050 Ti behind twelve cores -- and reasoned for every other, so what they
+ * answer for a machine nobody here owns is pinned where a change to them has
+ * to be defended. */
+struct known_host {
+    const char *name;
+    struct mmo_host_facts f;
+    int hd3d, light, lamps, water, gpu_class, glass;
+};
+
+static void expect_host(const struct known_host *k)
+{
+    struct mmo_host_defaults d;
+    char msg[320];
+
+    mmo_host_decide(&k->f, &d);
+    snprintf(msg, sizeof msg, "%s: %s", k->name, d.why);
+    CHECK(d.hd3d == k->hd3d && d.light == k->light && d.lamps == k->lamps
+          && d.water == k->water && d.gpu_class == k->gpu_class
+          && d.glass == k->glass, msg);
+    if (d.hd3d != k->hd3d || d.light != k->light || d.lamps != k->lamps
+        || d.water != k->water || d.gpu_class != k->gpu_class
+        || d.glass != k->glass) {
+        printf("       wanted hd3d %d light %d lamps %d water %d class %d"
+               " glass %d\n", k->hd3d, k->light, k->lamps, k->water,
+               k->gpu_class, k->glass);
     }
 }
 
@@ -219,6 +251,71 @@ int device_tests_run(void)
     CHECK(!mmo_device_gl_is_soft("Mali-G57 MC2"), "a Mali is not");
     CHECK(!mmo_device_gl_is_soft("Adreno (TM) 640"), "an Adreno is not");
     CHECK(!mmo_device_gl_is_soft(NULL), "no name is not");
+    CHECK(mmo_device_gl_is_soft("GDI Generic"),
+          "Windows with no display driver is software");
+    CHECK(mmo_device_gl_is_soft("D3D12 (Microsoft Basic Render Driver)"),
+          "and so is the Basic Render Driver behind a remote desktop");
+
+    printf("desktop defaults:\n");
+    {
+        static const struct known_host table[] = {
+            /* The machine every one of these numbers was measured on, at the
+             * settings it was measured at: a card, so it keeps them. */
+            { "owner's 1050 Ti",
+              { 24, 1920, 1080, "NVIDIA GeForce GTX 1050 Ti/PCIe/SSE2" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_DISCRETE, 4 },
+            /* The audience: a laptop whose GPU shares the machine's memory.
+             * SD and no sun's shadow -- the shadow costs more than per-pixel
+             * lighting and the lamps together, and all of it is fill. */
+            { "laptop UHD 620",
+              { 8, 1920, 1080, "Mesa Intel(R) UHD Graphics 620 (KBL GT2)" },
+              2, MMO_LIGHT_SOFT, 1, 1, MMO_HOST_GPU_INTEGRATED, 4 },
+            /* An AMD part whose name says RX and which is still integrated:
+             * the reason the integrated names are asked first. */
+            { "ryzen apu",
+              { 8, 1920, 1080,
+                "AMD Radeon(TM) RX Vega 11 Graphics (raven, LLVM 15.0.6)" },
+              2, MMO_LIGHT_SOFT, 1, 1, MMO_HOST_GPU_INTEGRATED, 4 },
+            { "radeon rx 6700",
+              { 16, 2560, 1440,
+                "AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 15.0.6)" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_DISCRETE, 4 },
+            /* Intel's one discrete line, from the vendor whose every other
+             * part is integrated. */
+            { "intel arc a770", { 16, 1920, 1080, "Intel(R) Arc(TM) A770 Graphics" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_DISCRETE, 4 },
+            /* No GPU at all: the engine's own CPU rasterizer draws a better
+             * frame than a software GL does, and it is what vanilla means. */
+            { "llvmpipe", { 12, 1920, 1080, "llvmpipe (LLVM 15.0.7, 256 bits)" },
+              2, MMO_LIGHT_VANILLA, 0, 0, MMO_HOST_GPU_SOFT, 4 },
+            { "windows, no driver", { 4, 1366, 768, "GDI Generic" },
+              2, MMO_LIGHT_VANILLA, 0, 0, MMO_HOST_GPU_SOFT, 4 },
+            /* A name nothing here knows, and a machine that said nothing at
+             * all: both get exactly what every install got before these rules
+             * existed. */
+            { "some new card", { 8, 1920, 1080, "Frobozz Magic Graphics 9000" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_UNKNOWN, 4 },
+            { "said nothing", { 0, 0, 0, "" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_UNKNOWN, 4 },
+            /* A card behind two cores: the raster pool is cores minus two, so
+             * the picture is drawn on one thread whatever the card is. */
+            { "old dual core", { 2, 1920, 1080, "NVIDIA GeForce GT 710/PCIe/SSE2" },
+              2, MMO_LIGHT_SOFT, 1, 1, MMO_HOST_GPU_DISCRETE, 4 },
+            /* The glass: 192 rows a level. A 720-row panel could show three
+             * and the answer was three anyway, which is the shape of this
+             * rule on a desktop -- a ceiling that only bites on glass nobody
+             * plays on. */
+            { "720p panel", { 8, 1280, 720, "NVIDIA GeForce RTX 3060/PCIe/SSE2" },
+              3, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_DISCRETE, 3 },
+            { "640x480 remote", { 8, 640, 480, "NVIDIA GeForce RTX 3060/PCIe/SSE2" },
+              2, MMO_LIGHT_FULL, 1, 1, MMO_HOST_GPU_DISCRETE, 2 },
+        };
+        size_t j;
+
+        for (j = 0; j < sizeof table / sizeof table[0]; j++) {
+            expect_host(&table[j]);
+        }
+    }
 
     return failures;
 }

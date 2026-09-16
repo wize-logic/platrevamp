@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 13u
+#define PLATREVAMP_HUD_VERSION 14u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -183,6 +183,18 @@ extern "C" {
  * player leaves a session from, and it confirmed first the way it does for
  * Logout. No argument. */
 #define PLATREVAMP_HUD_CMD_EXPORT 12u
+
+/* Move the world's clock, in minutes, forward for a positive argument and back
+ * for a negative one: the window's F8 and F9. A tester who wants to see dusk,
+ * or a night encounter's lighting, or the month roll into the next season
+ * otherwise waits for it in real time, because the clock runs at the world's
+ * own rate between seats (mods/platrevamp/src/platrevamp_worldclock.c).
+ *
+ * Only this client's reading of the hour moves. The server keeps its own
+ * clock and nothing here is sent, so the two disagree until the next seat
+ * puts them back together, which is the point of a debug key and the reason
+ * the guest refuses it outside a development build. */
+#define PLATREVAMP_HUD_CMD_TIME 13u
 
 #define PLATREVAMP_HUD_ACT_CHALLENGE 0
 #define PLATREVAMP_HUD_ACT_WHISPER   1
@@ -461,6 +473,13 @@ struct platrevamp_hud_snap {
      * disabled off this rather than the guest refusing a press it should not
      * have been offered. */
     uint32_t underground;
+    /* A scripted scene is running: the guest's own VM has one on the field and
+     * has not finished it. Nothing a scene writes is the server's record until
+     * it ends (mods/platrevamp/src/platrevamp_boot.c), so leaving now costs the scene
+     * and the window does not offer the rows that end a session while this is
+     * set. A cartridge's start menu is not reachable from inside a cutscene
+     * either, which is the same answer in the same place. */
+    uint32_t scene;
     struct platrevamp_hud_chat   chat[PLATREVAMP_HUD_CHAT_N];
     struct platrevamp_hud_party  party[PLATREVAMP_HUD_PARTY_N];
     struct platrevamp_hud_person friends[PLATREVAMP_HUD_FRIEND_N];

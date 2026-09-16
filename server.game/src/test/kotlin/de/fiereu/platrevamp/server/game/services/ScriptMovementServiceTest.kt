@@ -113,7 +113,11 @@ class ScriptMovementServiceTest :
           service(store).setHasPartner(session, state, localId = 2)
 
           val flag = session.sent.filterIsInstance<StoryFlagUpdatePacket>().single()
-          flag.flagId shouldBe 2408
+          // Written out rather than read from the constant on purpose: the number IS the claim.
+          // It is the engine's own FLAG_HAS_PARTNER, and it was 2408 here until 2026-09-15, which
+          // is FLAG_CONTEST_MASTER_COOL. Both ends carried the same wrong number, so they agreed
+          // with each other and with nothing else.
+          flag.flagId shouldBe 2401
           flag.enabled shouldBe true
           val spawn = session.sent.filterIsInstance<NpcSpawnPacket>().single()
           (spawn.unk3 shr 8) shouldBe 48
@@ -136,7 +140,7 @@ class ScriptMovementServiceTest :
           movement.clearHasPartner(session, state)
 
           val flag = session.sent.filterIsInstance<StoryFlagUpdatePacket>().single()
-          flag.flagId shouldBe 2408
+          flag.flagId shouldBe 2401
           flag.enabled shouldBe false
           state.partner shouldBe null
         }

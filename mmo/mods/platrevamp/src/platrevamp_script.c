@@ -42,6 +42,7 @@
 #include "vars_flags.h"
 
 #include "../../../include/client.h"
+#include "../../../include/platform.h"
 
 /* The wire's id space must be the engine's. If a bump moves either constant
  * this stops compiling here rather than silently truncating a seat. */
@@ -96,6 +97,11 @@ static int s_countdown;       /* frames until the next diff */
  * seat so only what the play changes goes out. */
 static unsigned s_shadow_badges;
 static int s_shadow_respawn;
+/* And which npc is walking behind the player (platrevamp_boot.c). Not engine
+ * state at all: the object that carries it dies with the session, so the id is
+ * the only part that can be kept. */
+static int s_shadow_partner;
+static int s_shadow_partner_x, s_shadow_partner_z, s_shadow_partner_dir;
 
 /* A flag the VM keeps but the server must not: MAP_LOCAL_FLAGS (1..64) is
  * scratch the engine memsets on every map change, and MAP_LOCAL_VARS
@@ -158,6 +164,14 @@ static void shadow_commit(const mmo_script_flag *flags, int nflags,
 
         if (id == MMO_SCRIPT_VAR_RESPAWN)
             s_shadow_respawn = vars[i].value;
+        else if (id == MMO_SCRIPT_VAR_PARTNER)
+            s_shadow_partner = vars[i].value;
+        else if (id == MMO_SCRIPT_VAR_PARTNER_X)
+            s_shadow_partner_x = vars[i].value;
+        else if (id == MMO_SCRIPT_VAR_PARTNER_Z)
+            s_shadow_partner_z = vars[i].value;
+        else if (id == MMO_SCRIPT_VAR_PARTNER_DIR)
+            s_shadow_partner_dir = vars[i].value;
         else if (id >= VARS_START && id < VARS_START + NUM_VARS)
             s_shadow_vars[id - VARS_START] = vars[i].value;
     }
@@ -174,6 +188,10 @@ void platrevamp_script_state_reset(void)
     memset(s_shadow_vars, 0, sizeof s_shadow_vars);
     s_shadow_badges = 0;
     s_shadow_respawn = 0;
+    s_shadow_partner = 0;
+    s_shadow_partner_x = 0;
+    s_shadow_partner_z = 0;
+    s_shadow_partner_dir = 0;
     s_watching = 0;
     s_applied = 0;
     s_reported = 0;
@@ -267,6 +285,20 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
      * a fact about the seat rather than about when this ran. */
     st = platrevamp_client_script_state(c);
     if (st != NULL && st->seated && st->seq != s_applied) {
+        /* NOT INTO A BLOCK A SCENE IS STILL WRITING. A link that died inside a
+         * scene left the server holding the state from BEFORE it, so this seat
+         * is older than the script that is running, and applying it now clears
+         * the block the script keeps its own progress in: the map-local flags
+         * and vars are scratch the seat never carries, so they would go to zero
+         * under a scene that is branching on them, mid-sentence. The seat waits
+         * for the field to settle instead. Nothing is lost by waiting, because
+         * what it will undo is a scene whose writes are being dropped anyway
+         * (platrevamp_boot.c, scene_hold_orphan), and nothing is reported in the
+         * meantime either: `s_watching` stays down until a seat lands. */
+        extern int platrevamp_scene_orphaned(void);
+
+        if (platrevamp_scene_orphaned())
+            return;
         seat_apply(vf, st);
         /* State the engine keeps OUTSIDE this block, carried as synthetic
          * flag rows (client.h). The play path rolls a fresh save every join,
@@ -285,6 +317,25 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
         /* The respawn: a fresh save answers 1, the bed in Twinleaf, and
          * FieldOverworldState never crosses on its own. */
         s_shadow_respawn = st->respawn;
+        /* The npc the last session left walking with the player. Seated into
+         * platrevamp_boot.c, which puts them back on the first settled frame. */
+        {
+            extern void platrevamp_partner_id_set(int value);
+
+            extern void platrevamp_partner_pos_set(int x, int z, int dir);
+
+            s_shadow_partner = st->partner;
+            s_shadow_partner_x = st->partner_x;
+            s_shadow_partner_z = st->partner_z;
+            s_shadow_partner_dir = st->partner_dir;
+            platrevamp_partner_id_set(st->partner);
+            platrevamp_partner_pos_set(st->partner_x, st->partner_z,
+                                    st->partner_dir);
+            if (st->partner > 0)
+                printf("platrevamp: an npc was walking with this character"
+                       " (local id %d, last seen at (%d,%d))\n",
+                       st->partner - 1, st->partner_x, st->partner_z);
+        }
         if (st->respawn > 0) {
             FieldOverworldState_SetBlackOutWarpId(
                 SaveData_GetFieldOverworldState(fs->saveData), (u16)st->respawn);
@@ -369,16 +420,68 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
             nvars++;
         }
     }
+    /* The npc walking behind the player, so a session that ends mid-escort can
+     * put them back rather than leaving the scene reaching for somebody who is
+     * not there. */
+    {
+        extern int platrevamp_partner_id_get(void);
+        extern void platrevamp_partner_pos_get(int *x, int *z, int *dir);
+        int partner = platrevamp_partner_id_get();
+        int px = 0, pz = 0, pdir = 0;
 
-    nblocks = platrevamp_save_blocks_collect(fs, c, blocks, MMO_SAVE_BLOCK_MAX);
+        platrevamp_partner_pos_get(&px, &pz, &pdir);
+        if (partner != s_shadow_partner && nvars < REPORT_VARS_MAX) {
+            vars[nvars].id = (u16)MMO_SCRIPT_VAR_PARTNER;
+            vars[nvars].value = (u16)partner;
+            nvars++;
+        }
+        /* The tile only while somebody is following: with nobody there the
+         * three stay where they were and cost nothing. */
+        if (partner > 0) {
+            if (px != s_shadow_partner_x && nvars < REPORT_VARS_MAX) {
+                vars[nvars].id = (u16)MMO_SCRIPT_VAR_PARTNER_X;
+                vars[nvars].value = (u16)px;
+                nvars++;
+            }
+            if (pz != s_shadow_partner_z && nvars < REPORT_VARS_MAX) {
+                vars[nvars].id = (u16)MMO_SCRIPT_VAR_PARTNER_Z;
+                vars[nvars].value = (u16)pz;
+                nvars++;
+            }
+            if (pdir != s_shadow_partner_dir && nvars < REPORT_VARS_MAX) {
+                vars[nvars].id = (u16)MMO_SCRIPT_VAR_PARTNER_DIR;
+                vars[nvars].value = (u16)pdir;
+                nvars++;
+            }
+        }
+    }
 
-    if (nflags == 0 && nvars == 0 && nblocks == 0)
-        return;
-    if (platrevamp_client_send_script_state(c, flags, nflags, vars, nvars,
-                                         blocks, nblocks) != 0)
-        return;
-    shadow_commit(flags, nflags, vars, nvars);
-    platrevamp_save_blocks_commit(fs);
+    {
+        /* Which third of a report a slow one was in. The mod's own frame
+         * report names this tick at 8 to 30 ms on forty frames of a session
+         * (2026-09-16) and nothing below the tick had a number; a line here
+         * is rare and says collect, send or commit. */
+        long long t0 = mmo_plat_mono_ns(), t1, t2, t3;
+
+        nblocks = platrevamp_save_blocks_collect(fs, c, blocks, MMO_SAVE_BLOCK_MAX);
+        t1 = mmo_plat_mono_ns();
+        if (nflags == 0 && nvars == 0 && nblocks == 0)
+            return;
+        if (platrevamp_client_send_script_state(c, flags, nflags, vars, nvars,
+                                             blocks, nblocks) != 0)
+            return;
+        t2 = mmo_plat_mono_ns();
+        shadow_commit(flags, nflags, vars, nvars);
+        platrevamp_save_blocks_commit(fs);
+        t3 = mmo_plat_mono_ns();
+        if (t3 - t0 > 4000000ll)
+            printf("platrevamp: script report took %.2f ms: collect %.2f,"
+                   " send %.2f (%d flag(s), %d var(s), %d block(s)),"
+                   " commit %.2f\n",
+                   (double)(t3 - t0) / 1e6, (double)(t1 - t0) / 1e6,
+                   (double)(t2 - t1) / 1e6, nflags, nvars, nblocks,
+                   (double)(t3 - t2) / 1e6);
+    }
     s_reported += nflags + nvars;
     /* Name the first of each, so a report that should not have happened can be
      * traced to an id without a second build. */
@@ -395,20 +498,41 @@ void platrevamp_script_state_tick(void *fieldSystemVoid, platrevamp_client *c)
     }
 }
 
-/* The last report of a session, on the way out.
- *
- * The ordinary tick above is paced: it reports once every REPORT_INTERVAL
- * frames, and it steps over a save block sitting out a hold. Both are right
- * while the session runs, and both assume another frame is coming. At a
- * deliberate exit none is, so the countdown is spent and the holds are dropped,
- * and what the last seconds wrote leaves with the session rather than with the
- * process.
- *
- * The frame still has to reach the socket. The caller hangs up straight after
- * this, and a disconnect frees the send queue, so it flushes in between --
- * platrevamp_client_flush().
- */
+void platrevamp_script_state_commit(void *fieldSystemVoid, platrevamp_client *c);
+
+/* The last report of a session, on the way out. One name for the caller that
+ * is leaving; the body it shares with the scene commit below says why. */
 void platrevamp_script_state_flush(void *fieldSystemVoid, platrevamp_client *c)
+{
+    platrevamp_script_state_commit(fieldSystemVoid, c);
+}
+
+/* The same report, run at the end of a scene.
+ *
+ * A scene's writes are held back until it is over (the ledger in client.c, and
+ * platrevamp_boot.c's account of why), and they go out together on the first
+ * settled frame. The paced tick would not have run for up to half a second
+ * after that, and a save block sitting out a hold for several seconds longer,
+ * so without this the last of what the scene wrote would leave AFTER the scene
+ * had already been committed, outside the one write the scene is supposed to
+ * be. Running it here puts those rows in the same burst as the rest.
+ *
+ * DROPPING THE BLOCK HOLDS COSTS ONE REPORT PER SCENE, and that is the whole
+ * of what it costs. The holds exist because a single footstep writes those
+ * four blocks, and a footstep happens twice a second; a scene is rarer than
+ * that by orders of magnitude, so the rate they were put there to stop is not
+ * the rate this restores. What it buys is that a block a scene touched, a
+ * roamer it moved or a record it counted, is part of the same one write the
+ * scene is.
+ *
+ * It is the session's last report too, for the same reason read the other way
+ * round: at a deliberate exit no further frame is coming, so the countdown is
+ * spent and the holds are dropped, and what the last seconds wrote leaves with
+ * the session rather than with the process. The frame still has to reach the
+ * socket, and a disconnect frees the send queue, so the caller flushes in
+ * between (platrevamp_client_flush).
+ */
+void platrevamp_script_state_commit(void *fieldSystemVoid, platrevamp_client *c)
 {
     extern void platrevamp_save_blocks_release_holds(void);
 

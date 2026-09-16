@@ -610,6 +610,47 @@ void platrevamp_pc_field_sync(FieldSystem *fs, const platrevamp_client *c)
  * win, which is the one that matches what the player just did and the one the
  * server can be brought round to; finding the party first would report nothing,
  * leave the block and the record disagreeing, and hand the player two of it. */
+/* Is the mon with this personality still at the place it was last seen? One
+ * decrypt, against find_now's walk of two boarders, the party and 540 box
+ * slots at two decrypts each. A tracked mon almost never moves between two
+ * ticks, and the owner's 2026-09-16 session paid 16 to 19 ms on the frame
+ * before every party seat for seven mons that had not. */
+static int still_at(FieldSystem *fs, u32 pid, int cont, int slot)
+{
+    if (cont == PLATREVAMP_CONTAINER_PARTY) {
+        Party *party = SaveData_GetParty(fs->saveData);
+        Pokemon *mon;
+
+        if (slot < 0 || slot >= Party_GetCurrentCount(party))
+            return 0;
+        mon = Party_GetPokemonBySlotIndex(party, slot);
+        return mon != NULL
+            && Pokemon_GetValue(mon, MON_DATA_PERSONALITY, NULL) == pid;
+    }
+    if (cont == PLATREVAMP_CONTAINER_PC) {
+        BoxPokemon *bm;
+
+        if (slot < 0 || slot >= PC_ENGINE_SLOTS)
+            return 0;
+        bm = PCBoxes_GetBoxMonAt(SaveData_GetPCBoxes(fs->saveData),
+                                 (u32)(slot / MAX_MONS_PER_BOX),
+                                 (u32)(slot % MAX_MONS_PER_BOX));
+        return bm != NULL
+            && BoxPokemon_GetValue(bm, MON_DATA_SPECIES_EXISTS, NULL)
+            && BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL) == pid;
+    }
+    if (cont == PLATREVAMP_CONTAINER_DAYCARE) {
+        BoxPokemon *bm;
+
+        if (slot < 0 || slot >= NUM_DAYCARE_MONS)
+            return 0;
+        bm = daycare_boarder(fs, slot);
+        return bm != NULL
+            && BoxPokemon_GetValue(bm, MON_DATA_PERSONALITY, NULL) == pid;
+    }
+    return 0;
+}
+
 static int find_now(FieldSystem *fs, u32 pid, int *out_cont, int *out_slot)
 {
     Party *party = SaveData_GetParty(fs->saveData);
@@ -728,6 +769,11 @@ void platrevamp_pc_reconcile_tick(FieldSystem *fs, platrevamp_client *c)
      * flusher until a restart (PLAYTESTS, 2026-08-20). Nothing is said until
      * every tracked monster has been placed. */
     for (i = 0; i < s_track_n; i++) {
+        if (still_at(fs, s_track[i].pid, s_track[i].cont, s_track[i].slot)) {
+            s_now_cont[i] = s_track[i].cont;
+            s_now_slot[i] = s_track[i].slot;
+            continue;
+        }
         if (find_now(fs, s_track[i].pid, &cont, &slot)) {
             s_now_cont[i] = (u8)cont;
             s_now_slot[i] = (s16)slot;

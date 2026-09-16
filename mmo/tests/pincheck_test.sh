@@ -168,21 +168,35 @@ if [ ! -d "$ENGINE/include" ]; then
     exit "$fail"
 fi
 
+# --update writes the sha file too, so the temp copy takes one beside the temp
+# manifest and the tracked ENGINE_COMMIT is never touched by a test.
+C=$tmp/commit
 check() {
-    sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --check >"$tmp/out" 2>&1
+    sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --commit-file "$C" --check >"$tmp/out" 2>&1
+}
+mint() {
+    sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --commit-file "$C" --update
 }
 
 echo "the engine surface manifest, broken one way at a time:"
 
-sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --update >/dev/null
+mint >/dev/null
 
-# 1. A manifest minted from the engine describes the engine.
+# 1. A manifest minted from the engine describes the engine, and the sha file
+# written beside it is the engine's own HEAD, read and not typed.
 if check; then
     n=$(grep -cvE '^[[:space:]]*(#|$)' "$M" || true)
     say 0 "a freshly written manifest checks clean over $n engine paths"
 else
     say 1 "a freshly written manifest checks clean"
     cat "$tmp/out"
+fi
+head=$(git -C "$ENGINE" rev-parse HEAD)
+written=$(grep -vE '^[[:space:]]*(#|$)' "$C" | head -1 | tr -d '[:space:]')
+if [ "$written" = "$head" ]; then
+    say 0 "--update writes the engine's HEAD as the pin"
+else
+    say 1 "--update writes the engine's HEAD as the pin ($written vs $head)"
 fi
 
 # 2. The whole point: a path whose content moved is named, and the run fails.
@@ -204,7 +218,7 @@ fi
 # what the compile hands our patch -- after strip_asm.py and the engine's own
 # pc/patches diff -- so for a file the engine itself patches, the manifest hash
 # must NOT be the hash of the file as it sits in the checkout.
-sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --update >/dev/null
+mint >/dev/null
 based=
 for f in $(grep -vE '^[[:space:]]*(#|$)' "$M" | awk '$2 ~ /^src\// { print $2 }'); do
     [ -f "$ENGINE/pc/patches/$f.patch" ] || continue
@@ -233,7 +247,7 @@ else
     grep -q GONE "$tmp/out" && say 0 "a path the engine no longer has is reported GONE" \
         || { say 1 "a path the engine no longer has is reported GONE"; cat "$tmp/out"; }
 fi
-if sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --update >/dev/null 2>&1; then
+if mint >/dev/null 2>&1; then
     say 1 "--update refuses to record a path it cannot hash"
 else
     say 0 "--update refuses to record a path it cannot hash"
@@ -244,7 +258,7 @@ fi
 # from scratch: --update carries forward whatever the old manifest listed, so
 # case 4's invented path would otherwise still be here and be the one dropped.
 rm -f "$M"
-sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --update >/dev/null
+mint >/dev/null
 dropped=$(grep -vE '^[[:space:]]*(#|$)' "$M" | awk '$2 ~ /^src\// { print $2; exit }')
 grep -v "  $dropped\$" "$M" >"$M.x"
 mv "$M.x" "$M"
@@ -260,7 +274,7 @@ fi
 # hash still matches, so this is the one case content hashing cannot see by
 # itself, and it is the likeliest way a bump goes wrong.
 rm -f "$M"
-sh "$SURFACE" --engine "$ENGINE" --root "$ROOT" --manifest "$M" --update >/dev/null
+mint >/dev/null
 sed 's|^# pin: .*|# pin: 0000000000000000000000000000000000000000|' "$M" >"$M.x"
 mv "$M.x" "$M"
 if check; then

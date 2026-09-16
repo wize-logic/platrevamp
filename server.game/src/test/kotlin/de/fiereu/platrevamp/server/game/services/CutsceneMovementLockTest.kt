@@ -6,6 +6,7 @@ import de.fiereu.platrevamp.common.enums.Direction
 import de.fiereu.platrevamp.common.enums.Region
 import de.fiereu.platrevamp.maps.MapDef
 import de.fiereu.platrevamp.maps.MapManager
+import de.fiereu.platrevamp.net.game.packets.EntityFaceTurnPacket
 import de.fiereu.platrevamp.net.game.packets.FaceDirectionPacket
 import de.fiereu.platrevamp.net.game.packets.GbaEntityMovePacket
 import de.fiereu.platrevamp.net.game.packets.MovementPacket
@@ -67,9 +68,11 @@ class CutsceneMovementLockTest :
           val info = store.getCharacter(charId)!!.info
           info.positionX shouldBe START_X
           info.positionY shouldBe START_Y
-          val reset = session.sent.filterIsInstance<GbaEntityMovePacket>().single()
-          (reset.x to reset.y) shouldBe (START_X.toInt() to START_Y.toInt())
-          reset.direction shouldBe Direction.DOWN
+          // The player never left the tile, so the answer is a turn and not a position: no
+          // GbaEntityMovePacket is sent at all, and nothing on the far end is teleported.
+          session.sent.filterIsInstance<GbaEntityMovePacket>() shouldBe emptyList()
+          val turn = session.sent.filterIsInstance<EntityFaceTurnPacket>().single()
+          turn.facing shouldBe Direction.DOWN.ordinal.toByte()
           session.state().facingDirection shouldBe Direction.DOWN
         }
       }
@@ -84,9 +87,9 @@ class CutsceneMovementLockTest :
               .onFaceDirection(PacketEvent(FaceDirectionPacket(Direction.LEFT), session))
 
           session.state().facingDirection shouldBe Direction.DOWN
-          val reset = session.sent.filterIsInstance<GbaEntityMovePacket>().single()
-          reset.direction shouldBe Direction.DOWN
-          (reset.x to reset.y) shouldBe (START_X.toInt() to START_Y.toInt())
+          session.sent.filterIsInstance<GbaEntityMovePacket>() shouldBe emptyList()
+          val turn = session.sent.filterIsInstance<EntityFaceTurnPacket>().single()
+          turn.facing shouldBe Direction.DOWN.ordinal.toByte()
         }
       }
 

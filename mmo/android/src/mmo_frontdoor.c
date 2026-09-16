@@ -344,7 +344,12 @@ static const char *const fd_lights[3]  = { "vanilla", "soft", "full" };
 static void fd_settings_defaults(struct fd_settings *s)
 {
     memset(s, 0, sizeof *s);
-    s->hd3d = 1;               /* auto: the device decides, see fd_hd3d */
+    /* HD, a named step, and never `auto` by default (owner, 2026-09-15):
+     * AUTO is still the first step on the row for anyone who wants the
+     * rules and the measured cap to answer, but a device that has never
+     * been asked runs at a level the file names, and the engine's own
+     * scaler steps a session down where the level does not hold. */
+    s->hd3d = 3;
     s->touch = 1;              /* auto: the device decides, see fd_touch */
     s->touch_alpha = 100;
     s->touch_size = 100;

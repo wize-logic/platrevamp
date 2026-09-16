@@ -88,18 +88,18 @@ static void test_layout(void)
           "the mail block is the counts, ten rows and the open letter");
     CHECK(sizeof(struct platrevamp_hud_mail_send) == 6219u,
           "a compose is a name, a 121-byte subject and a 6001-byte body");
-    CHECK(sizeof s == 72012u, "the snapshot is 72012 bytes, with no padding");
+    CHECK(sizeof s == 72016u, "the snapshot is 72016 bytes, with no padding");
     CHECK(sizeof f == 65672u, "the atlas is 509 glyphs of 16x16 4bpp plus advances");
-    CHECK(sizeof h == 151036u,
+    CHECK(sizeof h == 151040u,
           "the page is header, snapshot, atlas, a 64-slot ring, its names, "
           "its row ids and the GTL's and the mailbox's wide arguments");
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(writer) == 8 &&
           OFF(seq) == 12 && OFF(snap) == 16,
           "header words sit at 0, 4, 8, 12 and the snapshot at 16");
-    CHECK(OFF(font) == 72028u, "the atlas follows the snapshot");
-    CHECK(OFF(cmd_head) == 137700u && OFF(cmd) == 137708u &&
-              OFF(cmd_name) == 137964u && OFF(cmd_id) == 144172u &&
-              OFF(cmd_gtl) == 144684u && OFF(cmd_mail) == 144816u,
+    CHECK(OFF(font) == 72032u, "the atlas follows the snapshot");
+    CHECK(OFF(cmd_head) == 137704u && OFF(cmd) == 137712u &&
+              OFF(cmd_name) == 137968u && OFF(cmd_id) == 144176u &&
+              OFF(cmd_gtl) == 144688u && OFF(cmd_mail) == 144820u,
           "the command ring follows the atlas, its names, its row ids and "
           "the two sets of wide arguments behind it");
     CHECK((PLATREVAMP_HUD_CMD_SLOTS & (PLATREVAMP_HUD_CMD_SLOTS - 1u)) == 0,
@@ -129,6 +129,15 @@ static void test_layout(void)
      * same ten the server slices. */
     CHECK(PLATREVAMP_HUD_MAIL_ROWS == 10,
           "a mailbox page is retail's ten rows");
+    /* The clock key's whole argument is a signed count of minutes, which is
+     * the one command here with no packing at all: a kind that collided with
+     * it would move the world's hour instead of doing its own job. An hour
+     * back is what the window sends on F9 and it has to survive the ring's
+     * 24-bit sign extension. */
+    CHECK(PLATREVAMP_HUD_CMD_TIME == 13u &&
+          platrevamp_hud_cmd_arg(platrevamp_hud_cmd(PLATREVAMP_HUD_CMD_TIME, -60))
+              == -60,
+          "the clock command is kind 13 and carries signed minutes");
 }
 
 static void test_publish_read(void)
@@ -149,6 +158,8 @@ static void test_publish_read(void)
     in.composing = 1;
     snprintf(in.compose, sizeof in.compose, "hello");
     in.send_type = PLATREVAMP_HUD_CHAT_TRADE;
+    /* The bit the window draws the session-ending rows off. */
+    in.scene = 1;
 
     platrevamp_hud_publish(&h, &in);
     CHECK(platrevamp_hud_read(&h, &out) &&
@@ -160,7 +171,8 @@ static void test_publish_read(void)
           out.net.state == PLATREVAMP_ST_IN_GAME &&
           out.composing == 1 &&
           strcmp(out.compose, "hello") == 0 &&
-          out.send_type == PLATREVAMP_HUD_CHAT_TRADE,
+          out.send_type == PLATREVAMP_HUD_CHAT_TRADE &&
+          out.scene == 1,
           "a published snapshot reads back as itself");
     CHECK((h.seq & 1u) == 0, "the lock is left even");
 

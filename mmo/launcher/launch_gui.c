@@ -12,6 +12,7 @@
 
 #include "launch_gui.h"
 
+#include "host_rules.h"
 #include "launch_plan.h"
 #include "token.h"
 #include "soundcompose.h"
@@ -30,6 +31,7 @@
 #include "platform.h"
 
 #include "raylib.h"
+#include "rlgl.h" /* rlGetProcAddress, to ask GL what draws here */
 
 #define RAYGUI_IMPLEMENTATION
 #include "raygui.h"
@@ -1628,6 +1630,24 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     }
     y += 32;
 
+    /*
+     * And whether the game may take the level above away again. It can:
+     * a scene the 3D layer cannot hold steps the internal resolution down
+     * a notch at a time. Left on that is the right trade on a machine that
+     * needs it and an invisible one on a machine that does not -- a
+     * desktop asking for ULTRA walked to SD in twenty seconds and stayed,
+     * at sixty fps the whole way, so the steps bought nothing and spent
+     * the sharpness. Off, the row above is the answer.
+     */
+    {
+        bool dyn = s->hd3d_dynamic != 0;
+
+        GuiCheckBox((Rectangle){ fx, y + 2, 22, 22 },
+                    "Lower it for a heavy scene", &dyn);
+        s->hd3d_dynamic = dyn;
+    }
+    y += 32;
+
     label_left((Rectangle){ lx, y, 140, 26 }, "Layout");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, layout_opts, &s->layout);
     y += 32;
@@ -2030,6 +2050,78 @@ static int draw_browse(mmo_launch_settings *s)
     return br.on ? VIEW_BROWSE : br.back;
 }
 
+/*
+ * ------------------------------------------------------ what machine this is
+ *
+ * GL_RENDERER, off the context raylib has just made. raylib publishes no
+ * renderer name of its own, so the name comes from GL -- through raylib's own
+ * loader (rlGetProcAddress) rather than by calling glGetString directly, which
+ * would mean a GL header and a GL library on the link line on each of the
+ * three hosts this builds for. The loader is already there and already knows
+ * where the symbol lives on each.
+ *
+ * AND THE POINTER IS __stdcall ON WINDOWS, WHICH IS NOT A DETAIL HERE. That
+ * build is a 32-bit PE, where a stdcall callee pops the arguments itself;
+ * calling one through a cdecl pointer leaves the stack four bytes out at every
+ * call and the damage shows up somewhere else entirely.
+ */
+#ifdef _WIN32
+#define MMO_GLAPI __stdcall
+#else
+#define MMO_GLAPI
+#endif
+#define MMO_GL_RENDERER 0x1F01u
+typedef const unsigned char *(MMO_GLAPI *mmo_gl_string_fn)(unsigned int);
+
+static void probe_machine(struct mmo_host_facts *f)
+{
+    mmo_gl_string_fn get_string;
+    const unsigned char *name;
+    int monitor;
+
+    memset(f, 0, sizeof *f);
+    f->cpus = mmo_plat_cpus();
+    monitor = GetCurrentMonitor();
+    f->screen_w = GetMonitorWidth(monitor);
+    f->screen_h = GetMonitorHeight(monitor);
+    get_string = (mmo_gl_string_fn)rlGetProcAddress("glGetString");
+    if (get_string == NULL)
+        return;
+    name = get_string(MMO_GL_RENDERER);
+    if (name != NULL)
+        snprintf(f->gpu, sizeof f->gpu, "%s", (const char *)name);
+}
+
+/*
+ * The graphics rows an install gets the first time it is opened, from the
+ * machine rather than from a constant (host_rules.h). Once only: this runs
+ * when there was no launcher.cfg to read, before the first frame is drawn, so
+ * the panel shows what was chosen and the file the session writes keeps it.
+ *
+ * THE NAME IS THIS PROCESS'S DEVICE, NOT NECESSARILY THE GAME'S. A laptop with
+ * two GPUs hands each program whichever one its driver's rules pick, so the
+ * game can be drawing on the other one. Both answers are defaults a player can
+ * move, and of the two the conservative one is the right one to be wrong with.
+ */
+static void first_launch_defaults(struct launch_gui_host *host)
+{
+    struct mmo_host_facts f;
+    struct mmo_host_defaults d;
+
+    probe_machine(&f);
+    mmo_host_decide(&f, &d);
+    host->set->hd3d  = d.hd3d;
+    host->set->light = d.light;
+    host->set->lamps = d.lamps;
+    host->set->water = d.water;
+    if (host->note != NULL) {
+        char line[320];
+
+        snprintf(line, sizeof line, "first launch: %s", d.why);
+        host->note(host->ctx, line);
+    }
+}
+
 int launch_gui_run(struct launch_gui_host *host)
 {
     mmo_launch_settings *s;
@@ -2053,6 +2145,12 @@ int launch_gui_run(struct launch_gui_host *host)
     InitWindow(WIN_W, WIN_H, "PlatRevamp");
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
+
+    /* The window is up, so there is a GL context to ask what this machine
+     * draws with, and an install that has never been opened is still holding
+     * the constants. */
+    if (host->first_run)
+        first_launch_defaults(host);
 
     /* The face is whatever this machine has (platform.h): DejaVu where a
      * distribution ships it, the system UI face on Windows. Without one the

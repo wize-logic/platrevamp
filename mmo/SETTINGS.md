@@ -186,12 +186,13 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 47 keys, ten of them retired and four the handheld's own,
+`launcher.cfg`, 48 keys, ten of them retired and four the handheld's own,
 all fourteen read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
-`render-scale`, `hd3d`, `pace`, `field-hz`, `light`, `lamps`, `water`, `layout`,
+`render-scale`, `hd3d`, `hd3d-dynamic`, `pace`, `field-hz`, `light`, `lamps`,
+`water`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
 `soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`,
 `ui-scale`, `touch`, `touch-alpha`, `touch-size`. The `feed` rows are the update
@@ -201,7 +202,25 @@ them (and stale files) from first, and `feed-ca`, a PEM file of certificates
 trusted beside the compiled-in roots for an https channel under a private
 authority. A release compiles the first three in and a player sets none of
 them; each row overrides its compiled half for a tester -- all of it in
-FEED.md. scale is
+FEED.md.
+
+**The graphics rows a NEW install starts with come from the machine rather
+than from this page.** A launch that finds no `launcher.cfg` at all asks the
+front door's own GL context what draws here, counts the cores and measures the
+display, and sets `hd3d`, `light`, `lamps` and `water` from those facts
+(`launcher/host_rules.c`) before the window draws a frame; the line it writes
+to `logs/platrevamp-launch.log` names every fact and what each one bought. A
+machine with no GPU at all -- llvmpipe, SwiftShader, Windows' GDI fallback --
+gets the engine's own rasterizer and the DS's lighting, which is both faster
+there and the picture the game was drawn for; an integrated GPU keeps
+per-pixel light and the map's lamps and loses the sun's shadow, which costs
+more than the two of them together and is all fill rate; a card, or a name the
+rules have never heard of, gets what every install used to get. Under four
+cores nothing gets the shadow, because the engine bands the raster across a
+pool of cores-minus-two. All four stay rows a player can move, an install that
+already has a settings file keeps every row in it whoever chose them, and the
+defaults named below are what the rules answer for a machine that says
+nothing. scale is
 auto (the default: a 16:9 size
 from the display table) or 1–8. viewport is auto (default, PC_ASPECT=auto),
 native, 16:9, 16:10, 4:3 or a width. auto follows the window's own shape as
@@ -217,9 +236,21 @@ angles, fovs and near planes stay retail's and a cutscene's own absolute
 camera still lands where it was authored. It is fixed because being a choice
 went wrong twice: 200 outran the map blocks the field loads, and narrowing
 the ceiling to 130 afterwards refused every config that still said 200,
-which stopped the front door starting at all. hd3d is **sd** (default) or
-**hd**, and is the one row that stopped being a number: sd is the engine
-drawing at 2x and hd at 3x, travelling as PC_HD3D=2 and PC_HD3D=3. The
+which stopped the front door starting at all. hd3d is **sd**, **hd**
+(default) or **ultra**, and is the one row that stopped being a number: sd is
+the engine drawing at 2x and hd at 3x, travelling as PC_HD3D=2 and PC_HD3D=3.
+The default is a NAMED step and never the handheld's
+first one (owner, 2026-09-15): that front door offers AUTO and writes the word
+into this same file, a desktop reads it as no choice at all and keeps the
+default, so the level a session runs at is always one the file names.
+**hd3d-dynamic** (PC_HD3D_DYNAMIC, on by default) is the row beside it: on,
+the game may step the internal resolution down a notch at a time under a
+scene the 3D layer cannot hold, and back up when there is room again; off,
+the level above is the answer and a scene that cannot be drawn at it drops
+pictures instead. It is a row because without one the level a player picks
+is not always the level they get: a desktop asking for ULTRA walked down to
+SD in twenty seconds and stayed there while holding sixty at every step, so
+the steps bought nothing and spent the sharpness that had been asked for. The
 console's own 1x is no longer on offer. It was the DS's resolution on a
 screen many times its size, and every machine we ship to holds its frames a
 step above it, so a config file still holding the old number is read and
@@ -262,7 +293,8 @@ shadow painted flat before. PC_GPU3D_DAYLIGHT=A,S scales the ambient and
 sun columns for tuning; S above one is more contrast. By night the map's
 lamps light it too: a street lamp is part of the map's own model under a
 material named for what it is, the port watches those names as the map
-draws, and the eight nearest become pools of warm light on the street,
+draws, and every one whose pool reaches the screen becomes a pool of warm
+light on the street,
 fading in through the hour after eighteen and out through the hour after
 five; a cave's stay on, and a lit window is a smaller glow on its own wall.
 lamps and water are the two switches under that row (PC_GPU3D_LAMPS,
@@ -273,13 +305,31 @@ The names are a built-in table read off the picture in every Sinnoh town
 (the game draws a bulb or a lit window as bright by night as by day, and
 the port's survey tool stood in each town and measured it); PC_LAMPS_TRACE=2
 lists a map's material names and a PC_LAMPS file adds tokens for one the
-survey did not see, PC_GPU3D_LAMPS=0 turns the pools off. The water (the
+survey did not see, PC_GPU3D_LAMPS=0 turns the pools off. PC_LAMPS_TRACE on
+its own reports, every 300 of the game's frames, how many lamps the frame
+found, how many reached the screen, how many were held alight after the
+game stopped submitting them, how many the table gained and lost, how many
+of the ones it gained stood within reach of a lamp it was already holding
+(a near miss, which is a lamp it failed to recognise and so lit twice), the
+furthest one it did recognise moved, and the same counts for the shadow
+casters -- which is how a report of lamps or shadows popping is turned into
+a number in one run.
+**A lamp outlives the frame that submitted it**: the game stops drawing a
+lamp's post a chunk at a time as the camera slides, and a lamp dropped for
+that reason was still lighting the street, so one holds its brightness for
+two seconds after it goes and then fades over one, and fades up rather than
+snapping on when it arrives. It is found again by where it stands on the
+ground rather than by the corner the frame drew, so the post losing its top
+chunk does not make it a second lamp. The water (the
 sea, a lake, a puddle, a waterfall, by their material names) sparkles on
 its own brightest ripples by the sun's height, leans toward the hour's sky
 and softens at its edge where the ground under it is near; PC_GPU3D_WATER=0
-puts the DS's water back. It reaches the picture
-wherever the gl producer draws, the handheld's keep mode above all; the
-desktop's software rasterizer draws vanilla whatever the row says. layout is fill (default), smart, stacked or
+puts the DS's water back. All of it is the gl producer's and only the gl
+producer's, which the row asks for on every host it can be had on: the
+handheld's keep mode, a Linux desktop through EGL, and a Windows desktop
+through WGL since 2026-09-15. A machine whose driver will not give a
+context says so on stderr and stays soft, which draws what vanilla would
+have drawn. layout is fill (default), smart, stacked or
 wide. In every layout the second screen draws as nothing while the game
 would show the Poketch on it; bag, battle
 and the lobby put the second screen in a band of its own. An existing

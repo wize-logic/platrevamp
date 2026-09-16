@@ -1012,6 +1012,17 @@ static int gui_play_cb(void *ctx)
     return start_play(a->u, a->cfg, a->argv0, a->port, a->view);
 }
 
+/* The window's own line, through the same say() as everything else here: on
+ * the status bar for the person in front of it, and in the front door's log
+ * afterwards, which is where a report of a machine's first launch has to be
+ * for anybody to read it. */
+static void gui_note_cb(void *ctx, const char *line)
+{
+    struct gui_play_args *a = ctx;
+
+    say(a->u, 0, "%s", line);
+}
+
 static int gui_play_offline_cb(void *ctx)
 {
     struct gui_play_args *a = ctx;
@@ -1634,7 +1645,7 @@ int main(int argc, char **argv)
     const char *restore_stamp = NULL;
     const char *bundle_out = NULL, *bundle_in = NULL;
     int slot_arg = 0;
-    int ask_latest = 0, i, rc;
+    int ask_latest = 0, first_run = 0, i, rc;
     const char *fetch_dest = NULL;
     int script_act = MMO_LAUNCH_MENU_NONE;
 
@@ -1903,6 +1914,11 @@ int main(int argc, char **argv)
     }
 
     rc = mmo_launch_load(cfg_path, &u.set, err, sizeof err);
+    /* No file at all: an install nobody has opened yet, whose graphics rows
+     * the window chooses from the machine rather than from the constants
+     * (launcher/host_rules.h). A file that is there decides for itself, down
+     * to the rows a player never touched. */
+    first_run = rc == 1;
     if (rc < 0) {
         /* Refused rather than partly applied: half a settings file is a game
          * started with settings nobody chose. */
@@ -2240,6 +2256,8 @@ int main(int argc, char **argv)
         host.set = &u.set;
         host.status = u.menu.status;
         host.status_bad = &u.menu.status_bad;
+        host.first_run = first_run;
+        host.note = gui_note_cb;
         host.conn = u.conn;
         host.conn_colour = u.conn_colour;
         host.play = gui_play_cb;

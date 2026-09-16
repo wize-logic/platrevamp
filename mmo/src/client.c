@@ -340,6 +340,18 @@ struct platrevamp_client {
 
     platrevamp_event chat_log[PLATREVAMP_CHAT_LOG];
     int           chat_head, chat_count;
+
+    /* The scene ledger (platrevamp_client_hold_records). While a scripted scene is
+     * running, the four record ops are written here as [opcode][length][body]
+     * rather than framed and sent, and the whole of it goes out at the scene's
+     * end. The bodies are kept rather than the frames because the game stream's
+     * cipher is stateful: a frame built now and sent later would be out of
+     * order with everything that went between. */
+    u8    *hold;
+    size_t hold_len, hold_cap;
+    int    holding;      /* records are being written to the ledger */
+    int    hold_n;       /* how many are waiting */
+    int    hold_full;    /* the ledger overflowed and gave up holding */
 };
 
 /* --- event queue ------------------------------------------------------- */
@@ -611,12 +623,93 @@ static void send_join_packet(platrevamp_client *c)
     arm_deadline(c);
 }
 
+/* --- the scene ledger --------------------------------------------------- */
+
+/* How much of one scene may be held. A scene writes a handful of records and a
+ * script-state report is capped at 192 flags and 64 vars, so reaching this
+ * means something is holding that should not be. The ledger says so and stands
+ * down rather than losing a write. */
+#define MMO_HOLD_CAP (64u * 1024u)
+
+/* The four ops a scene writes, and the only ones the ledger ever holds.
+ * Everything else (a step, a chat line, a keepalive, and the position report
+ * that ends the scene itself) goes out the way it always did. */
+static int record_is_held(u8 opcode)
+{
+    switch (opcode) {
+    case MMO_GAME_OP_SCRIPT_STATE:
+    case MMO_GAME_OP_SCRIPT_GRANT:
+    case MMO_GAME_OP_BAG_DELTA:
+    case MMO_GAME_OP_MONEY_DELTA:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void hold_reset(platrevamp_client *c)
+{
+    c->hold_len = 0;
+    c->hold_n = 0;
+    c->holding = 0;
+    c->hold_full = 0;
+}
+
+/* Put one record on the ledger. -1 when it will not fit, which is the caller's
+ * cue to stop holding and send it. */
+static int hold_append(platrevamp_client *c, u8 opcode, const u8 *body, size_t blen)
+{
+    size_t need = c->hold_len + 1 + sizeof(u32) + blen;
+    u32 len32 = (u32)blen;
+
+    if (need > MMO_HOLD_CAP)
+        return -1;
+    if (need > c->hold_cap) {
+        size_t want = c->hold_cap ? c->hold_cap : 4096;
+        u8 *grown;
+
+        while (want < need)
+            want *= 2;
+        if (want > MMO_HOLD_CAP)
+            want = MMO_HOLD_CAP;
+        grown = realloc(c->hold, want);
+        if (grown == NULL)
+            return -1;
+        c->hold = grown;
+        c->hold_cap = want;
+    }
+    c->hold[c->hold_len++] = opcode;
+    memcpy(c->hold + c->hold_len, &len32, sizeof len32);
+    c->hold_len += sizeof len32;
+    if (blen != 0) {
+        memcpy(c->hold + c->hold_len, body, blen);
+        c->hold_len += blen;
+    }
+    c->hold_n++;
+    return 0;
+}
+
 /* Frame one game packet through the session envelope and queue it. Returns 0, or
  * -1 having failed the client with `ctx`. */
 static int send_game_packet(platrevamp_client *c, u8 opcode,
                             const u8 *body, size_t blen, const char *ctx)
 {
     mmo_wbuf frame;
+
+    /* Held for the scene that is writing it. A ledger that will not take the
+     * record stops holding rather than losing it: what is already on it goes
+     * out first, in order, and this one follows below. */
+    if (c->holding && record_is_held(opcode)) {
+        if (hold_append(c, opcode, body, blen) == 0)
+            return 0;
+        if (!c->hold_full) {
+            c->hold_full = 1;
+            fprintf(stderr, "platrevamp: the scene ledger is full at %d record(s);"
+                    " this scene's writes go out as they happen\n", c->hold_n);
+        }
+        platrevamp_client_hold_records(c, 0);
+    }
+
     mmo_wbuf_init(&frame);
     mmo_game_send(&c->sess.crypto, opcode, body, blen, &frame);
     int bad = frame.err || mmo_net_send(&c->net, frame.data, frame.len) != 0;
@@ -626,6 +719,58 @@ static int send_game_packet(platrevamp_client *c, u8 opcode,
         return -1;
     }
     return 0;
+}
+
+/* Everything on the ledger, oldest first, and then it is empty. A send that
+ * fails has already torn the session down, so the rest goes with it. */
+static void hold_flush(platrevamp_client *c)
+{
+    size_t at = 0;
+
+    while (at + 1 + sizeof(u32) <= c->hold_len) {
+        u8 opcode = c->hold[at];
+        u32 blen;
+
+        memcpy(&blen, c->hold + at + 1, sizeof blen);
+        at += 1 + sizeof blen;
+        if (at + blen > c->hold_len)
+            break;
+        if (send_game_packet(c, opcode, blen ? c->hold + at : NULL, blen,
+                             "scene: could not send what the scene wrote") != 0)
+            break;
+        at += blen;
+    }
+    c->hold_len = 0;
+    c->hold_n = 0;
+}
+
+void platrevamp_client_hold_records(platrevamp_client *c, int on)
+{
+    if (c == NULL)
+        return;
+    if (on) {
+        if (!c->holding)
+            hold_reset(c);
+        c->holding = 1;
+        return;
+    }
+    if (!c->holding && c->hold_n == 0)
+        return;
+    /* Cleared first: the sends below go through this same funnel. */
+    c->holding = 0;
+    hold_flush(c);
+}
+
+void platrevamp_client_drop_records(platrevamp_client *c)
+{
+    if (c == NULL)
+        return;
+    hold_reset(c);
+}
+
+int platrevamp_client_held_records(const platrevamp_client *c)
+{
+    return c != NULL ? c->hold_n : 0;
 }
 
 /* How long a ping may go unanswered before it is written off. Past this the
@@ -1282,6 +1427,24 @@ static void seat_script_state(platrevamp_client *c, size_t n)
         if ((int)vars[i].id == MMO_SCRIPT_VAR_RESPAWN) {
             /* Synthetic, like the shoes: the engine's black-out warp id. */
             c->script_state.respawn = vars[i].value;
+            continue;
+        }
+        if ((int)vars[i].id == MMO_SCRIPT_VAR_PARTNER) {
+            /* Synthetic: the local id, plus one, of the npc walking behind
+             * the player when the session ended. */
+            c->script_state.partner = vars[i].value;
+            continue;
+        }
+        if ((int)vars[i].id == MMO_SCRIPT_VAR_PARTNER_X) {
+            c->script_state.partner_x = vars[i].value;
+            continue;
+        }
+        if ((int)vars[i].id == MMO_SCRIPT_VAR_PARTNER_Z) {
+            c->script_state.partner_z = vars[i].value;
+            continue;
+        }
+        if ((int)vars[i].id == MMO_SCRIPT_VAR_PARTNER_DIR) {
+            c->script_state.partner_dir = vars[i].value;
             continue;
         }
         if (id < 0 || id >= MMO_SCRIPT_VAR_MAX) {
@@ -4044,6 +4207,18 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
         u32 id; int facing;
         if (mmo_game_read_face_turn(c->gbuf, n, &id, &facing) != 0)
             break;
+        /* Addressed to us, it is how the server answers a step it refused
+         * without moving us: the tile is the one we already hold and only the
+         * facing is in question. That is the answer the game client itself
+         * sends upwards for a step its own collision refused, and it costs the
+         * far end a turn instead of a position. Carried on the correction
+         * event with our own tile, so the engine side takes the same
+         * already-here branch it takes for a position naming this tile. */
+        if (entity_is_self(c, id)) {
+            if (facing >= 0 && facing <= 3 && c->have_self_tile)
+                self_correct(c, -1, -1, c->self_x, c->self_z, facing);
+            break;
+        }
         if (facing == -1) {
             if (c->have_self_tile)
                 platrevamp_entity_face_toward(&c->ent, id, c->self_x, c->self_z);
@@ -5676,6 +5851,7 @@ void platrevamp_client_free(platrevamp_client *c)
     free(c->ct_scratch);
     free(c->sync_xfer);
     free(c->gbuf);
+    free(c->hold);
     free(c);
 }
 
@@ -5782,6 +5958,8 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     platrevamp_party_mon *boarders = c->daycare.mon;
     memset(&c->daycare, 0, sizeof c->daycare);
     c->daycare.mon = boarders;
+    /* Same bargain as the PC's: keep the allocation, drop what it held. */
+    hold_reset(c);
 }
 
 int platrevamp_client_start(platrevamp_client *c, const platrevamp_config *cfg)
@@ -5859,6 +6037,9 @@ void platrevamp_client_disconnect(platrevamp_client *c)
         return;
     mmo_net_close(&c->net);
     mmo_net_read_reset(&c->acc);
+    /* Nothing a scene was holding can be replayed onto another session's
+     * stream, and it was never the server's record. */
+    hold_reset(c);
     c->ph = P_DEAD;
     set_status(c, PLATREVAMP_DISCONNECTED);
 }

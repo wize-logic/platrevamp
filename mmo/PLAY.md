@@ -224,6 +224,25 @@ a good away, ask one of the questions and answer it, say goodbye. What the
 Underground does not yet carry is in
 [ENGINE_LIMITS.md](ENGINE_LIMITS.md) §7b.
 
+**F8 and F9 move the world's clock**: an hour a press, and ten minutes a
+step while the key is held, which sweeps a whole day past in about fourteen
+seconds. F8 forward, F9 back. The world otherwise runs its clock at your rate, so
+dusk, night and the month that picks the season are things you wait for;
+this is the short way to see one. A development build's key, like the menu
+above: a release ignores it and says so once.
+
+**What F8 does NOT move is the world.** It changes what THIS CLIENT reads
+the hour as and nothing else: the server goes on rolling its encounters,
+its seasons and every other player's sky off the real hour, so the screen
+can say night while the world says afternoon, and the press says how far
+apart the two have been put. To move the world itself, type **`/time`** in
+the chat box: `/time 23:00` puts everyone at eleven tonight, `/time +2h`
+and `/time -90m` move it from where it stands, `/time real` puts it back,
+and `/time` on its own says where it is. Every client on the server is
+re-seated as the command answers, so nobody logs out to see it. It is a
+developer's command, it lives in memory, and a server that restarts is on
+the host's clock again.
+
 **A contest counts now.** The Contest Hall in Hearthome takes a Pokemon
 through the visual, dance and acting rounds, and what it leaves behind
 survives the session: the ribbon on the winner, the accessory a first win

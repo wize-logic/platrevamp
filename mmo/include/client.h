@@ -779,6 +779,8 @@ typedef struct {
     int running_shoes;                                /* synthetic flag 3000, see below */
     unsigned badges;                                  /* bit i = Sinnoh badge i, flags 3001.. */
     int respawn;                                      /* synthetic var 3009; 0 = none seated */
+    int partner;                                      /* synthetic var 3010; 0 = nobody following */
+    int partner_x, partner_z, partner_dir;            /* synthetic vars 3011..3013 */
     /* Save blocks seated whole (game.h, mmo_save_block). Held by value because
      * the frame they arrived in is reused before the field this seats into
      * exists: a seat lands in the join burst, ahead of the map. */
@@ -818,6 +820,39 @@ typedef struct {
  * fresh save answers 1 -- the player's own bed in Twinleaf -- for every white
  * out of the session, however far the character has come. */
 #define MMO_SCRIPT_VAR_RESPAWN 3009
+
+/* WHICH NPC IS WALKING BEHIND THE PLAYER, as its local id on the map plus one,
+ * so zero can mean nobody.
+ *
+ * A scripted partner is a map object the scene marks persistent and whose
+ * header row it then HIDES, so that a map load cannot spawn a second copy of
+ * him (Route201_SetRivalPartner is the worked example: SetMovementType
+ * FOLLOW_PLAYER, SetObjectFlagIsPersistent TRUE, SetFlag HIDE_RIVAL). On a
+ * cartridge the persistent object rides the saved object table and comes back
+ * with the save. A session has no save: the play path mints a fresh one every
+ * join, so the object is gone and only the hidden row is left, and the scene
+ * that comes next reaches for an npc who is not there.
+ *
+ * Carrying the whole object table instead was measured and rejected: it is
+ * MapObjectSave[64], 5120 bytes, saved by MapObjectMan_SaveAll for EVERY live
+ * object rather than the persistent ones, so it churns whenever any npc wanders
+ * and nothing in a session writes it anyway. The local id is the one fact that
+ * cannot be re-derived, and the engine rebuilds the rest from the map's own row
+ * (MapObjectMan_AddMapObjectFromLocalID). */
+#define MMO_SCRIPT_VAR_PARTNER 3010
+
+/* And where that npc was standing, so they come back where they were rather
+ * than at the spawn their header row names. The row's tile is where the story
+ * FIRST put them, which on Route 201 is most of a screen from a player who has
+ * walked the escort halfway; rebuilt there they teleport home and then jog
+ * back, which is a worse lie than not having them at all. Three rows because
+ * the wire's var is one u16 and a Sinnoh tile needs two of them, plus the
+ * facing so they are turned the right way before their first step. Only ever
+ * written while somebody is actually following, so they cost nothing for the
+ * whole of a game that is not in an escort. */
+#define MMO_SCRIPT_VAR_PARTNER_X   3011
+#define MMO_SCRIPT_VAR_PARTNER_Z   3012
+#define MMO_SCRIPT_VAR_PARTNER_DIR 3013
 
 /* --- the server-owned party ---------------------------------------------- *
  *
@@ -2520,6 +2555,36 @@ typedef struct {
 
 /* The last answer, or NULL before one has arrived. */
 const platrevamp_import_answer *platrevamp_client_import_answer(const platrevamp_client *c);
+
+/*
+ * A SCENE IS ONE WRITE, NOT A HUNDRED. While a scripted scene is on the field
+ * the character's record ops (the script state, a scripted grant, a bag or
+ * money delta) are held here instead of going out one at a time, and they
+ * leave together when the scene is over.
+ *
+ * The reason is what happens when a session ends in the middle of one. A
+ * cartridge cannot save during a cutscene, so a power cut there costs the
+ * scene and nothing else: it plays again from the last save. A session has no
+ * save button, the server is being told continuously, so half a scene used
+ * to become permanent, with the flag that says it played already recorded and
+ * the rest of it never run. Holding the writes puts the cartridge's bargain
+ * back: either the whole scene is the record or none of it is.
+ *
+ * Only the four ops above are held. Where the player stands is already sent at
+ * rest and nowhere else (the field is never settled inside a scene), so
+ * position commits with the rest of it by construction.
+ *
+ * `on` non-zero starts holding; zero sends what is held, in the order it was
+ * written, and stops. Dropping throws it away instead, which is what a
+ * deliberate leave from inside a scene does. A disconnect drops it too: the
+ * frames were never encrypted, so there is nothing to replay onto a new
+ * session's stream.
+ */
+void platrevamp_client_hold_records(platrevamp_client *c, int on);
+void platrevamp_client_drop_records(platrevamp_client *c);
+
+/* How many records are waiting. Zero when nothing is held. */
+int platrevamp_client_held_records(const platrevamp_client *c);
 
 /* Report that a local script (or a local door) has already changed map.
  * `header` is the engine map header id, `dir` an engine DIR_*. The server moves

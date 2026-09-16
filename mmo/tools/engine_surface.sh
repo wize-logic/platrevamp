@@ -30,16 +30,22 @@
 # header, a heap id renumbered. Those keep every hunk exact and can still change
 # what the client does.
 #
-#   engine_surface.sh [--engine DIR] [--root DIR] [--manifest FILE] --check
+#   engine_surface.sh [--engine DIR] [--root DIR] [--manifest FILE]
+#                     [--commit-file FILE] --check
 #   engine_surface.sh [...] --update
 #
 # --check  exit 0 when every entry matches and the manifest covers everything it
 #          should; exit 1 otherwise, naming each one. SKIPs (exit 0) with no
 #          engine checkout.
-# --update rewrite the manifest from the engine as it stands now, adding any
-#          patched file or newly included engine header that is missing. Run it
-#          only as part of a pin bump -- the manifest's whole value is that it
-#          records a state something verified.
+# --update the pin bump's one write. Reads the engine's committed HEAD, writes
+#          it to ENGINE_COMMIT, and rewrites the manifest from the engine as it
+#          stands now, adding any patched file or newly included engine header
+#          that is missing. Refuses a mid-edit engine: a sha names a commit,
+#          and a tree with uncommitted changes is not one. Nothing here is
+#          typed by hand -- the sha is read out of git, so the two files cannot
+#          disagree and a mistyped tail cannot be recorded. Run it only after
+#          the bump is verified (`make -C mmo pin` runs the gates first): the
+#          files' whole value is that they record a state something verified.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -47,6 +53,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 engine=${ENGINE:-$HOME/decomp/pokeplatinum}
 manifest=$root/ENGINE_SURFACE
+commit_file=
 mode=
 
 while [ $# -gt 0 ]; do
@@ -54,6 +61,7 @@ while [ $# -gt 0 ]; do
     --engine) engine=$2; shift 2 ;;
     --root) root=$2; shift 2 ;;
     --manifest) manifest=$2; shift 2 ;;
+    --commit-file) commit_file=$2; shift 2 ;;
     --check) mode=check; shift ;;
     --update) mode=update; shift ;;
     *) echo "engine_surface: unknown argument $1" >&2; exit 2 ;;
@@ -64,6 +72,8 @@ if [ -z "$mode" ]; then
     echo "engine_surface: one of --check or --update is required" >&2
     exit 2
 fi
+# --root can move after the default was computed, so resolve this late.
+[ -n "$commit_file" ] || commit_file=$root/ENGINE_COMMIT
 
 if [ ! -d "$engine/include" ]; then
     echo "pincheck: SKIP (no engine checkout at $engine)"
@@ -76,7 +86,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 # The pin, parsed the same way the Makefile parses it, so the two never disagree
 # about which commit is claimed.
-pin=$(grep -vE '^[[:space:]]*(#|$)' "$root/ENGINE_COMMIT" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
+pin=$(grep -vE '^[[:space:]]*(#|$)' "$commit_file" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
 
 # Hash one engine path as the fused build consumes it. Prints the hash, or
 # "GONE" if the engine no longer has the file, or "BASE-GONE" if the engine's
@@ -166,13 +176,26 @@ manifest_paths() {
 }
 
 if [ "$mode" = update ]; then
+    head=$(git -C "$engine" rev-parse HEAD 2>/dev/null || true)
+    if [ -z "$head" ]; then
+        echo "engine_surface: the engine at $engine has no git HEAD to pin" >&2
+        exit 1
+    fi
+    dirty=$(git -C "$engine" status --porcelain -- . 2>/dev/null | wc -l)
+    if [ "$dirty" -gt 0 ]; then
+        echo "engine_surface: the engine checkout is MID-EDIT ($dirty uncommitted file(s))." >&2
+        echo "  A pin names a commit; what this build was verified against is not one." >&2
+        echo "  Commit or stash the engine's work, then pin." >&2
+        exit 1
+    fi
+    pin=$head
     { manifest_paths; required_paths; } | sort -u >"$tmp/paths"
     {
         echo "# Engine paths this client depends on by content, and the hash each had"
-        echo "# when mmo/ENGINE_COMMIT was last verified. Regenerated only by a pin"
-        echo "# bump: mmo/tools/engine_surface.sh --update, checked by \`make -C mmo"
-        echo "# pincheck\`. The policy this file serves -- when the pin moves at all,"
-        echo "# and what a bump has to prove -- is mmo/mods/platrevamp/README.md."
+        echo "# when mmo/ENGINE_COMMIT was last verified. Written together with that"
+        echo "# file by \`make -C mmo pin\` (tools/engine_surface.sh --update), checked"
+        echo "# by \`make -C mmo pincheck\`. The policy this file serves -- when the pin"
+        echo "# moves at all, and what a bump has to prove -- is mmo/mods/platrevamp/README.md."
         echo "#"
         echo "# A path we patch is hashed as what the compile hands our patch (after"
         echo "# strip_asm.py and the engine's own pc/patches diff); everything else is"
@@ -202,8 +225,18 @@ if [ "$mode" = update ]; then
         exit 1
     fi
     mv "$tmp/manifest" "$manifest"
+    {
+        echo "# The pokeplatinum pc/ engine commit the fused build was last verified against."
+        echo "# Written by \`make -C mmo pin\` (tools/engine_surface.sh --update), which reads"
+        echo "# the engine's HEAD and writes this sha and mmo/ENGINE_SURFACE together. Do not"
+        echo "# edit by hand. \`make -C mmo enginecheck\` compares \$ENGINE_DIR's HEAD to it;"
+        echo "# \`make -C mmo pincheck\` compares the surface. What a bump has to prove first:"
+        echo "# mmo/mods/platrevamp/README.md, \"When the pin moves\". The history of every bump"
+        echo "# is this file's git log."
+        echo "$pin"
+    } >"$commit_file"
     n=$(grep -cvE '^[[:space:]]*(#|$)' "$manifest" || true)
-    echo "pincheck: wrote $manifest ($n paths at $(git -C "$engine" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+    echo "pincheck: pinned $(echo "$pin" | cut -c1-10) -- wrote $commit_file and $manifest ($n paths)"
     exit 0
 fi
 

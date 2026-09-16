@@ -234,6 +234,37 @@ else
     fi
 fi
 
+# ------------------------------------------------------- a key that is eaten
+# The other half of what a pad bit means: whether a key the frame pump takes
+# for itself stays taken. At PC_FIELD_HZ=60, which is what the front door and
+# the handheld app both hand the game, the port rebuilds pressedKeys out of
+# heldKeys at the top of each field tick (pc/src/pc_tick.c, input_edges) and
+# that runs after the pump. A mod that clears only the edge has the key handed
+# straight back and the field acts on it: the start menu opened over a live
+# session that way, and typing on the keyboard talked to whoever the player was
+# standing in front of. eat_keys() in platrevamp_boot.c clears the held level with
+# the edge, so it is the one place a masked clear of the keypad may appear.
+echo "and a key the frame pump eats stays eaten:"
+
+BOOT="$ROOT/mods/platrevamp/src/platrevamp_boot.c"
+MASK='gSystem\.pressedKeys[A-Za-z]* *&= *~'
+EATER=$(sed -n '/^static void eat_keys(/,/^}/p' "$BOOT")
+all=$(grep -h "$MASK" "$ROOT"/mods/platrevamp/src/*.c | wc -l | tr -d ' ')
+mine=$(printf '%s\n' "$EATER" | grep -c "$MASK" || true)
+
+if [ "$mine" -gt 0 ] && [ "$all" = "$mine" ]; then
+    ok "every masked clear of the keypad is eat_keys's own ($mine)"
+else
+    bad "every masked clear of the keypad is eat_keys's own ($mine of $all)"
+    grep -n "$MASK" "$ROOT"/mods/platrevamp/src/*.c | sed 's/^/       /' || true
+fi
+
+if printf '%s\n' "$EATER" | grep -q 'heldKeys &= ~mask'; then
+    ok "and it clears the held level with the edge"
+else
+    bad "and it clears the held level with the edge"
+fi
+
 # ---------------------------------------------------------------- the server
 # The one thing on this page that is deliberately NOT a setting. The address a
 # client dials is compiled in, and compiled in obfuscated (include/obfstr.h), so

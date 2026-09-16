@@ -162,6 +162,16 @@ fi
 #                            and a unix socket on the other, and there is no
 #                            third caller for platform.h to serve
 #      launcher/fetch.c      HTTP over the same two socket stacks
+#      launcher/launch_gui.c a POINTER's calling convention rather than a call:
+#                            the front door reads GL_RENDERER through raylib's
+#                            own loader to choose a new install's graphics
+#                            rows, and the host's glGetString is __stdcall on
+#                            a 32-bit PE -- through a plain pointer that leaves
+#                            the stack four bytes out at every call. platform.h
+#                            is where this would otherwise live and cannot
+#                            carry it: that header declares the same surface on
+#                            every host, checked above, because the Windows
+#                            game never sees _WIN32
 #      launcher/update.c     chmod +x, which Windows does not have at all
 #      launcher/xp_stat_compat.c  a whole file that exists only on Windows
 #      viewer/view_ui_gtl.c  localtime_r, which msvcrt spells differently
@@ -174,6 +184,7 @@ branch=$(cd "$ROOT" && { grep -rlE "^[[:space:]]*#.*_WIN32" --include=*.c \
          grep -rl '#include "sockets.h"' --include=*.c \
            src launcher viewer 2>/dev/null || true; } | sort -u)
 expected="launcher/fetch.c
+launcher/launch_gui.c
 launcher/update.c
 launcher/xp_stat_compat.c
 src/handoff.c
@@ -184,7 +195,7 @@ src/sockets.c
 viewer/view_ui_gtl.c
 viewer/view_ui_mail.c"
 if [ "$branch" = "$expected" ]; then
-    ok "the host branches outside the seam are the ten this file names"
+    ok "the host branches outside the seam are the eleven this file names"
 else
     bad "the host-branching files moved:"
     printf '%s\n' "$expected" > "${TMPDIR:-/tmp}/win_seam_want.$$"

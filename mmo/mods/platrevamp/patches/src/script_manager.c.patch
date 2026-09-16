@@ -5,8 +5,8 @@
  void ScriptManager_Set(FieldSystem *fieldSystem, u16 scriptID, MapObject *object)
  {
 +    /* A FieldTask script is a cutscene the server has never heard of. */
-+    extern int platrevamp_allow_local_script(unsigned scriptID);
-+    if (!platrevamp_allow_local_script(scriptID)) {
++    extern int platrevamp_allow_local_script(unsigned scriptID, void *object);
++    if (!platrevamp_allow_local_script(scriptID, object)) {
 +        return;
 +    }
 +    /* An Apricorn tree's press: the bank's first entry starts here, and the

@@ -1,15 +1,15 @@
 # Engine paths this client depends on by content, and the hash each had
-# when mmo/ENGINE_COMMIT was last verified. Regenerated only by a pin
-# bump: mmo/tools/engine_surface.sh --update, checked by `make -C mmo
-# pincheck`. The policy this file serves -- when the pin moves at all,
-# and what a bump has to prove -- is mmo/mods/platrevamp/README.md.
+# when mmo/ENGINE_COMMIT was last verified. Written together with that
+# file by `make -C mmo pin` (tools/engine_surface.sh --update), checked
+# by `make -C mmo pincheck`. The policy this file serves -- when the pin
+# moves at all, and what a bump has to prove -- is mmo/mods/platrevamp/README.md.
 #
 # A path we patch is hashed as what the compile hands our patch (after
 # strip_asm.py and the engine's own pc/patches diff); everything else is
 # hashed as its bytes. Do not edit by hand: a hash nobody computed is
 # worse than no hash, because it reads as verified.
 #
-# pin: 47ae3694f6a671f0f343a16db95848ec5d9f4d06
+# pin: e307191de535a9ba1da36765c09ab574882de887
 
 1cee4dedf6b02380fcdf86c3126cdee027e442159f4545fd7eee2507ef8934b0  include/applications/mail.h
 de0a824e69fe1724fe22dc4616aed019560f210d8b87d7e282db25c113bdd244  include/applications/naming_screen.h
@@ -193,7 +193,7 @@ db09694d9291bb6073d7e7d5a3112a2ec50aadced8ea8829490e33c48b7cc316  pc/include/pc_
 5fe686a3b8c317f5df4a53de4cf2e6e1b19f978a6df5817b250db14b8c0519fb  pc/include/pc_view.h
 6e08d0b9bf54bd0a38bd7cdafd98828f80d4ed102e005c6030cebc68028e8d87  pc/src/pc_modfs.c
 af5687ddbbf9c8bf1ce4e142052febb1adab60ec9705896cc30fc8dfaec7f4ae  pc/src/pc_polydump.c
-e1a19bbbd6c8a31c8bf54bf42ecd172e767c760dc9d3d9d1988ff0a1c4048d0d  pc/src/pc_view.c
+9fafb36e20a9b9fd0797c05ab7cd76696c785ef4798e0fdd90d9ab6ed62a7135  pc/src/pc_view.c
 87e2823b62a59381700d9ac4b487f46aa440e9c08ebe910a4e2dbfc02f4ee1c9  pc/src/pc_win_clock.c
 1b9527642b5eae55072909ede2106edc8e3d1db0065bcf7f9620b72060b6a74e  pc/stubs.list
 a47021f1417b84b3663626cb3e88d51cbe295b2fe1fd8dc2dc1544bf3714f845  src/applications/bag/main.c
