@@ -94,7 +94,7 @@
                                     * the live archives a fill grows (tools/portmoves.py). */
 /* The last header the image itself carries is MAP_HEADER_ROCK_PEAK_RUINS at
  * 592. A runtime package appends past it -- 593 is the authored hub's, and a
- * ported map takes 594 upwards, one per row of mmo/MAPS -- and those headers
+ * ported map takes 594 upwards, one per row of mmo/data/MAPS -- and those headers
  * are answered by the game's own getters, so refusing them here would refuse a
  * map the engine can draw. So the bound is the last APPENDED header rather
  * than the image's own last one. It is not the two bytes the packet has room

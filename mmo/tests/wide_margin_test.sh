@@ -24,7 +24,7 @@ ROOT=${1:?usage: wide_margin_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 VIEW_H="$ROOT/include/view_channel.h"
 BOOT="$ROOT/mods/platrevamp/src/platrevamp_boot.c"
 

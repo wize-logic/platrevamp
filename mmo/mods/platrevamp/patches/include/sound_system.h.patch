@@ -11,7 +11,7 @@
 +                                                  // (Black's PCM16 samples grow it from 458,564
 +                                                  // to 1,397,548 bytes), and 0x40000 because a
 +                                                  // composed soundtrack loads each track's own
-+                                                  // bank and waves (mmo/SOUNDTRACKS; the biggest
++                                                  // bank and waves (mmo/data/SOUNDTRACKS; the biggest
 +                                                  // closure measured is 232,468 bytes)
  #define SOUND_SYSTEM_CAPTURE_BUFFER_SIZE 0x1000
  #define SOUND_HEAP_STATE_INVALID         -1

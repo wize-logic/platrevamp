@@ -22,7 +22,7 @@
  *
  * Selected by -DMBEDTLS_CONFIG_FILE='"mmo_mbedtls_config.h"' (mmo/Makefile,
  * MBEDTLS_CFLAGS); the library's own mbedtls_config.h is never read. See
- * mmo/FEED.md for what the transport is for.
+ * mmo/docs/FEED.md for what the transport is for.
  */
 
 #ifndef PLATREVAMP_MBEDTLS_CONFIG_H

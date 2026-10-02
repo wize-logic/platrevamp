@@ -1,6 +1,6 @@
 /* cartridge.c — the slot table, and the sentence a refused image earns.
  *
- * The rows are generated from mmo/CARTRIDGES; everything below is the lookup
+ * The rows are generated from mmo/data/CARTRIDGES; everything below is the lookup
  * and the wording. Two rules shape it:
  *
  *   * A refusal names the slot whenever there is a slot to name. Matching only

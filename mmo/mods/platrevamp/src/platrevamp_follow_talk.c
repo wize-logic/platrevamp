@@ -25,7 +25,7 @@
  * beat any local line, a local line beats the rest of the world, and the order
  * is the game's rather than ours.
  *
- * WHAT THIS GAME CANNOT ANSWER FOR, all of it written down in mmo/DIVERGENCE.md
+ * WHAT THIS GAME CANNOT ANSWER FOR, all of it written down in mmo/docs/DIVERGENCE.md
  * rather than quietly defaulted:
  *
  *   an emote's     HeartGold suppresses the bubble on three of its own tile
@@ -47,7 +47,7 @@
  *   a story flag   208 rows are gated on a HeartGold story flag. This client's
  *                  own flags are disjoint from the server's gates and from
  *                  HeartGold's numbering, and the world here is the one AFTER
- *                  the story (mmo/STORYEND), so a HeartGold story flag reads as
+ *                  the story (mmo/data/STORYEND), so a HeartGold story flag reads as
  *                  SET. That is this project's own premise applied, not a
  *                  default chosen here.
  *

@@ -1,0 +1,26 @@
+; 3ds/src/rect.v.pica -- the vertex half of one-vertex-per-corner quads (11.14).
+;
+; A pass-through. The compositor writes a quad as TWO vertices, its top-left
+; and bottom-right corners with their texture coordinates, in the same 20-byte
+; layout present.v.pica reads. rect.g.pica, the second program in the same
+; shbin, turns each pair into the two triangles present.v.pica used to be
+; handed six vertices for -- and applies the projection there, on every
+; corner it emits, with the same four dp4s, so a corner lands on the pixel
+; the six-vertex form put it on. Nothing to do here but hand the pair over.
+
+.out outpos position
+.out outtc0 texcoord0
+
+.alias inpos v0
+.alias intex v1
+
+.constf myconst(0.0, 1.0, -1.0, 0.5)
+.alias  ones myconst.yyyy
+
+.entry vmain
+.proc vmain
+	mov outpos.xyz, inpos
+	mov outpos.w,   ones
+	mov outtc0,     intex
+	end
+.end

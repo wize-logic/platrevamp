@@ -26,7 +26,7 @@
  * at a slot of our own and REBUILD it when a different bubble is asked for.
  * One bubble is live at a time either way -- that is HeartGold's own rule, its
  * `ctx[4]` guard -- so the two are the same behaviour reached differently.
- * `mmo/DIVERGENCE.md` carries the same paragraph.
+ * `mmo/docs/DIVERGENCE.md` carries the same paragraph.
  *
  * THE SLOTS ARE FREE AND THAT IS MEASURED, not assumed. The four pools are
  * thirty-two each (`ov5_021DF488` in overlay005/fieldmap.c) and the engine's

@@ -4,7 +4,7 @@ package de.fiereu.platrevamp.common.pvp
  * One rule a format puts on a battle, as the competitive wire numbers them.
  *
  * Thirteen, and this is all of them. The [id] is the wire byte and the ordinal both, [nameStringId]
- * is `5700 + id` and [descriptionStringId] is `5720 + id`; see `mmo/PVP.md` for the sentences.
+ * is `5700 + id` and [descriptionStringId] is `5720 + id`; see `mmo/docs/PVP.md` for the sentences.
  *
  * [enforcedBy] is the load-bearing field. Nine of these are a query over a party and the server
  * answers them before a signup is accepted. Three are rules a running fight has to obey, which

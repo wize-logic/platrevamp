@@ -22,7 +22,7 @@ import de.fiereu.bytecodec.*
  *
  * This packet is not retail's. 31914 has no offline play at all -- its save is the server's record
  * and there is nothing to bring anywhere -- so there is no shape to follow here; see
- * `mmo/DIVERGENCE.md`.
+ * `mmo/docs/DIVERGENCE.md`.
  */
 data class OfflineSaveReportPacket(
     /** 0 for the first piece, then one up. */

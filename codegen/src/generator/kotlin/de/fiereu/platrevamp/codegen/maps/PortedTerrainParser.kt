@@ -25,8 +25,8 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * This closes that, and it reads the same three things the porter reads, from the HeartGold decomp
  * rather than from a cartridge:
- * - `mmo/MAPS`, generated from that decomp's own map headers, which says which region each map is
- *   in, which matrix it sits on and what kind of place it is.
+ * - `mmo/data/MAPS`, generated from that decomp's own map headers, which says which region each map
+ *   is in, which matrix it sits on and what kind of place it is.
  * - the matrices under `files/fielddata/mapmatrix/map_matrix`, one file each, which say which cells
  *   a map header owns and which land data sits in each.
  * - `files/a/0/6/5`, the land data archive, whose members carry the 32x32 attribute plane.
@@ -39,9 +39,9 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * A ported map's wire address is the header id the port gave it, and the server has to know that
  * number without ever seeing the package. So it is not a table the porter writes: it is
- * `headerBase + i` over the region's maps in source header order, computed here out of `mmo/MAPS`
- * and computed identically by `portmap.py`'s `region_run`. `mmo/tests/mapformat_test.sh` is what
- * keeps the two implementations of that one sentence honest.
+ * `headerBase + i` over the region's maps in source header order, computed here out of
+ * `mmo/data/MAPS` and computed identically by `portmap.py`'s `region_run`.
+ * `mmo/tests/mapformat_test.sh` is what keeps the two implementations of that one sentence honest.
  *
  * ## Why the overworld is one plane and not fifty-three
  *
@@ -58,7 +58,7 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * ## What makes the two halves agree about a tile
  *
- * The translation is `mmo/TERRAIN_MAP`, the same table the porter uses, and the arithmetic on
+ * The translation is `mmo/data/TERRAIN_MAP`, the same table the porter uses, and the arithmetic on
  * either side is one line: take the row's byte, keep bit 15, drop the seven bits HeartGold uses and
  * this game does not read. If that table changes, both halves change with it; if this file and the
  * porter ever disagree about anything else, the server would be lenient rather than wrong, which is
@@ -276,7 +276,7 @@ class PortedTerrainParser(
 
   /**
    * The people whose script stages a wild fight, `(map name, object index) -> (species, level)`,
-   * out of mmo/STATIC_SITES. The porter's fold is the one oracle for which scenes reach their
+   * out of mmo/data/STATIC_SITES. The porter's fold is the one oracle for which scenes reach their
    * `WildBattle` -- it walks every script against the story's end, and it needs the cartridge to do
    * it -- so the cook writes its answer down as that table and this side marks exactly those
    * people, no more: a walk of the assembler sources from here took in the Snorlax whose scene
@@ -524,7 +524,7 @@ class PortedTerrainParser(
     // The fifth section comes FIRST, so the plane begins behind it. On the 446 of
     // 676 members with no fifth section that is 0x14 and this is the same read;
     // on the other 230 it is what the map's own events say — see the two counts
-    // in mmo/MAPFORMATS.md.
+    // in mmo/docs/MAPFORMATS.md.
     val plane = HG_LAND_HEADER + (src.getShort(HG_FIFTH_SIZE).toInt() and 0xFFFF)
     val out = ByteArray(TERRAIN_SIZE)
     for (i in 0 until TERRAIN_SIZE step 2) {
@@ -590,7 +590,7 @@ class PortedTerrainParser(
     return hit
   }
 
-  /** One mmo/MAPS row, in the columns a region port reads. */
+  /** One mmo/data/MAPS row, in the columns a region port reads. */
   private class MapRow(
       val name: String,
       val header: Int,
@@ -604,8 +604,9 @@ class PortedTerrainParser(
   )
 
   /**
-   * The flags each map's arrival script leaves set: mmo/MAPSCENES, `hg <map> NAME=n ...`; a map
-   * written down as `?` is absent, which reads as "every flag hides" the way the porter reads it.
+   * The flags each map's arrival script leaves set: mmo/data/MAPSCENES, `hg <map> NAME=n ...`; a
+   * map written down as `?` is absent, which reads as "every flag hides" the way the porter reads
+   * it.
    */
   private fun readScenes(): Map<String, Set<String>> {
     val file = File(mmoDir, MAPSCENES)
@@ -630,7 +631,7 @@ class PortedTerrainParser(
       val cleared: MutableSet<String> = mutableSetOf()
   )
 
-  /** mmo/MAPWALLS: `hg <map> set|clear NAME=n`, the hand-written rows over the scene. */
+  /** mmo/data/MAPWALLS: `hg <map> set|clear NAME=n`, the hand-written rows over the scene. */
   private fun readWalls(): Map<String, Walls> {
     val file = File(mmoDir, MAPWALLS)
     if (!file.isFile) return emptyMap()
@@ -648,8 +649,8 @@ class PortedTerrainParser(
 
   /**
    * Every ported map's doors, off the decomp's zone_event JSON. The events member number is a
-   * column of mmo/MAPS; the file that holds it is `NNN_<name>.json` in the decomp. A door whose
-   * destination is not in the ported set stays unspoken -- the porter parks the same doors.
+   * column of mmo/data/MAPS; the file that holds it is `NNN_<name>.json` in the decomp. A door
+   * whose destination is not in the ported set stays unspoken -- the porter parks the same doors.
    */
   private fun readSourceWarps(rows: List<MapRow>): Map<Int, List<SourceWarp>> {
     val dir = File(decompDir, ZONE_EVENTS)
@@ -702,10 +703,11 @@ class PortedTerrainParser(
    * refused (`platrevamp_boot.c`), so the fight is the server's or it is nobody's.
    *
    * A person the source's own story hides is left out for the same reason the porter leaves them
-   * out, and by the same two tables: mmo/MAPSCENES says which flags a map's arrival script leaves
-   * set on a save whose story is over (tools/gen_mapscenes.py over mmo/STORYEND), and mmo/MAPWALLS
-   * is the hand that moves a person the story stood in a visitor's way. A trainer whose flag is set
-   * there is not standing; every other flagged trainer is, the way the client draws them.
+   * out, and by the same two tables: mmo/data/MAPSCENES says which flags a map's arrival script
+   * leaves set on a save whose story is over (tools/gen_mapscenes.py over mmo/data/STORYEND), and
+   * mmo/data/MAPWALLS is the hand that moves a person the story stood in a visitor's way. A trainer
+   * whose flag is set there is not standing; every other flagged trainer is, the way the client
+   * draws them.
    */
   private fun readSourceTrainers(
       rows: List<MapRow>,
@@ -855,7 +857,7 @@ class PortedTerrainParser(
     }
   }
 
-  /** Every row of mmo/MAPS, which is generated from the same decomp. */
+  /** Every row of mmo/data/MAPS, which is generated from the same decomp. */
   private fun readMapRows(): List<MapRow> {
     val file = File(mmoDir, MAPS)
     require(file.isFile) { "no ${file.path}; run mmo/tools/gen_maps.py" }
@@ -890,8 +892,8 @@ class PortedTerrainParser(
    * `files/fielddata/encountdata/gs_enc_data.json` is committed in that decompilation as TEXT
    * rather than as an archive, so this needs no cartridge and no reader: it is the same file the
    * source game's own build assembles its `g_enc_data.narc` from. A map joins to an entry by the
-   * code its header names (`.wildEncounterBank = ENCDATA_R29` -> `"map": "R29"`), which `mmo/MAPS`
-   * carries; the 405 headers that say `ENCDATA_NA` meet nothing and have no entry.
+   * code its header names (`.wildEncounterBank = ENCDATA_R29` -> `"map": "R29"`), which
+   * `mmo/data/MAPS` carries; the 405 headers that say `ENCDATA_NA` meet nothing and have no entry.
    *
    * THE ENCOUNTER IS THE SERVER'S, which is why this is here and not in the porter.
    * `EncounterService.onStep` rolls it against these tables and the ported map header keeps
@@ -956,8 +958,8 @@ class PortedTerrainParser(
    * Some slots carry `{"HEARTGOLD": ..., "SOULSILVER": ...}` where the two cartridges differ, for
    * the species and for the level alike. A server holds ONE table for everyone and cannot hold
    * both, and the package it describes may have been filled from either image -- so this takes
-   * HeartGold's and that is a substitution rather than a port, recorded in mmo/MAPFORMATS.md beside
-   * the lighting one. Anything without the split is returned untouched.
+   * HeartGold's and that is a substitution rather than a port, recorded in mmo/docs/MAPFORMATS.md
+   * beside the lighting one. Anything without the split is returned untouched.
    */
   private fun oneVersion(element: kotlinx.serialization.json.JsonElement?) =
       if (element is JsonObject && VERSION in element) element[VERSION] else element
@@ -1358,12 +1360,12 @@ class PortedTerrainParser(
     private const val ENCOUNTERS = "files/fielddata/encountdata/gs_enc_data.json"
     private const val SPECIES = "include/constants/species.h"
     private const val MAP_MATRIX_DIR = "files/fielddata/mapmatrix/map_matrix"
-    private const val MAPS = "MAPS"
-    private const val MAPSCENES = "MAPSCENES"
-    private const val MAPWALLS = "MAPWALLS"
+    private const val MAPS = "data/MAPS"
+    private const val MAPSCENES = "data/MAPSCENES"
+    private const val MAPWALLS = "data/MAPWALLS"
     private val SCENE_ROW = Regex("""^hg\s+(\S+)\s+(.*)$""")
     private val WALL_ROW = Regex("""^hg\s+(\S+)\s+(set|clear)\s+(\w+)=\S+.*$""")
-    private const val TERRAIN_MAP = "TERRAIN_MAP"
+    private const val TERRAIN_MAP = "data/TERRAIN_MAP"
 
     /** Matrix 0 is the one every outdoor map of both regions shares. */
     private const val SHARED_MATRIX = 0
@@ -1372,7 +1374,7 @@ class PortedTerrainParser(
     private const val HEADER_EVERYWHERE = 0
 
     /**
-     * Which of mmo/MAPS's kind column a port carries, and what this game calls it. The two the
+     * Which of mmo/data/MAPS's kind column a port carries, and what this game calls it. The two the
      * porter leaves out — `invalid` and `underground` — are two rows across the whole game and
      * neither is a place; a kind absent here and present there would be a map with a wire address
      * and no walkable surface, which is worse than not carrying it.
@@ -1439,7 +1441,7 @@ class PortedTerrainParser(
     private const val MART_WALK_CAP = 64
     /** The mark on a static site's script: `static:<species>:<level>`. */
     const val STATIC_MARK = "static:"
-    private const val STATIC_SITES = "STATIC_SITES"
+    private const val STATIC_SITES = "data/STATIC_SITES"
     // header oid species level flag src_flag name
     private val STATIC_ROW = Regex("""(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)""")
     private val LABEL = Regex("""(\w+):""")

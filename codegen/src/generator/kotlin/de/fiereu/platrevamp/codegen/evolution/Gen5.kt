@@ -13,7 +13,7 @@ import java.io.File
  *
  * Karrablast and Shelmet do not evolve here. Their trade is Gen 5's trade-for-a-species method,
  * which Gen 4 has no number and no mechanic for, and the extractor drops the row by name rather
- * than mapping it onto a method that would fire on the wrong trade. mmo/TABLES carries it.
+ * than mapping it onto a method that would fire on the wrong trade. mmo/data/TABLES carries it.
  */
 fun gen5Evolutions(dir: File): Pair<List<ParsedSpeciesEvolutions>, List<ParsedBreeding>> {
   val tables = Gen5Tables(dir)

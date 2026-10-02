@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate mmo/STORYEND: the state HeartGold's story leaves its save in.
+"""Generate mmo/data/STORYEND: the state HeartGold's story leaves its save in.
 
 A visitor here walks into Johto and Kanto from Sinnoh, and the owner's word
 (2026-09-02) is that both regions exist as if the story had been cleared:
@@ -133,7 +133,7 @@ def daily_range(hg: Path) -> range:
 
 def main(argv: list[str]) -> int:
     hg = Path(argv[1]) if len(argv) > 1 else gm.decomp_dir("pokeheartgold")
-    out = Path(argv[2]) if len(argv) > 2 else MMO / "STORYEND"
+    out = Path(argv[2]) if len(argv) > 2 else MMO / "data" / "STORYEND"
     if hg is None:
         die("need a heartgold checkout; pass one or set DECOMP_DIR")
     flagno = {}
@@ -293,7 +293,7 @@ def main(argv: list[str]) -> int:
         "# word of 2026-09-02. tools/gen_mapscenes.py starts every arrival",
         "# script from std_init plus this; tools/portscript.py answers every",
         "# variable read a talk script makes from this; the server's people",
-        "# follow the scenes those two agree on (mmo/MAPSCENES, mmo/MAPWALLS).",
+        "# follow the scenes those two agree on (mmo/data/MAPSCENES, mmo/data/MAPWALLS).",
         "#",
         "# A variable that only climbs rests at its highest write; one the",
         "# scripts ever reset to zero rests at zero (%d such, not rows). A flag" % resets,
@@ -327,7 +327,7 @@ def main(argv: list[str]) -> int:
 
 
 def load(path: Path) -> tuple[dict[int, int], dict[int, int]]:
-    """(var number -> value, flag number -> 0|1) out of mmo/STORYEND."""
+    """(var number -> value, flag number -> 0|1) out of mmo/data/STORYEND."""
     vars_: dict[int, int] = {}
     flags: dict[int, int] = {}
     if not path.is_file():
@@ -341,7 +341,7 @@ def load(path: Path) -> tuple[dict[int, int], dict[int, int]]:
 
 
 def load_named(path: Path) -> tuple[dict[str, int], dict[str, int]]:
-    """(var name -> value, flag name -> 0|1) out of mmo/STORYEND."""
+    """(var name -> value, flag name -> 0|1) out of mmo/data/STORYEND."""
     vars_: dict[str, int] = {}
     flags: dict[str, int] = {}
     if not path.is_file():

@@ -10,7 +10,7 @@ import de.fiereu.bytecodec.*
  * it is a statement, not a request — though the server still refuses one that would empty the
  * party, or a monster this character does not own.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class PokemonReleasePacket(
     val monsterId: Long,

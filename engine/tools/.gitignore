@@ -1,0 +1,8 @@
+# The port's own tools and its edits to the decompilation's; the rest of this
+# folder is linked in from the decompilation.
+/*
+!/.gitignore
+!/armrec/
+!/nitromdl/
+!/jsoncnv/
+!/meson.build

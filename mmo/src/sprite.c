@@ -3,7 +3,7 @@
  * Every entry point here either answers out of sprite_index.gen.h or traps.
  * There is no fallback that substitutes a placeholder species, because both of
  * the engine's own fallbacks are worse than a refusal and one of them is silent
- * (see sprite.h, and mmo/ASSETS.md for what was measured).
+ * (see sprite.h, and mmo/docs/ASSETS.md for what was measured).
  *
  * origin: engine | mmo_sprite_locate — the sprite-archive arithmetic is
  * pokeplatinum's BuildPokemonSpriteTemplate (src/pokemon.c): the default arm's

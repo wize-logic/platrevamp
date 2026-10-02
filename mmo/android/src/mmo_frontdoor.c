@@ -89,7 +89,7 @@ struct fd_settings {
     int soundtrack;    /* 0 platinum, 1 heartgold, 2 blackwhite */
     /*
      * How the 3D layer is lit, and the two things the lit producer draws
-     * newest -- the desktop's `light`, `lamps` and `water` (mmo/SETTINGS.md).
+     * newest -- the desktop's `light`, `lamps` and `water` (mmo/docs/SETTINGS.md).
      *
      * A ROW HERE FOR THE REASON THE DESKTOP HAS ONE AND THEN SOME: this is
      * the device that has to pay for it. The RG556 holds 60 at hd3d 2, and
@@ -1000,7 +1000,7 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     int rs;
 
     fd_settings_load(&s);
-    /* Fixed at 130 the way the desktop plan fixes it (mmo/SETTINGS.md): a
+    /* Fixed at 130 the way the desktop plan fixes it (mmo/docs/SETTINGS.md): a
      * choice here went wrong twice on the desktop, and the device follows. */
     setenv("PLATREVAMP_CAMERA_DISTANCE", "130", 0);
     snprintf(buf, sizeof buf, "%d", fd_hd3d_resolved(&s));
@@ -1468,7 +1468,7 @@ struct fd_vrects {
  * value between < and > at a finger's size, in the order a player meets
  * their effects -- the picture first, the window rows after, sound last. The
  * camera is not a row: it stands at 130 percent everywhere, the desktop's
- * own retirement of the choice (mmo/SETTINGS.md). Neither is the mixer's
+ * own retirement of the choice (mmo/docs/SETTINGS.md). Neither is the mixer's
  * output, retired the same way on 2026-09-07: every session mixes at 48,000
  * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */

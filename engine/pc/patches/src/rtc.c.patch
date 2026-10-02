@@ -1,0 +1,20 @@
+--- a/src/rtc.c
++++ b/src/rtc.c
+@@ -201,3 +201,17 @@
+         return until + (MAX_TIMESTAMP - since);
+     }
+ }
++
++/* pc port: the hour and minute the cache holds, or -1 before the first read
++ * lands. RTC_GetCurrentTime asserts on an empty cache, and the gl producer
++ * places its sun by this from the first frame (pc/src/pc_gpu3d_gl.c). */
++int pc_rtc_cached_hour(int *minute)
++{
++    if (!sRTCState.valid) {
++        return -1;
++    }
++    if (minute != NULL) {
++        *minute = (int)sRTCState.time.minute;
++    }
++    return (int)sRTCState.time.hour;
++}

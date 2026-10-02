@@ -12,7 +12,7 @@ bank and a multi-cell animation bank, per face. The battle assembles the picture
 out of those every frame. Nothing in a Gen 4 engine reads any of them, so the
 picture has to be assembled here, once, into the sheet the engine does read.
 
-HOW A GEN 5 SPRITE IS ASSEMBLED (measured 2026-08-30, mmo/ASSETS.md):
+HOW A GEN 5 SPRITE IS ASSEMBLED (measured 2026-08-30, mmo/docs/ASSETS.md):
 
   * the cell bank declares character mapping 4, which NitroSystem's own
     `NNSG2dCharacterDataMappingType` names `NNS_G2D_CHARACTERMAPPING_2D`. A

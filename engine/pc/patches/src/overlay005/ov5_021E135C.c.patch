@@ -1,0 +1,32 @@
+--- a/src/overlay005/ov5_021E135C.c
++++ b/src/overlay005/ov5_021E135C.c
+@@ -47,6 +47,14 @@
+ 
+ static void ov5_021E139C(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021E135C *v0 = param1;
+     MapObject *v1 = PlayerAvatar_GetMapObject(v0->fieldSystem->playerAvatar);
+     VecFx32 v2;
+@@ -80,6 +88,14 @@
+ 
+ static void ov5_021E1470(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021E135C *v0 = param1;
+     MapObject *v1 = PlayerAvatar_GetMapObject(v0->fieldSystem->playerAvatar);
+     VecFx32 v2;

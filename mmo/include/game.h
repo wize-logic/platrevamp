@@ -562,7 +562,7 @@ int mmo_game_dir_to_ds(u8 wire_dir);
  * `tiles` of 1 writes them clear, so it reads exactly as it always did. The
  * server works the length out of its own terrain and only asks for this one
  * thing: a bike ramp throws a rider three tiles in the top cycling gear and one
- * in the lower, and the gear is not on the wire. mmo/DIVERGENCE.md has the
+ * in the lower, and the gear is not on the wire. mmo/docs/DIVERGENCE.md has the
  * register entry. */
 void mmo_game_write_movement(mmo_wbuf *body, s16 x, s16 y, u8 wire_dir,
                              int running, int tiles);
@@ -2036,7 +2036,7 @@ typedef struct {
  * Tag 4 is this project's own, not 31914's: a U8 string-variable slot
  * and one UTF-16 name, which is how this server sends what the DS
  * `BufferPlayerName` and `BufferRivalName` commands buffer. Retail's
- * tags stop at 3 (mmo/DIVERGENCE.md). */
+ * tags stop at 3 (mmo/docs/DIVERGENCE.md). */
 typedef struct {
     s8  flags;
     s8  action_type;

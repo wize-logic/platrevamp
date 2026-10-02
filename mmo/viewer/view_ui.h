@@ -6,7 +6,7 @@
  * the composed picture in window pixels — over the world, over the panel,
  * over the margins — and the pointer reaches them first, which is what makes
  * the top screen clickable at all. The host panel over the Poketch band
- * predates this layer; new UI goes here, not on a DS screen. mmo/UI.md is
+ * predates this layer; new UI goes here, not on a DS screen. mmo/docs/UI.md is
  * the guide.
  *
  * This half is SDL-free on purpose, the same split view_geom.c and

@@ -41,7 +41,7 @@ if [ -z "$VIEW_VERSION" ]; then
     exit 0
 fi
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 
 for f in "$LIMITS"; do
     if [ ! -f "$f" ]; then

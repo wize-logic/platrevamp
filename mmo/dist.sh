@@ -21,7 +21,7 @@
 # What cannot be run here is still read: a PE that is not 32-bit x86, or a
 # missing SDL2.dll, is a broken release whichever machine notices it.
 #
-# NO GAME DATA TRAVELS.  That is package.sh's rule and mmo/PACKAGE.md is the
+# NO GAME DATA TRAVELS.  That is package.sh's rule and mmo/docs/PACKAGE.md is the
 # allowlist; this script adds no file to the folder and removes none.  Both
 # archives are local builds.  Writing them is not publishing them.
 #
@@ -210,7 +210,7 @@ RELEASE_HOST="${RELEASE_HOST:-40.160.252.107}"
 RELEASE_ROOT_KEY="${RELEASE_ROOT_KEY:-04e8d987e1d50c421e5f9cf064a6babeb01a6681e227f4c43efcc925e601bdeb984606dffa41d6e901360fd8bb2a2b9c99bf8e7e63b79605079ba24fbe5b50ebd7}"
 SERVER_ROOT_KEY="${SERVER_ROOT_KEY:-}"
 # The update channel a release fetches from, compiled in beside the server pin
-# so a player configures nothing (mmo/FEED.md). RELEASE_FEED_URL is the channel
+# so a player configures nothing (mmo/docs/FEED.md). RELEASE_FEED_URL is the channel
 # ROOT -- each host bakes <root>/linux or <root>/windows, the pair of
 # directories mmo/publish.sh writes -- and RELEASE_FEED_KEY is the operator's
 # PUBLIC key (a PEM path or the bare base64 SPKI). The defaults are the live
@@ -255,7 +255,13 @@ pin_host() {
     if [[ -n "$SERVER_HOST" ]]; then
         printf '%s' "$SERVER_HOST"
     else
-        sed -n 's/^SERVER_HOST  *?= *//p' "$ROOT/Makefile" | head -1
+        # mmo/Makefile's default is LOCAL_HOST: this machine's address on its
+        # default route, worked out exactly as reachable_hint does, with
+        # 127.0.0.1 only when there is none.
+        local h
+        h="$(reachable_hint)"
+        [[ "$h" == play.example.net ]] && h=127.0.0.1
+        printf '%s' "$h"
     fi
 }
 
@@ -381,7 +387,7 @@ build_host() {  # build_host <host>
         # any other), compare it with the revision this APK was built at, and
         # if it is behind fetch the one .apk the channel lists, prove it
         # against the signed inventory, and hand it to the installer
-        # (mmo/FEED.md, "the android channel"). The update must be signed by
+        # (mmo/docs/FEED.md, "the android channel"). The update must be signed by
         # the same key as the installed app: the release key, never the
         # debug one (Makefile.android, "the release key").
         #

@@ -5,7 +5,7 @@
  * table -- both of them answers no cartridge can give, so both are frozen
  * here for the fill that runs on a player's machine.
  *
- * The donors are mmo/MOVE_ANIMS, which carries the reason for each by hand.
+ * The donors are mmo/data/MOVE_ANIMS, which carries the reason for each by hand.
  * The counts are the changes Gen 5 made to moves both games have; the fill
  * refuses whole if it measures a different number, because a count that
  * moves is a decode that moved. */

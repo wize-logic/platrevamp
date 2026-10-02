@@ -5,7 +5,7 @@
 # The first check is the live one and it is the point of the file: species,
 # moves, items, maps, flags, walked in the engine's constant lists and in the
 # codegen renders the server compiles, with every disagreement either matching a
-# row in mmo/TABLES or failing by name. Neither half can do this for itself --
+# row in mmo/data/TABLES or failing by name. Neither half can do this for itself --
 # each round-trips its own numbering happily, which is how the item map spent
 # four phases translating ids that were already the same number.
 #
@@ -42,7 +42,7 @@ else
     if grep -q '^tablediff: SKIP' "$tmp/live"; then
         sed -n '1p' "$tmp/live"
     else
-        say 1 "the engine's tables and the server's registries agree where mmo/TABLES says they do"
+        say 1 "the engine's tables and the server's registries agree where mmo/data/TABLES says they do"
         cat "$tmp/live"
         exit 1
     fi
@@ -55,7 +55,7 @@ MMO="$tmp/repo/mmo"
 
 mk() {
     rm -rf "$tmp/repo"
-    mkdir -p "$tmp/engine/generated" "$MMO/src" \
+    mkdir -p "$tmp/engine/generated" "$MMO/src" "$MMO/data" \
         "$SERVER/pokemon/kotlin/de/fiereu/platrevamp/pokemon/generated" \
         "$SERVER/moves/kotlin/de/fiereu/platrevamp/moves/generated" \
         "$SERVER/item/kotlin/de/fiereu/platrevamp/items/generated" \
@@ -79,7 +79,7 @@ mk() {
         >"$SERVER/maps/kotlin/de/fiereu/platrevamp/maps/generated/GeneratedMaps.kt"
 
     echo '    1, /* potion */' >"$MMO/src/idmap_items.gen.h"
-    echo 'flags  absent all  the story generator reads the GBA decomps only' >"$MMO/TABLES"
+    echo 'flags  absent all  the story generator reads the GBA decomps only' >"$MMO/data/TABLES"
 }
 
 run() {
@@ -133,7 +133,7 @@ fi
 # 6. A gap that has closed but is still written down. A ledger that only ever
 #    grows is how a fixed divergence stays "known" forever.
 mk
-echo 'species  missing  2  beta has no server side' >>"$MMO/TABLES"
+echo 'species  missing  2  beta has no server side' >>"$MMO/data/TABLES"
 if run; then
     say 1 "a declared gap that no longer exists fails as stale"
     cat "$tmp/out"

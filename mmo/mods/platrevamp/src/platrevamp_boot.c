@@ -5372,7 +5372,7 @@ static void finish_seat(FieldSystem *fs);
  * A position correction, waiting for a frame in which obeying it is safe.
  *
  * This is the game client's own shape, ported from its movement controller
- * (`NV0` / `FL1` in the 31914 tree; see mmo/ORIGINS.md). There, a server
+ * (`NV0` / `FL1` in the 31914 tree; see mmo/docs/ORIGINS.md). There, a server
  * position for an entity is never applied where it arrives: `AX1` appends it
  * to that entity's queue, `I6` takes at most one item a frame, and only while
  * `bj1()` says the entity is free -- not mid-step, not interpolating, and a

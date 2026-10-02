@@ -51,7 +51,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/tools/engine_pipeline.sh"
 
-engine=${ENGINE:-$HOME/decomp/pokeplatinum}
+engine=${ENGINE:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 manifest=$root/ENGINE_SURFACE
 commit_file=
 mode=
@@ -72,6 +72,15 @@ if [ -z "$mode" ]; then
     echo "engine_surface: one of --check or --update is required" >&2
     exit 2
 fi
+# The engine's git history is the decompilation's. In this repo engine/ is the
+# port with the decompilation linked in (tools/engine_overlay.py), so its git
+# answers are PlatRevamp's; ask the checkout engine/src really lives in instead.
+egit() {
+    _eg=$engine
+    if [ -L "$engine/src" ]; then _eg=$(cd "$engine/src" && pwd -P)/..; fi
+    git -C "$_eg" "$@"
+}
+
 # --root can move after the default was computed, so resolve this late.
 [ -n "$commit_file" ] || commit_file=$root/ENGINE_COMMIT
 
@@ -130,16 +139,16 @@ surface_hash() {
 #     forwards PC_MODS / PC_MODS_DIR into these; a pin that does not include
 #     them is a pin that cannot serve a package.
 required_paths() {
-    echo "pc/Makefile"
-    echo "pc/stubs.list"
-    echo "tools/armrec/strip_asm.py"
-    echo "pc/src/pc_modfs.c"
-    echo "pc/include/pc_modfs.h"
+    # The port itself (pc/, tools/armrec/ ...) is tracked beside the client in
+    # this repo, so a change there and the client change that needs it are one
+    # commit and nothing about them can drift. What can drift is the
+    # decompilation under it, and that is all the manifest covers.
     echo "src/narc.c"
     echo "src/map_header.c"
     echo "src/overlay005/area_data.c"
     echo "src/overlay005/map_prop_material_shape.c"
-    find "$patches" -name '*.patch' | sed "s|^$patches/||; s|\.patch$||"
+    find "$patches" -name '*.patch' | sed "s|^$patches/||; s|\.patch$||" |
+        grep -vE '^(pc|3ds|tools/(armrec|nitromdl))/' || true
     for src in "$root"/mods/platrevamp/src/*.c; do
         [ -f "$src" ] || continue
         sed -n 's|^#include "\([^"]*\)".*|\1|p' "$src"
@@ -172,16 +181,22 @@ unresolved_includes() {
 
 manifest_paths() {
     [ -f "$manifest" ] || return 0
-    grep -vE '^[[:space:]]*(#|$)' "$manifest" | awk '{ print $2 }'
+    grep -vE '^[[:space:]]*(#|$)' "$manifest" | awk '{ print $2 }' | not_port
+}
+
+# The port's own paths, which this repo tracks and so never pins (see
+# required_paths). Filtered from both lists so an older manifest sheds them.
+not_port() {
+    grep -vE '^(pc|3ds|tools/(armrec|nitromdl))/|^tools/jsoncnv/convert\.py$|^tools/meson\.build$' || true
 }
 
 if [ "$mode" = update ]; then
-    head=$(git -C "$engine" rev-parse HEAD 2>/dev/null || true)
+    head=$(egit rev-parse HEAD 2>/dev/null || true)
     if [ -z "$head" ]; then
         echo "engine_surface: the engine at $engine has no git HEAD to pin" >&2
         exit 1
     fi
-    dirty=$(git -C "$engine" status --porcelain -- . 2>/dev/null | wc -l)
+    dirty=$(egit status --porcelain --untracked-files=no -- . 2>/dev/null | wc -l)
     if [ "$dirty" -gt 0 ]; then
         echo "engine_surface: the engine checkout is MID-EDIT ($dirty uncommitted file(s))." >&2
         echo "  A pin names a commit; what this build was verified against is not one." >&2
@@ -275,8 +290,8 @@ while read -r want path; do
     BASE-GONE) printf '  %-46s the engine own pc/patches diff no longer applies\n' "$path" ;;
     *) printf '  %-46s CHANGED\n' "$path" ;;
     esac
-    if [ -n "$pin" ] && git -C "$engine" cat-file -e "$pin" 2>/dev/null; then
-        git -C "$engine" log --oneline "$pin"..HEAD -- "$path" 2>/dev/null |
+    if [ -n "$pin" ] && egit cat-file -e "$pin" 2>/dev/null; then
+        egit log --oneline "$pin"..HEAD -- "$path" 2>/dev/null |
             head -4 | sed 's/^/        /'
     fi
 done <"$tmp/entries"

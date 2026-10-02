@@ -1,0 +1,32 @@
+--- a/subprojects/NitroSystem-071126.1/libraries/snd/src/sndarc.c
++++ b/subprojects/NitroSystem-071126.1/libraries/snd/src/sndarc.c
+@@ -86,7 +86,13 @@
+     if (!result) return;
+ 
+     FS_InitFile(&arc->file);
+-    result = FS_OpenFileFast(&arc->file, arc->fileId);
++    /* By path, not by file id. FS_OpenFileFast takes an id and reads the
++     * cartridge image directly; only FS_OpenFile consults the mod filesystem,
++     * so opening fast makes a replaced sound archive invisible and the game
++     * always plays the image's own. With nothing claiming the path the two are
++     * the same pair of calls (FS_OpenFile converts the path and calls
++     * FS_OpenFileFast), so a stock boot is unchanged. */
++    result = FS_OpenFile(&arc->file, filePath);
+     NNS_ASSERTMSG(result, "Cannot open file %s\n", filePath);
+     if (!result) return;
+ 
+@@ -115,7 +121,13 @@
+     if (!result) return FALSE;
+ 
+     FS_InitFile(&arc->file);
+-    result = FS_OpenFileFast(&arc->file, arc->fileId);
++    /* By path, not by file id. FS_OpenFileFast takes an id and reads the
++     * cartridge image directly; only FS_OpenFile consults the mod filesystem,
++     * so opening fast makes a replaced sound archive invisible and the game
++     * always plays the image's own. With nothing claiming the path the two are
++     * the same pair of calls (FS_OpenFile converts the path and calls
++     * FS_OpenFileFast), so a stock boot is unchanged. */
++    result = FS_OpenFile(&arc->file, filePath);
+     if (!result) return FALSE;
+ 
+     arc->file_open = TRUE;

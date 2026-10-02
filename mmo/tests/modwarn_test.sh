@@ -90,16 +90,40 @@ case "$template" in
     exit 1 ;;
 esac
 
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
-echo "the mod sources declare what they call:"
-for src in $srcs; do
-    base=$(basename "$src" .c)
+# The compiles are independent, so they run side by side: this was the longest
+# test in the suite at ~7 minutes one file at a time. Two cores stay free for
+# the machine and whatever runs beside it; MODWARN_JOBS overrides. Results are
+# read back in source order, so the report is the same whatever finished first.
+jobs=${MODWARN_JOBS:-$(( $(nproc 2>/dev/null || echo 3) - 2 ))}
+[ "$jobs" -ge 1 ] 2>/dev/null || jobs=1
+
+compile_one() {  # <index> <source>
+    local base line
+    base=$(basename "$2" .c)
     line=${template//$first_base/$base}
     # -w goes, or gcc keeps quiet under it; the two classes become errors.
     line=${line// -w / -Werror=implicit-function-declaration -Werror=implicit-int }
-    if eval "$line -o /dev/null" > "$log" 2>&1; then
+    eval "$line -o /dev/null" > "$work/$1.log" 2>&1
+    echo $? > "$work/$1.rc"
+}
+
+i=0
+for src in $srcs; do
+    i=$((i + 1))
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+    compile_one "$i" "$src" &
+done
+wait
+
+echo "the mod sources declare what they call:"
+i=0
+for src in $srcs; do
+    i=$((i + 1))
+    log="$work/$i.log"
+    if [ "$(cat "$work/$i.rc" 2>/dev/null)" = 0 ]; then
         ok "$(basename "$src")"
         continue
     fi

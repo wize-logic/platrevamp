@@ -628,9 +628,9 @@ object GameProtocol : Protocol() {
     // one that writes progression and the traffic runs the other way.
     //
     // The ids are free in both directions of *31914's* tables, not merely of this
-    // one: `mmo/SURFACES.md` records that retail reads s2c 06 and E0–EF as a
+    // one: `mmo/docs/SURFACES.md` records that retail reads s2c 06 and E0–EF as a
     // single entity-update family whose low nibble is a field mask, so a block up
-    // there would sit on one of those. `mmo/DIVERGENCE.md` carries the row.
+    // there would sit on one of those. `mmo/docs/DIVERGENCE.md` carries the row.
     bidi<ScriptStatePacket>(0xCBu, ScriptStatePacketCodec)
     c2s<ScriptWarpArrivedPacket>(0xCCu, ScriptWarpArrivedPacketCodec)
     c2s<ClientScriptOwnershipPacket>(0xCDu, ClientScriptOwnershipPacketCodec)
@@ -641,7 +641,7 @@ object GameProtocol : Protocol() {
     // C6, C7 and C9 are the only ids free in both directions of both tables that
     // are not in retail's E0–EF entity-update family. 31914 has no link battle at
     // all -- its PvP is one server-side simulation streamed to two presenters --
-    // so there is no retail shape to follow here. `mmo/DIVERGENCE.md` carries the
+    // so there is no retail shape to follow here. `mmo/docs/DIVERGENCE.md` carries the
     // row.
     s2c<LinkBattleOpenPacket>(0xC6u, LinkBattleOpenPacketCodec)
     bidi<LinkBattleDataPacket>(0xC7u, LinkBattleDataPacketCodec)
@@ -653,14 +653,14 @@ object GameProtocol : Protocol() {
     // in both tables, and outside retail's s2c 06 / E0-EF entity-update family. 31914 has no
     // contest of this kind: its own contest is a battle type on the battle wire, a server-run
     // scene streamed to a presenter, which is no more a specification here than its PvP was for a
-    // link battle. `mmo/DIVERGENCE.md` carries the row.
+    // link battle. `mmo/docs/DIVERGENCE.md` carries the row.
     c2s<ContestCommPacket>(0xC6u, ContestCommPacketCodec)
     s2c<ContestCommPacket>(0xCCu, ContestCommPacketCodec)
 
     // The last of the three, and the same rule again: 31914 has no Underground at all, so there is
     // no retail shape to follow. Pressing A on another player down there, and the conversation it
     // opens, are the engine's own -- this server is only the console that decides the pairing and
-    // the wire the two engines then talk over. `mmo/DIVERGENCE.md` carries the row.
+    // the wire the two engines then talk over. `mmo/docs/DIVERGENCE.md` carries the row.
     bidi<UndergroundTalkPacket>(0xC9u, UndergroundTalkPacketCodec)
 
     // A save file coming back online. c2s CA and s2c CE, which is the same split the registered
@@ -668,7 +668,7 @@ object GameProtocol : Protocol() {
     // tables any more, so the report takes an id 31914's c2s table leaves free and the answer one
     // its s2c table leaves free, and neither is in retail's s2c 06 / E0-EF entity-update family.
     // 31914 has no offline play at all -- its save IS the server's record -- so there is no retail
-    // shape to follow here. `mmo/DIVERGENCE.md` carries the row.
+    // shape to follow here. `mmo/docs/DIVERGENCE.md` carries the row.
     c2s<OfflineSaveReportPacket>(0xCAu, OfflineSaveReportPacketCodec)
     s2c<OfflineImportResultPacket>(0xCEu, OfflineImportResultPacketCodec)
     c2s<BagDeltaPacket>(0xDDu, BagDeltaPacketCodec)

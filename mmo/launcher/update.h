@@ -8,7 +8,7 @@
  * the signed inventory there; only when every download has proven itself is
  * anything moved into the install. A half-written install is therefore never
  * one the launcher would agree to run — the gate (feed.h) still stands behind
- * this and re-checks everything it starts. See mmo/FEED.md.
+ * this and re-checks everything it starts. See mmo/docs/FEED.md.
  */
 
 #ifndef PLATREVAMP_UPDATE_H

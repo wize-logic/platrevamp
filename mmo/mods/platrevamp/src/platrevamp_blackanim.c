@@ -5,7 +5,7 @@
  * cells over it, a cell animation for each moving part, and a multi-cell that
  * says which part sits where; the console composes those every frame and the
  * motion is mostly INSIDE the long multi-cell frames, where every part runs
- * its own sequence (mmo/ASSETS.md, "Black's loops"). A fill bakes eight
+ * its own sequence (mmo/docs/ASSETS.md, "Black's loops"). A fill bakes eight
  * samples of one period into a strip in pl_pokegra, which every reader of a
  * sheet can show; played as a loop, eight frames over seven seconds is a
  * slideshow. So the fill also copies the cartridge's own banks, decompressed,
@@ -16,7 +16,7 @@
  * same arithmetic NitroSystem's g2d does on the console, with the two things
  * a console does with OAM hardware done here by hand -- a double-size affine
  * OBJ sits half a size in from its stored corner, and the lower OBJ index is
- * in front (both measured 2026-08-31, mmo/ASSETS.md).
+ * in front (both measured 2026-08-31, mmo/docs/ASSETS.md).
  *
  * The placement of a face in its frame is the bake's rule, applied here over
  * the whole loop rather than the eight samples the fill wrote: the resting

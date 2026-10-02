@@ -187,7 +187,7 @@ internal constructor(
    *
    * It answers a boolean rather than the slot the decomp returns, because the only other thing that
    * slot is used for is buffering the monster's nickname into the line — and a buffered name has
-   * nowhere to go on this wire yet (`mmo/SCRIPTS.md`).
+   * nowhere to go on this wire yet (`mmo/docs/SCRIPTS.md`).
    */
   fun partyKnowsMove(moveId: Int): Boolean =
       characterId

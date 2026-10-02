@@ -168,7 +168,7 @@ def emit(pl: list, hg: list) -> str:
 def main(argv: list[str]) -> int:
     engine = Path(argv[1]) if len(argv) > 1 else None
     hgdir = Path(argv[2]) if len(argv) > 2 else None
-    out = Path(argv[3]) if len(argv) > 3 else MMO / "ITEM_ICONS"
+    out = Path(argv[3]) if len(argv) > 3 else MMO / "data" / "ITEM_ICONS"
 
     if engine is None:
         env = subprocess.run(["sh", "-c", 'echo "${ENGINE_DIR:-}"'],

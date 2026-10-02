@@ -3,9 +3,9 @@
 #
 # The `soundtrack` launcher key swaps the sound archive for one composed in
 # two passes out of the player's own Heart Gold or Black/White image: the
-# font pass (tools/soundfont.py, mmo/SOUNDFONTS) rewrites the instruments
+# font pass (tools/soundfont.py, mmo/data/SOUNDFONTS) rewrites the instruments
 # Platinum's music banks play through, then the track pass
-# (tools/soundtrack.py, mmo/SOUNDTRACKS) replaces each mapped track with
+# (tools/soundtrack.py, mmo/data/SOUNDTRACKS) replaces each mapped track with
 # the other game's own rendition. The static half holds the pieces
 # together: the two maps, the two tools, the packages, the launcher key
 # and the engine patches that let a field track own its bank. The live
@@ -30,8 +30,8 @@ ROOT=${1:?usage: soundtrack_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-MAP="$ROOT/SOUNDTRACKS"
-FONTMAP="$ROOT/SOUNDFONTS"
+MAP="$ROOT/data/SOUNDTRACKS"
+FONTMAP="$ROOT/data/SOUNDFONTS"
 TOOL="$ROOT/tools/soundtrack.py"
 FONTTOOL="$ROOT/tools/soundfont.py"
 PLAN="$ROOT/launcher/launch_plan.c"
@@ -202,8 +202,8 @@ done
 # import tests already read; SKIPs when a piece is missing.
 LAUNCH="$BUILD/platrevamp-launch"
 PT_SRC="${PLATREVAMP_SOUND_PT:-$ENGINE/build/rom/res/sound/pl_sound_data.sdat}"
-HG_SRC="${PLATREVAMP_SOUND_HG:-$ENGINE/../pokeheartgold/files/data/sound/gs_sound_data.sdat}"
-BW_SRC="${PLATREVAMP_SOUND_BW:-$ENGINE/../pokeblack/baserom.nds}"
+HG_SRC="${PLATREVAMP_SOUND_HG:-${DECOMP_DIR:-$HOME/decomp}/pokeheartgold/files/data/sound/gs_sound_data.sdat}"
+BW_SRC="${PLATREVAMP_SOUND_BW:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
 PYPKG="$ROOT/mods/sound_hg_bw/replace/data/sound/pl_sound_data.sdat"
 if [ ! -x "$LAUNCH" ] || [ ! -f "$PT_SRC" ] || [ ! -f "$HG_SRC" ] \
    || [ ! -f "$BW_SRC" ] || [ ! -f "$PYPKG" ] || [ -z "$FUSED" ]; then

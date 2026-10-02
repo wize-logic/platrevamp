@@ -3,7 +3,7 @@
  *
  * origin: decomp | pokeheartgold include/application/pokegear/map/
  * pokegear_map_internal.h, phone/phone_internal.h, gear_phone.h.
- * GPLv3 beside our AGPLv3, marked `decomp` in mmo/ORIGINS.md.
+ * GPLv3 beside our AGPLv3, marked `decomp` in mmo/docs/ORIGINS.md.
  *
  * The tables themselves are platrevamp_pokegear_tables.c, which
  * mmo/tools/pokegear_tables.py writes from the decompilation.

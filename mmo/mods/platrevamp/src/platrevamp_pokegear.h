@@ -6,7 +6,7 @@
  * pokegear_apps.h, constants/pokegear_card.h and unk_02092BE8.h (PokegearArgs),
  * carried onto pokeplatinum's own 2D services (BgConfig, PaletteData,
  * SpriteSystem, MessageLoader, StringTemplate). GPLv3 beside our AGPLv3;
- * the region is marked `decomp` in mmo/ORIGINS.md.
+ * the region is marked `decomp` in mmo/docs/ORIGINS.md.
  *
  * WHY A HEARTGOLD PROGRAM AND NOT THIS ENGINE'S. The device is Johto's own:
  * its cards, its skins, its clock and its map are drawn from the cartridge
@@ -48,7 +48,7 @@
 #define POKEGEAR_HEAP_SIZE      0x32000
 #define POKEGEAR_CARD_HEAP      HEAP_ID_52
 
-/* A ported map's header is 594 + its own HeartGold id (mmo/MAPS). */
+/* A ported map's header is 594 + its own HeartGold id (mmo/data/MAPS). */
 #define POKEGEAR_PORTED_FIRST   594
 #define POKEGEAR_HG_MAPS        541
 

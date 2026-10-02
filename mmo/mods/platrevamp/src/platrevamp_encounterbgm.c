@@ -4,7 +4,7 @@
  * A trainer's eyes meeting yours plays a track this game chooses off the
  * class byte in `trdata`. That byte is the class a carried trainer is DRAWN
  * as, and for 103 of them it is a stand-in -- Johto has classes this game has
- * no drawing of, and mmo/TRAINER_CLASS puts those trainers in a plain one so
+ * no drawing of, and mmo/data/TRAINER_CLASS puts those trainers in a plain one so
  * they can be seen at all. Choosing the music off the same byte made the
  * stand-in audible: a Kanto trainer announced by whatever this game gives the
  * class they were parked in.

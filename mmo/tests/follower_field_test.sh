@@ -260,7 +260,7 @@ fi
 #
 # A new game stands in the bedroom, which is indoors, and a Steelix is large by
 # its own cartridge's tp_param. The follow mode that refuses it is ours for a
-# map of this game (mmo/DIVERGENCE.md), because Platinum's map headers carry no
+# map of this game (mmo/docs/DIVERGENCE.md), because Platinum's map headers carry no
 # follow mode for HeartGold's to be ported into.
 if grep -q 'no follower (this map takes none' "$tmp/steel.log"; then
     ok "a large follower is refused indoors, by name"

@@ -20,7 +20,7 @@
  * client reads its Pokemon graphics out of the GBA ROMs a player supplies —
  * it ships offset tables for nine FireRed and Emerald builds and no Pokemon
  * art of its own — so it draws fewer species than this engine does, not more.
- * mmo/ASSETS.md is the register.
+ * mmo/docs/ASSETS.md is the register.
  *
  * SO THIS REFUSES, AND THE ENGINE ONLY CLAMPS. Its icon path bounds the species
  * and says nothing: PokeIconSpriteIndex clamps anything past the national dex to

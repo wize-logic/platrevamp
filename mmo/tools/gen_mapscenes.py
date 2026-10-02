@@ -31,7 +31,7 @@ under a different flag, so the evaluation putting exactly one of them there is
 its own confirmation.
 
 THE WORLD IT RUNS IN. A save whose story has been CLEARED: std_init's
-new-game flags, then every variable and flag mmo/STORYEND says the story
+new-game flags, then every variable and flag mmo/data/STORYEND says the story
 leaves behind (tools/gen_storyend.py reads them out of the scripts; the
 owner's word of 2026-09-02 is that a visitor's Johto and Kanto exist as if
 the story were over), every badge held, and still no phone book, no party,
@@ -49,7 +49,7 @@ never played, and the register's MAPWALLS rows were the hand that moved the
 story's walls out of the way; most of those rows are this table's now.)
 
 WHAT THIS IS NOT. It is not a script translator and it does not pretend to be
-one: `mmo/MAPFORMATS.md` prices that and refuses it. It is an interpreter for
+one: `mmo/docs/MAPFORMATS.md` prices that and refuses it. It is an interpreter for
 the arrival-script vocabulary and nothing else -- flags, variables, the branch
 and call forms, the reads above, and the two commands that hide or create a
 person by number (`HidePerson`, `ShowPerson`). A map whose arrival script does
@@ -377,7 +377,7 @@ class StdBanks:
 
 def main(argv: list[str]) -> int:
     hg = Path(argv[1]) if len(argv) > 1 else decomp_dir("pokeheartgold")
-    out = Path(argv[2]) if len(argv) > 2 else MMO / "MAPSCENES"
+    out = Path(argv[2]) if len(argv) > 2 else MMO / "data" / "MAPSCENES"
     if hg is None:
         die("need a heartgold checkout; pass one or set DECOMP_DIR")
     ids = {}
@@ -425,8 +425,8 @@ def main(argv: list[str]) -> int:
         run(ibank, istart, fresh, std)
     except Unsupported as exc:
         die("std_init did not evaluate: %s" % exc)
-    # THEN THE STORY, CLEARED: mmo/STORYEND, on top of the new game.
-    storyend = Path(argv[3]) if len(argv) > 3 else MMO / "STORYEND"
+    # THEN THE STORY, CLEARED: mmo/data/STORYEND, on top of the new game.
+    storyend = Path(argv[3]) if len(argv) > 3 else MMO / "data" / "STORYEND"
     if not storyend.is_file():
         die("no %s; run tools/gen_storyend.py" % storyend)
     end_vars, end_flags = 0, 0
@@ -521,7 +521,7 @@ def main(argv: list[str]) -> int:
         "#",
         "# Which of a HeartGold map's people its own arrival script leaves",
         "# HIDDEN when it runs on a save whose story has been cleared:",
-        "# std_init's new game, then every variable and flag mmo/STORYEND",
+        "# std_init's new game, then every variable and flag mmo/data/STORYEND",
         "# says the story leaves behind, every badge held, and no phone",
         "# book, no party, no clock. The generator lists every read it",
         "# answers.",
@@ -538,7 +538,7 @@ def main(argv: list[str]) -> int:
         "# `?` is a map whose arrival script does something this does not",
         "# evaluate -- a scene on the doorstep, a warp, a read nobody has",
         "# named. It is not a guess and not a translation -- see the refusal",
-        "# in mmo/MAPFORMATS.md -- so a port of such a map carries only the",
+        "# in mmo/docs/MAPFORMATS.md -- so a port of such a map carries only the",
         "# people no flag hides at all, and says so.",
         "#",
         "# %d maps evaluated, %d written down as unevaluated."

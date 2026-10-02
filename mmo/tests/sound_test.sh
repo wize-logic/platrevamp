@@ -23,7 +23,7 @@ ROOT=${1:?usage: sound_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 MIXER="$ROOT/mods/platrevamp/src/platrevamp_mixer.c"
 PLAN="$ROOT/launcher/launch_plan.c"
 PATCH="$ROOT/mods/platrevamp/patches/src/sound.c.patch"

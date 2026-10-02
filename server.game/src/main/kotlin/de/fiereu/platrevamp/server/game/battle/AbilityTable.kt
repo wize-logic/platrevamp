@@ -22,7 +22,7 @@ import de.fiereu.platrevamp.typechart.TypeChart
  * system each one is waiting on rather than left to look implemented: there is no weather, no
  * status condition, no held item, no healing, no switching mid-turn, no turn counter and no ally,
  * so Chlorophyll, Guts, Unburden, Regenerator, Speed Boost, Intimidate and their kin have nothing
- * to act on. `mmo/TABLES` carries the same split.
+ * to act on. `mmo/data/TABLES` carries the same split.
  *
  * The numbers are the games' own: a multiplier written as a numerator over a denominator and
  * applied by integer arithmetic in the order the damage formula applies it, because a float would

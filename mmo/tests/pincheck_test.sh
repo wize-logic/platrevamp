@@ -25,7 +25,7 @@
 set -eu
 
 ROOT=${1:?usage: pincheck_test.sh <mmo-root> <engine-dir>}
-ENGINE=${2:-$HOME/decomp/pokeplatinum}
+ENGINE=${2:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 
 SURFACE="$ROOT/tools/engine_surface.sh"
 SITES="$ROOT/tools/patch_sites.py"
@@ -191,7 +191,10 @@ else
     say 1 "a freshly written manifest checks clean"
     cat "$tmp/out"
 fi
-head=$(git -C "$ENGINE" rev-parse HEAD)
+# The engine's commit is its decompilation's (engine/src links into it).
+egitdir=$ENGINE
+[ -L "$ENGINE/src" ] && egitdir=$(cd "$ENGINE/src" && pwd -P)/..
+head=$(git -C "$egitdir" rev-parse HEAD)
 written=$(grep -vE '^[[:space:]]*(#|$)' "$C" | head -1 | tr -d '[:space:]')
 if [ "$written" = "$head" ]; then
     say 0 "--update writes the engine's HEAD as the pin"

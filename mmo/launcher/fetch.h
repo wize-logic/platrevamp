@@ -9,7 +9,7 @@
  * operator's certificate, verified against the roots compiled in (tls.h) --
  * and a channel that can live behind any proxy that insists on it. Plain
  * http still works, for a tester's server on a laptop. Every failure here is
- * a one-line reason a player or an operator can act on. See mmo/FEED.md.
+ * a one-line reason a player or an operator can act on. See mmo/docs/FEED.md.
  */
 
 #ifndef PLATREVAMP_FETCH_H

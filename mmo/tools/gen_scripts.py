@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the table that turns a HeartGold script command into this game's.
 
-`mmo/MAPFORMATS.md` refused scripts for years, and the refusal was exact about
+`mmo/docs/MAPFORMATS.md` refused scripts for years, and the refusal was exact about
 why: 853 renumbered opcodes with "no oracle at either end". A ported map that
 guessed at one would run and do the wrong thing, which is the same failure as a
 tile that lies about its walls.
@@ -54,7 +54,7 @@ HG_TABLE = "src/data/fieldmap/script_cmd_table.h"
 # The movement actions an ApplyMovement block is made of are their own table,
 # renumbered between the games the same way the commands were, and named the
 # same way twice: both trees' movement.inc spell the SAME macro names around
-# each game's own constant. The pairing is written to mmo/MOVEACT and
+# each game's own constant. The pairing is written to mmo/data/MOVEACT and
 # tools/portscript.py rewrites every carried block through it.
 HG_MOVES = "asm/macros/movement.inc"
 HG_MOVE_CONSTS = "include/constants/movements.h"
@@ -424,7 +424,7 @@ def move_pairs(hg: Path, pl: Path) -> list[tuple[int, int, str]]:
 def main(argv: list[str]) -> int:
     hg = Path(argv[1]) if len(argv) > 1 else decomp_dir("pokeheartgold")
     pl = Path(argv[2]) if len(argv) > 2 else decomp_dir("pokeplatinum")
-    out = Path(argv[3]) if len(argv) > 3 else MMO / "SCRCMD"
+    out = Path(argv[3]) if len(argv) > 3 else MMO / "data" / "SCRCMD"
     if hg is None or pl is None:
         die("need both checkouts; pass them or set DECOMP_DIR")
 

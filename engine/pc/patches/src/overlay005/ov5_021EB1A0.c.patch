@@ -1,0 +1,284 @@
+--- a/src/overlay005/ov5_021EB1A0.c
++++ b/src/overlay005/ov5_021EB1A0.c
+@@ -21,6 +21,11 @@
+ #include "math_util.h"
+ #include "overworld_anim_manager.h"
+ 
++/* pc port: a person's walk cycle keeps its frame rate at PC_FIELD_HZ=60 by
++ * advancing half as far a tick; every advance in this file is a sprite's
++ * (pc/src/pc_tick.c). */
++extern int pc_tick_scale(void);
++
+ typedef struct {
+     s16 unk_00;
+     s8 unk_02;
+@@ -300,7 +305,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     }
+ 
+     ov5_021EDEB4(mapObj, v3);
+@@ -331,7 +336,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) / 2));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) / 2)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -345,7 +350,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, (FX32_ONE));
++        Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -359,7 +364,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) * 2));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) * 2)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -373,7 +378,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) * 4));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) * 4)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -403,7 +408,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_00]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_00]) / pc_tick_scale());
+         param2->unk_00++;
+ 
+         if (v1[param2->unk_00] == 0) {
+@@ -435,7 +440,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_00]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_00]) / pc_tick_scale());
+         param2->unk_00++;
+ 
+         if (v1[param2->unk_00] == 0) {
+@@ -471,7 +476,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_00]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_00]) / pc_tick_scale());
+ 
+         param2->unk_00++;
+         if (v1[param2->unk_00] == 0) {
+@@ -545,7 +550,7 @@
+         Billboard_SetAnimFrameNum(param1, 0);
+     }
+ 
+-    Billboard_AdvanceAnim(param1, (FX32_ONE));
++    Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+ }
+ 
+ static void (*const Unk_ov5_021FF420[])(MapObject *, Billboard *, UnkStruct_ov5_021EB2EC *, int) = {
+@@ -636,7 +641,7 @@
+         v2->unk_02--;
+         Billboard_AdvanceAnim(v3, 0);
+     } else {
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+         v2->unk_01++;
+ 
+         if (v2->unk_01 >= 32) {
+@@ -704,7 +709,7 @@
+             Billboard_SetAnimFrameNum(v3, 0);
+         }
+ 
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     } break;
+     }
+ 
+@@ -834,7 +839,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) / 2));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) / 2)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -851,7 +856,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, (FX32_ONE));
++        Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -867,7 +872,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) * 2));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) * 2)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -883,7 +888,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) * 4));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) * 4)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -914,7 +919,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_01]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_01]) / pc_tick_scale());
+         param2->unk_01++;
+ 
+         if (v1[param2->unk_01] == 0) {
+@@ -947,7 +952,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_01]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_01]) / pc_tick_scale());
+         param2->unk_01++;
+ 
+         if (v1[param2->unk_01] == 0) {
+@@ -984,7 +989,7 @@
+             0
+         };
+ 
+-        Billboard_AdvanceAnim(param1, v1[param2->unk_01]);
++        Billboard_AdvanceAnim(param1, (v1[param2->unk_01]) / pc_tick_scale());
+         param2->unk_01++;
+ 
+         if (v1[param2->unk_01] == 0) {
+@@ -1007,7 +1012,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, (FX32_ONE));
++        Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -1076,7 +1081,7 @@
+         Billboard_SetAnimFrameNum(param1, 0);
+         param2->unk_03_0 = 0;
+     } else {
+-        Billboard_AdvanceAnim(param1, (FX32_ONE));
++        Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -1096,7 +1101,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, ((FX32_ONE) / 2));
++        Billboard_AdvanceAnim(param1, (((FX32_ONE) / 2)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -1116,7 +1121,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(param1, (FX32_ONE));
++        Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+     }
+ }
+ 
+@@ -1201,7 +1206,7 @@
+         Billboard_SetAnimFrameNum(param1, 0);
+     }
+ 
+-    Billboard_AdvanceAnim(param1, (FX32_ONE));
++    Billboard_AdvanceAnim(param1, ((FX32_ONE)) / pc_tick_scale());
+ }
+ 
+ static void ov5_021EC260(MapObject *mapObj, Billboard *param1, UnkStruct_ov5_021EBA0C *param2, int param3)
+@@ -1362,7 +1367,7 @@
+         Billboard_SetAnimFrameNum(v2, 0);
+     }
+ 
+-    Billboard_AdvanceAnim(v2, (FX32_ONE));
++    Billboard_AdvanceAnim(v2, ((FX32_ONE)) / pc_tick_scale());
+ 
+     ov5_021EDEB4(mapObj, v2);
+     ov5_021EC6C0(mapObj, v2);
+@@ -1394,7 +1399,7 @@
+             Billboard_SetAnimFrameNum(v3, 0);
+         }
+ 
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+         break;
+     default:
+         if (Billboard_GetAnimNum(v3) != 0) {
+@@ -1402,7 +1407,7 @@
+             Billboard_SetAnimFrameNum(v3, 0);
+         }
+ 
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     }
+ 
+     v2->unk_00 = v0;
+@@ -1436,7 +1441,7 @@
+         Billboard_SetAnimFrameNum(v3, 0);
+     }
+ 
+-    Billboard_AdvanceAnim(v3, (FX32_ONE));
++    Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     ov5_021EDEB4(mapObj, v3);
+     ov5_021EC6C0(mapObj, v3);
+ 
+@@ -1473,7 +1478,7 @@
+         Billboard_SetAnimFrameNum(v3, 0);
+     }
+ 
+-    Billboard_AdvanceAnim(v3, (FX32_ONE));
++    Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+ 
+     v2->unk_00 = v0;
+     v2->unk_02 = v1;
+@@ -1701,7 +1706,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     }
+ 
+     ov5_021EDEB4(mapObj, v3);
+@@ -1775,7 +1780,7 @@
+     }
+ 
+     if (ov5_021ECD38(mapObj) == 0) {
+-        Billboard_AdvanceAnim(v3, (FX32_ONE));
++        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+     }
+ 
+     {

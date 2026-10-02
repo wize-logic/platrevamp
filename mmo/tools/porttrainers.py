@@ -44,7 +44,7 @@ WHAT CROSSES, AND THE FOUR THINGS THAT SAY IT MAY:
              bank 618 here.
 
 WHAT IT COSTS. A trainer whose class this game has no drawing of keeps its
-trainer and loses its class -- see mmo/TRAINER_CLASS, and mmo/MAPFORMATS.md for
+trainer and loses its class -- see mmo/data/TRAINER_CLASS, and mmo/docs/MAPFORMATS.md for
 what that looks like on the screen.
 """
 
@@ -78,7 +78,7 @@ DST_MSG_LINES = 617          # TEXT_BANK_NPC_TRAINER_MESSAGES
 # (five members at class * 5: character sheet, palette, cell bank, animation
 # bank, scan sheet -- HeartGold's a/0/5/8 is the same five in the same
 # order, member for member the same sizes), its class-name bank, its gender
-# table and its prize table. mmo/TRAINER_CLASS marks the classes this game
+# table and its prize table. mmo/data/TRAINER_CLASS marks the classes this game
 # has no drawing of `appended` at 105 and up, and every one of them crosses
 # here whether or not a carried trainer wears it, because the archive and
 # the bank take no holes: the pictures and the name go into the archives,
@@ -135,7 +135,7 @@ def die(msg: str) -> None:
 
 
 def load_classes(path: Path) -> dict[int, tuple]:
-    """mmo/TRAINER_CLASS: HeartGold class -> what this port makes of it.
+    """mmo/data/TRAINER_CLASS: HeartGold class -> what this port makes of it.
 
     (this game's class, how it was chosen, HeartGold's name for it, the
     track HeartGold plays when one of them sees you -- in Johto, then in
@@ -266,7 +266,7 @@ def widen_battle_scripts(member: bytes, last_trainer: int) -> bytes:
 
 def carry_classes(src, dst, classes: dict, decode_bank, s_msg, d_msg,
                   out: "Carried") -> None:
-    """Every `appended` class of mmo/TRAINER_CLASS, into this game's archives.
+    """Every `appended` class of mmo/data/TRAINER_CLASS, into this game's archives.
 
     Contiguous from PL_CLASS_COUNT in the table's own order, all of them,
     whatever the trainers of this run wear: an archive appended with a hole
@@ -279,7 +279,7 @@ def carry_classes(src, dst, classes: dict, decode_bank, s_msg, d_msg,
         return
     ids = [r[0] for r in rows]
     if ids != list(range(PL_CLASS_COUNT, PL_CLASS_COUNT + len(ids))):
-        die("mmo/TRAINER_CLASS appends classes %d..%d with a hole or a start "
+        die("mmo/data/TRAINER_CLASS appends classes %d..%d with a hole or a start "
             "past %d; regenerate it" % (ids[0], ids[-1], PL_CLASS_COUNT))
     s_gfx = src(SRC_TRFGRA)
     d_gfx = dst(DST_TRFGRA)
@@ -390,7 +390,7 @@ def carry(src, dst, want: list[int], classes: dict[int, tuple[int, str, str]],
                 % (t, len(header), TRDATA_RECORD))
         row = classes.get(header[TRDATA_CLASS])
         if row is None:
-            die("HeartGold class %d has no row in mmo/TRAINER_CLASS; "
+            die("HeartGold class %d has no row in mmo/data/TRAINER_CLASS; "
                 "regenerate it" % header[TRDATA_CLASS])
         out.source_class[at] = header[TRDATA_CLASS]
         header[TRDATA_CLASS] = row[0]

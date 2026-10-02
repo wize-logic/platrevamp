@@ -1,0 +1,20 @@
+--- a/src/unk_02094EDC.c
++++ b/src/unk_02094EDC.c
+@@ -30,6 +30,7 @@
+ 
+ #include "res/text/bank/contest_effects.h"
+ #include "res/text/bank/contest_text.h"
++#include "pc_sprite_mirror.h"
+ 
+ const UnkStruct_020F568C Unk_020F568C[CONTEST_EFFECT_MAX] = {
+     [CONTEST_EFFECT_NONE] = {
+@@ -681,6 +682,9 @@
+     }
+ 
+     v1 = PokemonSpriteManager_CreateSprite(param0, &v0, param6, param7 + v2, param8, param1, NULL, NULL);
++    if (pokemonSpriteData != NULL) {
++        pc_sprite_mirror_set(v1, pokemonSpriteData->tiles);
++    }
+     return v1;
+ }
+ 

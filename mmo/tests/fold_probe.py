@@ -14,7 +14,7 @@ variable with 1, jump when equal, one message either side -- and asks which
 message came out. `mmo/tests/mapformat_test.sh` runs it.
 
 The movement clamp rides the same footing. An ApplyMovement's block crosses
-through mmo/MOVEACT, and the claim there is threefold: a paired action keeps
+through mmo/data/MOVEACT, and the claim there is threefold: a paired action keeps
 its number and its count, one of the source's eight leaps past the table
 lands as this game's own jumps (portscript.MOVE_LOWER), and an action the
 source's own 113-row table does not have refuses the entry rather than
@@ -31,7 +31,7 @@ import sys
 sys.path.insert(0, sys.argv[1] + "/tools")
 import portscript
 from pathlib import Path
-tab = portscript.load_table(Path(sys.argv[1]) / "SCRCMD")
+tab = portscript.load_table(Path(sys.argv[1]) / "data" / "SCRCMD")
 by = {c.hg_name: c for c in tab.values()}
 # One entry: compare a story variable with 1, jump when equal, and two
 # messages -- the shape every talking person in Johto has.

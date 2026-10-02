@@ -1,0 +1,41 @@
+--- a/src/pokemon_sprite.c
++++ b/src/pokemon_sprite.c
+@@ -12,6 +12,7 @@
+ #include "pokemon_sprite.h"
+ 
+ #include "res/pokemon/pl_otherpoke.naix"
++#include "pc_sprite_mirror.h"
+ 
+ #define MAX_SPINDA_SPOTS       4
+ #define SPINDA_SPOT_COORDS_END 0xFF
+@@ -567,6 +568,10 @@
+ 
+ void PokemonSpriteManager_Free(PokemonSpriteManager *monSpriteMan)
+ {
++    for (int i = 0; i < MAX_MON_SPRITES; i++) {
++        pc_sprite_mirror_forget(&monSpriteMan->sprites[i]);
++    }
++
+     Heap_Free(monSpriteMan->charRawData);
+     Heap_Free(monSpriteMan->plttRawData);
+     Heap_Free(monSpriteMan->plttRawDataUnfaded);
+@@ -657,6 +662,7 @@
+ void PokemonSprite_Delete(PokemonSprite *monSprite)
+ {
+     monSprite->active = FALSE;
++    pc_sprite_mirror_forget(monSprite);
+ }
+ 
+ void PokemonSpriteManager_DeleteAll(PokemonSpriteManager *monSpriteMan)
+@@ -1416,6 +1422,11 @@
+                 }
+             }
+ 
++            /* pc port: the battle's OBJ image of this sprite, which every
++             * script copy is built from, follows the sheet just buffered
++             * (pc/src/pc_sprite_mirror.c). */
++            pc_sprite_mirror_refresh(&monSpriteMan->sprites[i], rawCharData);
++
+             Heap_Free(ncgrFile);
+         }
+     }

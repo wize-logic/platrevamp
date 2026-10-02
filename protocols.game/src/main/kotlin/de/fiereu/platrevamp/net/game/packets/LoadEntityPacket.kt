@@ -29,7 +29,7 @@ data class LoadEntityPacket(
      * of the field. Sent behind a flag bit of this server's own (0x20, and last, so a retail packet
      * still decodes byte for byte) and defaulted to the picture retail would have drawn -- the
      * ordinary form, the male coat, not shiny -- so a client that ignores the bit is not wrong,
-     * only less specific. See mmo/DIVERGENCE.md.
+     * only less specific. See mmo/docs/DIVERGENCE.md.
      */
     val followerForm: Int = 0,
     val followerFemale: Boolean = false,

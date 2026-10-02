@@ -58,7 +58,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="${ENGINE_DIR:-$HOME/decomp/pokeplatinum}"
+ENGINE="${ENGINE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/engine}"
 FUSED="$ROOT/build/fused"
 TARGET="$FUSED/pokeplatinum"
 VIEWER="$ROOT/build/platrevamp-view"

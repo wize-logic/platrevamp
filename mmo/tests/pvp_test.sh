@@ -21,7 +21,7 @@ set -eu
 
 ROOT=${1:?usage: pvp_test.sh <mmo-root>}
 
-DOC="$ROOT/PVP.md"
+DOC="$ROOT/docs/PVP.md"
 PROTO="$ROOT/../protocols.game/src/main/kotlin/de/fiereu/platrevamp/net/game/GameProtocol.kt"
 
 for f in "$DOC" "$PROTO"; do

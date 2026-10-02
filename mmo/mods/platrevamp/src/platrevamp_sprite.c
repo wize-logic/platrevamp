@@ -390,7 +390,7 @@ int platrevamp_sprite_undrawable(unsigned species)
 
 /* The same question as an answer, for the two sprite-template builders. Species
  * 494 computes member 2964 of an archive with 2964, and the read after it is
- * guarded by one assertion this port used to discard (mmo/ASSETS.md). That was
+ * guarded by one assertion this port used to discard (mmo/docs/ASSETS.md). That was
  * unreachable while the two halves stopped at the same species; the server's
  * table now names 649, so a monster the archive has no sheet for can be sitting
  * in a box. The placeholder the icon path has always used for the same case is

@@ -123,7 +123,7 @@ sums="${sum_win:-}${sum_lin:-}${sum_dro:-}${sum_oth:-}"
 # Two update promises, each the truth of its host: the desktop launcher
 # rewrites its install every Play; the app fetches the new APK out of the same
 # signed channel and asks the phone's package installer to put it in place,
-# which is a confirmation the player taps (mmo/FEED.md, "the android channel").
+# which is a confirmation the player taps (mmo/docs/FEED.md, "the android channel").
 note=''
 [ "$desktop" = 1 ] && note='Unzip it anywhere and run it. Nothing to set up, and it
 updates itself every time you press Play.'

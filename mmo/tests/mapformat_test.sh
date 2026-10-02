@@ -39,14 +39,14 @@ set -eu
 
 ROOT=${1:?usage: mapformat_test.sh <mmo-root> [engine-dir]}
 REPO=$(CDPATH= cd -- "$ROOT/.." && pwd)
-ENGINE=${2:-${ENGINE_DIR:-$HOME/decomp/pokeplatinum}}
-SRC5="${PLATREVAMP_GEN5_ROM:-$ENGINE/../pokeblack/baserom.nds}"
+ENGINE=${2:-${ENGINE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/engine}}
+SRC5="${PLATREVAMP_GEN5_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
 # The Gen 4 image the porter reads. HeartGold and SoulSilver share these
 # archives byte for byte, so either answers.
 SRC4="${PLATREVAMP_GEN4_ROM:-$REPO/roms/pokesoulsilver.nds}"
 PORTER="$ROOT/tools/modport.sh"
 
-DOC="$ROOT/MAPFORMATS.md"
+DOC="$ROOT/docs/MAPFORMATS.md"
 # The maintained checkouts when they are on this machine, the submodules when
 # they are not; tools/decomp_dir.sh is the rule and the header line below says
 # which tree each count came out of, because a count with no path is how one
@@ -675,8 +675,8 @@ for table in MAPS:gen_maps.py SPRITES:gen_sprites.py STORYEND:gen_storyend.py \
 do
     name=${table%%:*}
     tool=${table##*:}
-    if [ ! -f "$ROOT/$name" ]; then
-        bad "mmo/$name is missing; a map port reads it"
+    if [ ! -f "$ROOT/data/$name" ]; then
+        bad "mmo/data/$name is missing; a map port reads it"
     elif ! command -v python3 >/dev/null 2>&1; then
         ok "$name left unchecked (no python3 to regenerate it with)"
     elif [ -z "$HG" ] || [ ! -d "$HG" ]; then
@@ -684,7 +684,7 @@ do
     else
         gen="${TMPDIR:-/tmp}/mapfmt.$name.$$"
         if python3 "$ROOT/tools/$tool" "$HG" "$gen" >/dev/null 2>&1; then
-            if cmp -s "$ROOT/$name" "$gen"; then
+            if cmp -s "$ROOT/data/$name" "$gen"; then
                 ok "$name still matches the tree it was generated from"
             else
                 bad "$name is stale; rerun tools/$tool"
@@ -696,7 +696,7 @@ do
     fi
 done
 
-# The camera templates cross twice: mmo/CAMERAS for the porter and a C block
+# The camera templates cross twice: mmo/data/CAMERAS for the porter and a C block
 # for the engine. The block lands in two files: the rows are designated
 # initializers inside the engine's own template array, so they are in the
 # field_camera patch, and the look-at offsets are an array of our own, so they
@@ -731,10 +731,10 @@ fi
 #
 # A row names a flag and its number, and the number is what the porter reads.
 # A hand-typed number that drifted from flags.h would hide the wrong person
-# silently, so every row is re-read here; and a row for a map mmo/MAPSCENES
+# silently, so every row is re-read here; and a row for a map mmo/data/MAPSCENES
 # does not know is a row that does nothing.
-if [ ! -f "$ROOT/MAPWALLS" ]; then
-    bad "mmo/MAPWALLS is missing; a map port reads it"
+if [ ! -f "$ROOT/data/MAPWALLS" ]; then
+    bad "mmo/data/MAPWALLS is missing; a map port reads it"
 elif [ -z "$HG" ] || [ ! -d "$HG" ] || ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (MAPWALLS; no heartgold checkout or python3)"
 else
@@ -744,9 +744,9 @@ root, hg = sys.argv[1], sys.argv[2]
 flags = {m.group(1): int(m.group(2), 0) for m in re.finditer(
     r"#define\s+(FLAG_\w+)\s+(0x[0-9A-Fa-f]+|\d+)",
     open(hg + "/include/constants/flags.h").read())}
-scenes = {m.group(1) for m in re.finditer(r"^hg\s+(\S+)", open(root + "/MAPSCENES").read(), re.M)}
+scenes = {m.group(1) for m in re.finditer(r"^hg\s+(\S+)", open(root + "/data/MAPSCENES").read(), re.M)}
 bad = 0
-for line in open(root + "/MAPWALLS"):
+for line in open(root + "/data/MAPWALLS"):
     if not line.startswith("hg"):
         continue
     m = re.match(r"^hg\s+(\S+)\s+(set|clear)\s+(\w+)=(0x[0-9A-Fa-f]+|\d+)", line)
@@ -773,9 +773,9 @@ fi
 # that it still says what the two trees say. Regenerating it beside the
 # committed copy is the same gate ITEM_ICONS and TRAINER_GFX get: a decomp that
 # renames a behaviour has to show up here rather than in a converted map.
-TMAP="$ROOT/TERRAIN_MAP"
+TMAP="$ROOT/data/TERRAIN_MAP"
 if [ ! -f "$TMAP" ]; then
-    bad "mmo/TERRAIN_MAP is missing; the terrain verdict rests on it"
+    bad "mmo/data/TERRAIN_MAP is missing; the terrain verdict rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "TERRAIN_MAP left unchecked (no python3 to regenerate it with)"
 elif ! have "$PL/include/constants/field/map_tile_behaviors.h" \
@@ -878,7 +878,7 @@ from pathlib import Path
 root, cooked, base = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
 kinds = {"city_town", "interior", "route", "cave"}
 want = set()
-for line in (root / "MAPS").read_text().splitlines():
+for line in (root / "data" / "MAPS").read_text().splitlines():
     f = line.split()
     if len(f) > 12 and f[0] == "hg" and f[10] in ("johto", "kanto") and f[9] in kinds:
         want.add(base + int(f[2]))
@@ -1024,7 +1024,7 @@ ENCJSON="$HG/files/fielddata/encountdata/gs_enc_data.json"
 if [ ! -f "$ENCJSON" ] || ! command -v python3 >/dev/null 2>&1; then
     ok "the encounter join left unchecked (no encounter data here)"
 else
-    missing=$(python3 - "$ROOT/MAPS" "$ENCJSON" <<'EOF'
+    missing=$(python3 - "$ROOT/data/MAPS" "$ENCJSON" <<'EOF'
 import json, sys
 from pathlib import Path
 want = set()
@@ -1042,15 +1042,15 @@ fi
 
 # --- the script table, and the two oracles under it ---
 #
-# mmo/SCRCMD is the alignment of the two games' script command tables, and it
+# mmo/data/SCRCMD is the alignment of the two games' script command tables, and it
 # is generated from both trees the same way MAPS and TERRAIN_MAP are. So it
 # gets the same gate: regenerate it beside the committed copy, because a
 # renamed command or an inserted opcode upstream moves the runs, and a table
 # measured against a tree that no longer exists is worse than none.
 echo "the script command table is what the two trees say:"
-SCRCMD="$ROOT/SCRCMD"
+SCRCMD="$ROOT/data/SCRCMD"
 if [ ! -f "$SCRCMD" ]; then
-    bad "mmo/SCRCMD is missing; a ported script rests on it"
+    bad "mmo/data/SCRCMD is missing; a ported script rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "SCRCMD left unchecked (no python3 to regenerate it with)"
 elif ! have "$HG/include/constants/std_script.h" \
@@ -1086,7 +1086,7 @@ same "runs kept with nothing confirming them" "$unconfirmed" "0"
 # `tests/fold_probe.py` is that claim as one script. A variable nothing has set
 # reads zero, so `1` is greater, the equal-branch is not taken, and what comes
 # out is the first message and only it. The same probe folds three
-# ApplyMovement blocks through mmo/MOVEACT: a paired action keeps its number,
+# ApplyMovement blocks through mmo/data/MOVEACT: a paired action keeps its number,
 # a leap past the table lands as this game's jumps, and an action the source's
 # own table lacks refuses the entry, and holds the table to every row under
 # the source's count.
@@ -1115,9 +1115,9 @@ done
 # and every one of them is read out of the two trees rather than remembered.
 echo "a ported trainer crosses on numbers both games say:"
 
-TRC="$ROOT/TRAINER_CLASS"
+TRC="$ROOT/data/TRAINER_CLASS"
 if [ ! -f "$TRC" ]; then
-    bad "mmo/TRAINER_CLASS is missing; a ported trainer's class rests on it"
+    bad "mmo/data/TRAINER_CLASS is missing; a ported trainer's class rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "TRAINER_CLASS left unchecked (no python3 to regenerate it with)"
 else
@@ -1293,17 +1293,17 @@ else
     bad "the ported flag block is ${portmax} and heartgold has ${hgtrainers}"
 fi
 
-# mmo/MAPS has gained a column twice and this index did not follow it twice,
+# mmo/data/MAPS has gained a column twice and this index did not follow it twice,
 # and both times the region check read the KIND column and refused every region
 # there is. The porter's own reader is the authority on which field is which.
 mapsreg=$(sed -n "s/.*'\$1 == \"hg\" \&\& \$\([0-9]*\) == r.*/\1/p" \
           "$ROOT/tools/modport.sh" 2>/dev/null | head -1)
 if [ -n "$mapsreg" ] && awk -v f="$mapsreg" \
         '$1 == "hg" && $f == "johto" { found = 1; exit }
-         END { exit !found }' "$ROOT/MAPS" 2>/dev/null; then
-    ok "modport reads mmo/MAPS field $mapsreg for the region and finds johto"
+         END { exit !found }' "$ROOT/data/MAPS" 2>/dev/null; then
+    ok "modport reads mmo/data/MAPS field $mapsreg for the region and finds johto"
 else
-    bad "modport reads mmo/MAPS field ${mapsreg:-?} for the region and no row" \
+    bad "modport reads mmo/data/MAPS field ${mapsreg:-?} for the region and no row" \
         "of it says johto"
 fi
 

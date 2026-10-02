@@ -42,7 +42,9 @@ CLIENT="${PLATREVAMP_PLAY_CLIENT:-$BUILD/platrevamp-client}"
 FUSED="$BUILD/fused/pokeplatinum"
 HUDPUSH="$BUILD/platrevamp-hudpush"
 ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
-HOST="${PLATREVAMP_PLAY_HOST:-127.0.0.1}"
+# A local server is reached at this machine's WSL2 address, as the client is.
+LOCAL_HOST=$(ip -4 -o addr show "$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')" scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
+HOST="${PLATREVAMP_PLAY_HOST:-${LOCAL_HOST:-127.0.0.1}}"
 PORT="${PLATREVAMP_PLAY_PORT:-2106}"
 GAMEPORT="${PLATREVAMP_PLAY_GAMEPORT:-7778}"
 USER_A="${PLATREVAMP_PLAY_USER:-test}"

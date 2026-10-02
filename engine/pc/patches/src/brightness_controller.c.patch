@@ -1,0 +1,17 @@
+--- a/src/brightness_controller.c
++++ b/src/brightness_controller.c
+@@ -148,6 +148,14 @@
+ 
+ void BrightnessController_Update(void)
+ {
++    /* pc port: a transition counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     if (controllerMain.isActive) {
+         BrightnessController_StepTransition(&controllerMain);
+     }

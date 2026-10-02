@@ -17,7 +17,7 @@ Four shapes of disagreement:
   named    an id both hold, under names that are not the same name
   absent   the class has no server-side table at all
 
-Every disagreement that is allowed to stand is declared in mmo/TABLES with its
+Every disagreement that is allowed to stand is declared in mmo/data/TABLES with its
 reason, and the comparison is exact in both directions: an undeclared
 disagreement fails, and so does a declared one that is no longer true. A gap that
 closes has to be written down as closed.
@@ -249,7 +249,7 @@ def compare(engine, server, restrict):
 
 
 def read_ledger(path):
-    """mmo/TABLES: every disagreement that is allowed to stand, and why."""
+    """mmo/data/TABLES: every disagreement that is allowed to stand, and why."""
     declared = {}
     with open(path, encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
@@ -307,7 +307,7 @@ def walk(klass, engine, server, restrict, declared):
     if declared.get((klass, "absent")) == "all":
         if server:
             problems.append(
-                "  FAIL %s: mmo/TABLES calls this class absent, but the server holds %d of them"
+                "  FAIL %s: mmo/data/TABLES calls this class absent, but the server holds %d of them"
                 % (klass, len(server))
             )
         else:
@@ -326,7 +326,7 @@ def walk(klass, engine, server, restrict, declared):
             )
         if stale:
             problems.append(
-                "  FAIL %s: mmo/TABLES declares %d %s that no longer are, first is id %d"
+                "  FAIL %s: mmo/data/TABLES declares %d %s that no longer are, first is id %d"
                 % (klass, len(stale), kind, stale[0])
             )
     if not problems:
@@ -341,7 +341,7 @@ def main():
     parser.add_argument("--root", required=True)
     args = parser.parse_args()
 
-    declared = read_ledger(os.path.join(args.root, "TABLES"))
+    declared = read_ledger(os.path.join(args.root, "data", "TABLES"))
     classes, why = load_classes(args.engine, args.root)
     if classes is None:
         print("tablediff: SKIP (%s)" % why)

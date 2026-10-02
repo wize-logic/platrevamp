@@ -4,7 +4,7 @@
 # The six platrevamp apps that used to be re-pointed onto the stock roster
 # (chat on the watch, friends on the calculator, and the rest) were removed
 # with the app-template framework and the PoketchSystem_InitApp hook patch;
-# the window's UI layer (mmo/UI.md) is where those screens live now. What
+# the window's UI layer (mmo/docs/UI.md) is where those screens live now. What
 # remains is one arrangement this suite pins so it cannot rot quietly:
 #
 #   1. the device is the STORY's to switch on — the seat enables it only for

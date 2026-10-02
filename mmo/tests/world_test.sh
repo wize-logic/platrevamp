@@ -24,7 +24,7 @@ set -eu
 ROOT=${1:?usage: world_test.sh <mmo-root> <engine-root>}
 ENGINE=${2:-}
 
-DOC="$ROOT/WORLD.md"
+DOC="$ROOT/docs/WORLD.md"
 SURVEY="$ROOT/tools/world_survey.py"
 # The survey takes a directory holding the trees by name, so this asks the
 # resolver for one and keeps its parent. That way it follows a machine's

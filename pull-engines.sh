@@ -6,14 +6,14 @@
 #   ./pull-engines.sh              # fetch and fast-forward each, cloning any
 #                                  # one that is not there yet
 #   ./pull-engines.sh --status     # say where they stand and change nothing
-#   ./pull-engines.sh --pin        # ...and leave the engine on mmo/ENGINE_COMMIT,
-#                                  # which is what a release build wants
+#   ./pull-engines.sh --pin        # accepted for old habits; pokeplatinum is
+#                                  # always held at mmo/ENGINE_COMMIT now
 #
 # THE THREE TREES, and why a machine that only builds still needs them:
 #
-#   pokeplatinum    the engine the client fuses with. mmo/Makefile's ENGINE
-#                   points here and the fused build compiles its sources, so
-#                   without it there is no client to publish.
+#   pokeplatinum    the decompilation the engine (engine/ in this repo) builds
+#                   against: plain pret, held at mmo/ENGINE_COMMIT, linked
+#                   into engine/ so the fused build compiles its sources.
 #   pokeheartgold   where Johto and Kanto come from. The server generates those
 #                   maps and their walkable surface out of this decompilation at
 #                   build time (codegen/build.gradle.kts).
@@ -23,8 +23,8 @@
 #                   so it is as load-bearing as the other two for anything that
 #                   ships a filled package.
 #
-# Each tree has its own working branch, named in TREES below: the first two are
-# on `recomp`, pokeblack is on `native-toolchain`.
+# The forks have their own working branch, named in TREES below: pokeheartgold is
+# on `recomp`, pokeblack is on `native-toolchain`. pokeplatinum is not a fork.
 #
 # All live under $DECOMP_DIR (default ~/decomp), which
 # is where mmo/tools/decomp_dir.sh and codegen look for a maintained checkout.
@@ -57,7 +57,6 @@ DECOMP_DIR="${DECOMP_DIR:-$HOME/decomp}"
 BACKUP_URL="https://github.com/wize-logic/pokediamond"
 # name : the branch on the backup remote : the working branch in the checkout
 TREES=(
-    "pokeplatinum:other/pokeplatinum-recomp:recomp"
     "pokeheartgold:other/pokeheartgold-recomp:recomp"
     "pokeblack:other/pokeblack-recomp:native-toolchain"
 )
@@ -233,23 +232,44 @@ for row in "${TREES[@]}"; do
     fi
 done
 
-# ------------------------------------------------------------------- the pin
+# ------------------------------------------------------------- pokeplatinum
 #
-# The engine is the one of the two with a pin over it: mmo/ENGINE_COMMIT names
-# the commit the fused build is known to work against, and a release wants to
-# be built there rather than at whatever the tip happens to be that day.
+# Not a fork any more. The port lives in this repo as engine/, and the
+# decompilation it builds against is plain pret/pokeplatinum held at the commit
+# mmo/ENGINE_COMMIT names -- engine/ links it in (mmo/tools/engine_overlay.py).
+# So this tree is never fast-forwarded and never committed to: it is cloned
+# from pret if it is missing and moved to the pin if it is somewhere else and
+# clean. A dirty one is left alone and named. (--pin is accepted and changes
+# nothing: this tree is always pinned.)
 engine="$DECOMP_DIR/pokeplatinum"
+PRET_URL="https://github.com/pret/pokeplatinum"
+if [[ ! -e "$engine/.git" ]]; then
+    if [[ "$STATUS" -eq 1 ]]; then
+        warn "pokeplatinum: no checkout at $engine"
+        trouble=1
+    else
+        say "pokeplatinum: cloning $PRET_URL into $engine"
+        if git clone -q "$PRET_URL" "$engine"; then moved=1; else bad "pokeplatinum: clone failed"; trouble=1; fi
+    fi
+fi
 if [[ -n "$pin" && -e "$engine/.git" ]]; then
     head=$(git -C "$engine" rev-parse HEAD)
-    if [[ "$PIN" -eq 1 && "$STATUS" -eq 0 && "$head" != "$pin" ]]; then
-        if [[ -n "$(git -C "$engine" status --porcelain --untracked-files=no)" ]]; then
-            warn "not moving the engine to the pin: the working tree is not clean"
-            trouble=1
-        elif git -C "$engine" checkout -q "$pin"; then
-            say "engine parked on the pinned ${pin:0:10} (detached)"
-            say "  back to the tip with: git -C $engine checkout recomp"
+    if [[ "$head" == "$pin" ]]; then
+        say "pokeplatinum: at the pinned ${pin:0:10}"
+    elif [[ "$STATUS" -eq 1 ]]; then
+        warn "pokeplatinum: at ${head:0:10}, not the pinned ${pin:0:10}; a plain run moves it"
+        trouble=1
+    elif [[ -n "$(git -C "$engine" status --porcelain --untracked-files=no)" ]]; then
+        warn "pokeplatinum: not moving to the pin: the working tree is not clean"
+        trouble=1
+    else
+        git -C "$engine" cat-file -e "$pin" 2>/dev/null \
+            || git -C "$engine" fetch -q "$PRET_URL" 2>/dev/null
+        if git -C "$engine" checkout -q --detach "$pin"; then
+            say "pokeplatinum: moved to the pinned ${pin:0:10}"
+            moved=1
         else
-            bad "could not check the engine out at $pin"
+            bad "pokeplatinum: could not check out $pin"
             trouble=1
         fi
     fi
@@ -270,5 +290,5 @@ if [[ "$trouble" -ne 0 ]]; then
     warn "one or more trees need a person; nothing was forced"
     exit 1
 fi
-[[ "$moved" -eq 1 ]] && say "both trees are current"
+[[ "$moved" -eq 1 ]] && say "the trees are current"
 exit 0

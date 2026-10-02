@@ -6,7 +6,7 @@
  * (layers, windows, sprites), overlay_101_021F0880.c (menus, keys, sorting),
  * overlay_101_021F0F48.c (the contact list), overlay_101_021F1D74.c (a call),
  * scripts/phone_scripts_*.c (each caller), src/phonebook_dat.c.
- * GPLv3 beside our AGPLv3, marked `decomp` in mmo/ORIGINS.md.
+ * GPLv3 beside our AGPLv3, marked `decomp` in mmo/docs/ORIGINS.md.
  *
  * WHAT IS CARRIED. The list of contacts, the Call/Sort/Quit menu and the
  * three sorts, and an outgoing call: the ring, the caller's greeting for
@@ -17,7 +17,7 @@
  * effect a call has on a save -- Mom's savings, Kurt's balls, the day care,
  * a rematch, a gift -- which are the server's things or nobody's. Each
  * caller's branch folds to the cleared story the way the scripts do
- * (mmo/DIVERGENCE.md).
+ * (mmo/docs/DIVERGENCE.md).
  */
 
 #include <stdio.h>

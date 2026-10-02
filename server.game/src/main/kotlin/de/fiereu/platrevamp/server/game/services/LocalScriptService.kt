@@ -95,7 +95,7 @@ private val SUPER_CONTEST_RIBBON_MASK: Long =
  * The client's own engine holds the script VM and the 1,124 files of Sinnoh bytecode that drive it,
  * so a scene plays there and this server is told what it changed rather than deciding it. That is a
  * deliberate reversal of the arrangement `ScriptRunner` and the generated corpus were built for;
- * the reasoning, and what stays server-owned regardless, is in `mmo/DIVERGENCE.md`.
+ * the reasoning, and what stays server-owned regardless, is in `mmo/docs/DIVERGENCE.md`.
  *
  * Two things arrive here, and neither is a request:
  * - a **script-state report**, the flags and vars the VM wrote since the last one. It goes into the

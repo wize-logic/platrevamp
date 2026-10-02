@@ -17,7 +17,7 @@ import de.fiereu.bytecodec.PacketCodec
  * both halves would run one scene. A session that never sends it is one whose scripts the server
  * owns, which keeps every existing client working unchanged.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class ClientScriptOwnershipPacket(val clientRunsFieldScripts: Boolean)
 

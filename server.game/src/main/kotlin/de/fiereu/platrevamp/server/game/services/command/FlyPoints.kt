@@ -14,7 +14,7 @@ package de.fiereu.platrevamp.server.game.services.command
  * Keyed by the wire address, which is how a header is split across the two bytes a packet has for
  * it: bank shifted up by eight, map underneath.
  *
- * origin: retail | sSpawnLocations, Platinum; see mmo/ORIGINS.md
+ * origin: retail | sSpawnLocations, Platinum; see mmo/docs/ORIGINS.md
  */
 data class FlyPoint(val bankId: Int, val mapId: Int, val x: Int, val y: Int)
 

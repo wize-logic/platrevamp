@@ -1,0 +1,5 @@
+.loop-*
+.recomp-*
+shots/
+additional_resources/
+__pycache__/

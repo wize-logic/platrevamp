@@ -7,12 +7,12 @@
  * (the dial), overlay_101_021F57B8.c (the show framework) and shows/*.c (the
  * twelve), with pm_string.c's String_RadioAddStatic. Carried onto this
  * engine's services; GPLv3 beside our AGPLv3, marked `decomp` in
- * mmo/ORIGINS.md.
+ * mmo/docs/ORIGINS.md.
  *
  * WHAT THE STORY'S END DECIDES. The Kanto stations need the Power Plant
  * restored and the EXPN Card; the Rocket takeover and the Mahogany signal
  * are chapters of the story; every episode of every show unlocks on a fly
- * point or a badge. The default world is the cleared story (mmo/STORYEND):
+ * point or a badge. The default world is the cleared story (mmo/data/STORYEND):
  * Kanto's dial has its full band, the takeover never comes, every episode
  * is on the air. Buena's password is drawn by the day, the way HeartGold
  * rolls it daily; the Blue Card is not an item here, so her show says so.

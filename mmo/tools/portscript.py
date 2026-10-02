@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn a HeartGold map's field scripts into scripts this game runs.
 
-`mmo/SCRCMD` says which command is which. This says what a port may do with
+`mmo/data/SCRCMD` says which command is which. This says what a port may do with
 one, and the answer is not a byte-for-byte remap.
 
 WHY NOT A REMAP. A ported region is a world where HeartGold's story is OVER
@@ -18,7 +18,7 @@ those numbers:
     WaitButton / CloseMsg / ReleaseAll / End
 
 A remap would have to carry VAR_x. A port does not have to: it KNOWS what
-VAR_x reads, because the story is over and mmo/STORYEND (tools/gen_storyend.py)
+VAR_x reads, because the story is over and mmo/data/STORYEND (tools/gen_storyend.py)
 says where it left every variable. So this FOLDS the story instead of carrying
 it -- every read of a flag or a variable answers with the value the story left
 it at, every write is dropped, and every branch that follows is decided here
@@ -33,13 +33,13 @@ byte -- `sConditionTable[6][3]`, lt/eq/gt/le/ge/ne against a result of 0, 1 or
 
 WHAT COMES OUT is a script archive of this game's own: the same number of
 entries, so an object event's script id still names the same person's script,
-each one a straight line of commands `mmo/SCRCMD` paired and the movement data
+each one a straight line of commands `mmo/data/SCRCMD` paired and the movement data
 it points at carried behind them. An entry this cannot fold whole is emitted as
 a bare `End`, which is what that person already does today.
 
 WHAT REFUSES AN ENTRY, each of them counted rather than guessed past:
 
-    a command mmo/SCRCMD does not pair            -- no oracle for it
+    a command mmo/data/SCRCMD does not pair            -- no oracle for it
     a command with a `foreign` operand             -- a number we cannot name
     a `story` command that is neither a read this  -- an effect we cannot fold
       knows how to fold nor a write it may drop
@@ -60,7 +60,7 @@ SCRIPT_TABLE_END = 0xFD13
 MOVEMENT_END = 254
 MOVEMENT_RECORD = 4          # a u16 action and a u16 count, in both games
 
-# The movement actions inside a carried block. mmo/MOVEACT pairs the two
+# The movement actions inside a carried block. mmo/data/MOVEACT pairs the two
 # games' actions by macro name, bodies read where the names differ, and its
 # `tables` row is each game's own count: the source dispatches 113
 # (gMovementCmdTable) and this game 154 (gMovementActionFuncs). The 105 the
@@ -76,7 +76,7 @@ MOVE_DELAY = 63              # MOVEMENT_ACTION_DELAY_8
 def _move_table() -> tuple[dict[int, int], int, int]:
     pairs: dict[int, int] = {}
     n_hg = n_pl = 0
-    path = Path(__file__).resolve().parent.parent / "MOVEACT"
+    path = Path(__file__).resolve().parent.parent / "data" / "MOVEACT"
     if path.is_file():
         for line in path.read_text().splitlines():
             m = re.match(r"^mv\s+(\d+)\s+(\d+)\s", line)
@@ -104,7 +104,7 @@ _MOVES, MOVE_MAX_HG, MOVE_MAX_PL = _move_table()
 # and its terrain re-seat, ~270 lines of thumb) would make the beat exact
 # and was left: it needs a dispatcher patch for a ninth-and-up table, and no
 # scene that folds today reaches these; every one sits behind a story flag
-# mmo/STORYEND says is set. JumpFarther (three tiles) is not used: its anim
+# mmo/data/STORYEND says is set. JumpFarther (three tiles) is not used: its anim
 # group is 10 and a person's draw table stops at 8 (ov5_021EB1A0.c.patch
 # stands such a pose still).
 #
@@ -171,7 +171,7 @@ def port_movement(blk: bytes) -> bytes | None:
 STEP_CAP = 512
 
 # THE STORY, FOLDED. A world this port makes has run HeartGold's story to
-# its end, so every variable reads what mmo/STORYEND says the story left it
+# its end, so every variable reads what mmo/data/STORYEND says the story left it
 # at (zero where the story never touched it) and a flag likewise -- and the
 # two commands that ask are the two that decide almost every branch in Johto.
 #
@@ -244,7 +244,7 @@ STORY_WRITE = {
     # A phone number written into the Pokegear, which this game does not
     # have; the line that says it was registered still plays.
     "RegisterGearNumber",
-    # ShowPerson IS this game's AddObject (mmo/SCRCMD pairs them on their
+    # ShowPerson IS this game's AddObject (mmo/data/SCRCMD pairs them on their
     # bodies), and it is still dropped: the source only ever calls it on a
     # person its story had hidden, and in a world where no flag is set
     # every such person is already standing there. AddObject does not ask
@@ -321,7 +321,7 @@ PRESENTATION = {
     # The follower's own commands are not here: a Pokemon walks behind the
     # player on a ported map as it does on its own cartridge, and every one
     # of HeartGold's twenty follower commands is carried on an opcode this
-    # game never used (mmo/SCRCMD, gen_scripts.PLATREVAMP_ROWS).
+    # game never used (mmo/data/SCRCMD, gen_scripts.PLATREVAMP_ROWS).
     "StopBGM", "FadeOutBGM",
     "MenuInit", "MenuItemAdd", "PlayCry",
     "EncounterMusic",
@@ -430,7 +430,7 @@ ANSWER_YES = {"HasSpaceForItem",
               "CheckGameClearFlag"}
 
 # THE QUESTIONS A VISITOR ANSWERS AT RUNTIME, kept as the runtime reads they
-# are: each is paired with this game's command of the same body (mmo/SCRCMD
+# are: each is paired with this game's command of the same body (mmo/data/SCRCMD
 # HAND_ROWS), writes its answer into the operand named here, and the
 # compare that follows is kept too, with BOTH arms folded (Fold._fork). The
 # badges and the bag are the server's, mirrored on the client, so the
@@ -528,7 +528,7 @@ TOD_ARM_CAP = 8
 # message ids and prints one of them by the player's gender; its body is
 # NPCMsg's with the id picked first. This game has no such command, but it
 # has the two halves -- GetPlayerGender writes the gender into a var here as
-# there (a shared row of mmo/SCRCMD), and Message is NPCMsg's pairing -- so
+# there (a shared row of mmo/data/SCRCMD), and Message is NPCMsg's pairing -- so
 # the line lowers the way the hour's greeting does: ask, then one guarded
 # print per gender, each guard jumping over exactly one command. The answer
 # rides VAR_RESULT, which both games reserve for the last question asked and
@@ -585,7 +585,7 @@ class Command:
 
 
 def load_table(path: Path) -> dict[int, Command]:
-    """mmo/SCRCMD: every command a port may carry, and what its operands are.
+    """mmo/data/SCRCMD: every command a port may carry, and what its operands are.
 
     A row whose class is `foreign` is left out here rather than carried and
     checked later, so a script that reaches one stops with "no row" -- which
@@ -681,7 +681,7 @@ class Fold:
         self.forks = [0]
         self.stack: list[int] = []
         self.seen: set[int] = set()
-        # Where the story left every variable and flag (mmo/STORYEND, by
+        # Where the story left every variable and flag (mmo/data/STORYEND, by
         # number); a var or flag not here reads zero.
         self.story_vars, self.story_flags = story if story else ({}, {})
         # source flag -> this game's map-local flag, shared by every entry of
@@ -718,7 +718,7 @@ class Fold:
             op = struct.unpack_from("<H", self.member, pc)[0]
             cmd = self.table.get(op)
             if cmd is None:
-                return [], "command %d has no row in mmo/SCRCMD" % op
+                return [], "command %d has no row in mmo/data/SCRCMD" % op
             p = pc + 2
             ops = []
             for w in cmd.widths:
@@ -826,7 +826,7 @@ class Fold:
                 for op in (RELEASE_ALL_OP, COMMON_RETURN_OP, END_OP):
                     done = self.table.get(op)
                     if done is None:
-                        return [], "command %d has no row in mmo/SCRCMD" % op
+                        return [], "command %d has no row in mmo/data/SCRCMD" % op
                     out.append((done, [], None))
                 return out, ""
             # A SCRIPTED WILD FIGHT IS THE SERVER'S, AND THE SCENE ENDS
@@ -855,7 +855,7 @@ class Fold:
                 for op in (RELEASE_ALL_OP, END_OP):
                     done = self.table.get(op)
                     if done is None:
-                        return [], "command %d has no row in mmo/SCRCMD" % op
+                        return [], "command %d has no row in mmo/data/SCRCMD" % op
                     out.append((done, [], None))
                 self.static = (species, level)
                 return out, ""
@@ -1191,7 +1191,7 @@ class Fold:
         by = {c.hg_name: c for c in self.table.values() if c.pl is not None}
         fade, wait, warp = by.get("FadeScreen"), by.get("WaitFade"), by.get(WARP)
         if fade is None or wait is None or warp is None:
-            return "mmo/SCRCMD no longer pairs the fade or the warp"
+            return "mmo/data/SCRCMD no longer pairs the fade or the warp"
         dest = self.maps.get(ops[2]) if self.maps is not None else None
         if dest is None:
             return "the train ride names a platform this package does not carry"
@@ -1721,7 +1721,7 @@ def _lower_battle(trace: list, table: dict[int, Command]) -> list:
     by = {c.hg_name: c for c in table.values()}
     won, blackout = by[BATTLE_WON], by["WhiteOut"]
     assert won.pl is not None and blackout.pl is not None, \
-        "mmo/SCRCMD no longer pairs the fight's ending; rerun gen_scripts"
+        "mmo/data/SCRCMD no longer pairs the fight's ending; rerun gen_scripts"
     cmp_cmd, br_cmd = by["CompareVarToValue"], by[GOTO_IF]
     release, end = table[RELEASE_ALL_OP], table[END_OP]
     size = lambda c: 2 + sum(c.widths)

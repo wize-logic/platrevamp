@@ -22,7 +22,7 @@
  * and the window is the one part of this client the -m32 suite cannot run. So
  * placement, hit-testing and the tables live here where tests/view_ui_test.c
  * holds them, and view_ui_bar.c / view_ui_wins.c / view_ui_party.c put pixels
- * behind them. mmo/UI.md is the guide.
+ * behind them. mmo/docs/UI.md is the guide.
  *
  * WHY RETAIL'S PIXELS SCALE. Retail's UI is fixed-pixel: 630x42 is 630x42 on
  * a 4K monitor. This layer scales type from the canvas (view_ui_text_px), so

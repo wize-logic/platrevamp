@@ -19,7 +19,7 @@ case "${1:-}" in
 esac
 
 export DISPLAY="${DISPLAY:-:0}"
-export ENGINE_DIR="${ENGINE_DIR:-$HOME/decomp/pokeplatinum}"
+export ENGINE_DIR="${ENGINE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/engine}"
 
 LAUNCHER=mmo/build/platrevamp-launch
 VIEWER=mmo/build/platrevamp-view

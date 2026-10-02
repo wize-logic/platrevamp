@@ -34,13 +34,13 @@ set -euo pipefail
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 REPO=$(CDPATH= cd -- "$ROOT/.." && pwd)
-ENGINE=${ENGINE_DIR:-$HOME/decomp/pokeplatinum}
+ENGINE=${ENGINE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 PKG=${PLATREVAMP_WORLD_PKG:-hgss}
 MODS=$PKG
 ROM=${PLATREVAMP_IMPORT_ROM:-}
 PC_ROM_PATH=${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}
 FUSED=$ROOT/build/fused/pokeplatinum
-MAPS=$ROOT/MAPS
+MAPS=$ROOT/data/MAPS
 mode=
 user=
 pass=
@@ -144,7 +144,7 @@ EOF
 
 where() {
     head2 "The world is $PKG. Turn it on with --mods $PKG (or \`mods = $PKG\` in launcher.cfg)."
-    head2 "Once you are in, /warp takes a NAME -- the same name mmo/MAPS uses:"
+    head2 "Once you are in, /warp takes a NAME -- the same name mmo/data/MAPS uses:"
     printf '%s\n' "$PLACES" | while read -r name what; do
         [ -n "$name" ] || continue
         h=$(header_of "$name" || echo "?")
@@ -162,7 +162,7 @@ where() {
     say "   Plateau to Route 22, or the boat, or the Magnet Train."
     say "5. Expect silence from some people: 964 of 2,925 keep a script and the"
     say "   rest stand there. Expect no beep before a line, and no cutscene on"
-    say "   arrival. Both are deliberate (mmo/MAPFORMATS.md)."
+    say "   arrival. Both are deliberate (mmo/docs/MAPFORMATS.md)."
 }
 
 fill() {
@@ -192,7 +192,7 @@ check() {
     bad=0
     printf '%s\n' "$PLACES" | while read -r name what; do
         [ -n "$name" ] || continue
-        h=$(header_of "$name") || { printf '%-24s  no row in mmo/MAPS\n' "$name"; continue; }
+        h=$(header_of "$name") || { printf '%-24s  no row in mmo/data/MAPS\n' "$name"; continue; }
         at=$(tile_of "$h") || { printf '%-24s  no cell of its own in the package\n' "$name"; continue; }
         printf 'name SHORT\nmap %s %s 1\n' "$h" "$at" > "$tmp/lab"
         env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 \

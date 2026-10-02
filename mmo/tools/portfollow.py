@@ -2,7 +2,7 @@
 """Fill a content package with the follower Pokemon out of a HeartGold image.
 
 A follower is an ordinary overworld billboard whose art this game has never had.
-`mmo/FOLLOWERS` says which mmodel member draws which species, `pc_modfs` knows
+`mmo/data/FOLLOWERS` says which mmodel member draws which species, `pc_modfs` knows
 how to be handed an appended member with a renderer row of its own, and this is
 the tool that carries the one to the other. What comes out is a package: 566
 NSBTX members, one or two frame sequences, and the two cooked tables that pair
@@ -21,7 +21,7 @@ the same way: the tool exists, the recipe names it and refuses the kind by name
 so a player who writes `follower` is told where to go rather than told nothing.
 
 WHAT IT REFUSES, AND WHY EACH REFUSAL IS THERE. Every one is a measurement in
-mmo/ASSETS.md, and `tools/gen_followers.py` is where they are implemented; this
+mmo/docs/ASSETS.md, and `tools/gen_followers.py` is where they are implemented; this
 tool calls that one rather than keeping a second opinion:
 
   the arithmetic     HeartGold's own three tables have to tile sprite ids
@@ -90,7 +90,7 @@ sys.path.insert(0, str(MMO / "tools"))
 import nsbtx                                                    # noqa: E402
 
 # The generator owns the follower table and all three of its oracles. Importing
-# it rather than re-reading mmo/FOLLOWERS is the point: a fill and the table's
+# it rather than re-reading mmo/data/FOLLOWERS is the point: a fill and the table's
 # own gate then cannot disagree about what a follower is.
 _spec = importlib.util.spec_from_file_location(
     "gen_followers", MMO / "tools" / "gen_followers.py")
@@ -176,7 +176,7 @@ PL_FLDEFF_COUNT = 201
 TALK_ROW = 20                  # one condition row
 TALK_WORLD_ROWS = 70           # member 0
 TALK_MAP_ROWS = 30             # every other member
-TALK_MAP_SECTIONS = 235        # and mmo/MAPS' label bank holds the same 235
+TALK_MAP_SECTIONS = 235        # and mmo/data/MAPS' label bank holds the same 235
 TALK_REACT_BYTES = 52
 TALK_REACT_STEPS = 5
 TALK_STEP_BYTES = 8
@@ -220,7 +220,7 @@ TALK_SOUND_CRY_ALT = HG_SEQ_SE_END + 2
 # rather than a table (`portmap.region_run`: a ported map answers to
 # 594 + its own source header), so the client can undo it with arithmetic; the
 # section cannot, so it crosses as a table of one byte per source header. It is
-# read out of the decompilation, the way `mmo/MAPS`' own place names are, and
+# read out of the decompilation, the way `mmo/data/MAPS`' own place names are, and
 # not out of the cartridge: `src/data/map_headers.h` is text and this keeps the
 # fill working for anybody with a checkout.
 DST_TALK = "platrevamp/follow_talk.narc"

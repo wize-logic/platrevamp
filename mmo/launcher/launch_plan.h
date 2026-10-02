@@ -255,7 +255,7 @@ typedef struct {
     char mods_dir[MMO_LAUNCH_PATH];     /* folder of packages; empty = omit */
     /* The retail client's theme for the window's in-game UI: an extracted
      * client's data/themes/default. The art never ships with this client
-     * (mmo/UI.md), so empty means the window's own primitive look. */
+     * (mmo/docs/UI.md), so empty means the window's own primitive look. */
     char theme[MMO_LAUNCH_PATH];        /* --theme for the window; empty = omit */
     /* The player's rebinds, in the window's own --bind syntax
      * (`a=Z,start=Space`, SDL key names), holding ONLY what differs from the
@@ -378,7 +378,7 @@ int mmo_launch_rom_file(const char *path, char *out, size_t cap);
  * working tree's own roms/ folder (mmo_launch_roms_fallback). Any file name
  * does: a backup is called whatever the dumper called it, and the header at
  * 0x0C says what it is. SoulSilver stands for Heart Gold and White for Black,
- * the way the sound compose already takes them (mmo/CARTRIDGES).
+ * the way the sound compose already takes them (mmo/data/CARTRIDGES).
  */
 typedef struct {
     char platinum[MMO_LAUNCH_PATH];

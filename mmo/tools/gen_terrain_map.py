@@ -26,7 +26,7 @@ carry the enums, so the table has an oracle at both ends:
 A row is emitted for every HeartGold value, and the VERDICT says what an
 importer may do with it. `same` and `move` are the rows a map can be carried
 across on; every other verdict is a refusal with its reason attached, in the
-same spirit as mmo/ITEM_ICONS and mmo/TRAINER_GFX: two tagged name spaces,
+same spirit as mmo/data/ITEM_ICONS and mmo/data/TRAINER_GFX: two tagged name spaces,
 neither derived from the other, and a name with no row refused rather than
 fallen back from.
 
@@ -294,7 +294,7 @@ def main(argv: list[str]) -> int:
 
     pldir = Path(args[0]) if len(args) > 0 else None
     hgdir = Path(args[1]) if len(args) > 1 else None
-    out = Path(args[2]) if len(args) > 2 else MMO / "TERRAIN_MAP"
+    out = Path(args[2]) if len(args) > 2 else MMO / "data" / "TERRAIN_MAP"
 
     if pldir is None:
         env = subprocess.run(["sh", "-c", 'echo "${ENGINE_DIR:-}"'],

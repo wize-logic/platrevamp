@@ -7,4 +7,4 @@ date of the Mozilla data it was made from; tools/roots.sh refreshes it and
 checks the published sha256 on the way.
 
 The update fetch (launcher/tls.c) compiles it in as the roots a channel's
-certificate must chain to. mmo/FEED.md says what that buys.
+certificate must chain to. mmo/docs/FEED.md says what that buys.

@@ -166,7 +166,7 @@ typedef char platrevamp_save_blocks_own_ids[
  * nobody's saved state -- it is not kept, not reported back and not listed
  * below -- but the seat is already the one absolute s2c statement a joining
  * client gets, and this is the same kind of thing said at the same moment.
- * platrevamp_worldclock.c keeps it; mmo/DIVERGENCE.md registers it. */
+ * platrevamp_worldclock.c keeps it; mmo/docs/DIVERGENCE.md registers it. */
 #define PLATREVAMP_SAVE_BLOCK_WORLD_CLOCK 0xC2
 
 /* Whether what this client starts a block at is something the server cannot

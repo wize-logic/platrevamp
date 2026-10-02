@@ -746,7 +746,7 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
          * THE DEVICE'S OWN ROWS, read here as nothing.
          *
          * The app's front door writes this same file in these same keys so
-         * that either file reads as the other (mmo/ANDROID.md), and four of
+         * that either file reads as the other (mmo/docs/ANDROID.md), and four of
          * its rows have no question to answer on a desktop: the shim's UI
          * scale, and the three that describe a touch pad drawn on glass.
          * They were not in this list, and this parser refuses an unknown
@@ -1076,7 +1076,7 @@ const char *mmo_launch_rom_code(const char *path, char *code)
     return code;
 }
 
-/* The registry slots each front-door slot takes. mmo/CARTRIDGES is the only
+/* The registry slots each front-door slot takes. mmo/data/CARTRIDGES is the only
  * list of cartridges this client knows, and the front door reads it instead
  * of carrying a second copy of the header codes, so a build added there is a
  * build the door accepts the same day. A twin stands in for its pair because

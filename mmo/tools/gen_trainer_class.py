@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate mmo/TRAINER_CLASS: a HeartGold trainer class -> this game's.
+"""Generate mmo/data/TRAINER_CLASS: a HeartGold trainer class -> this game's.
 
 A trainer's class is a byte in their `trdata` record and this game indexes
 three 105-entry tables with it -- the gender the party generator uses, the
@@ -34,7 +34,7 @@ FALLBACK rather than left out: this game's DP_PLAYER_MALE_2 or _FEMALE_2 by the
 HeartGold class's own gender, the two classes no trainer of this game's uses,
 whose picture is a plain trainer and whose printed name is the generic one. It
 is tagged `fallback` and never `paired`, because a person chose it and no
-oracle confirmed it. What it costs is in mmo/MAPFORMATS.md.
+oracle confirmed it. What it costs is in mmo/docs/MAPFORMATS.md.
 
 Run from the repo root and commit the emitted table; a fill reads the committed
 copy and never needs a decompilation.
@@ -256,7 +256,7 @@ def pl_names(tree: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    out_path = Path(argv[0]) if argv else MMO / "TRAINER_CLASS"
+    out_path = Path(argv[0]) if argv else MMO / "data" / "TRAINER_CLASS"
     hg = decomp_dir("pokeheartgold")
     pl = decomp_dir("pokeplatinum")
     print("gen_trainer_class: heartgold %s" % hg)

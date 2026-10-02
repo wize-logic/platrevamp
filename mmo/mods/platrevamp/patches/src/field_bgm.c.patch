@@ -5,7 +5,7 @@
      u16 i, bgmID = SEQ_EYE_KID_sseq;
  
 +    /* A CARRIED TRAINER IS HEARD AS THEIR OWN CLASS, not as the one they are
-+     * drawn as. The class byte below is what mmo/TRAINER_CLASS put them in so
++     * drawn as. The class byte below is what mmo/data/TRAINER_CLASS put them in so
 +     * this game would have a picture for them, and for a third of them that
 +     * is a stand-in -- so choosing the track off it announced a Johto trainer
 +     * with a Sinnoh class's theme. The porter writes the source's own answer

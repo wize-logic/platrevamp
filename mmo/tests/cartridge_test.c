@@ -1,6 +1,6 @@
 /* cartridge_test.c — the slot table, and what a player is told about an image.
  *
- * The oracle is mmo/CARTRIDGES, not this file's memory of it: the counts below
+ * The oracle is mmo/data/CARTRIDGES, not this file's memory of it: the counts below
  * are asked of the table rather than written down, so adding a measured
  * cartridge does not fail here. What IS written down is the behaviour that has
  * to survive a new row — that a code is looked up whole, that a build we have

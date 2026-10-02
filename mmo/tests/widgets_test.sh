@@ -21,13 +21,13 @@ set -eu
 ROOT=${1:?usage: widgets_test.sh <mmo-root> [engine-dir]}
 ENGINE=${2:-}
 
-DOC="$ROOT/WIDGETS.md"
+DOC="$ROOT/docs/WIDGETS.md"
 DIALOG="$ROOT/mods/platrevamp/src/platrevamp_dialog.c"
 UNION="$ROOT/mods/platrevamp/src/platrevamp_union.c"
 PLAYER="$ROOT/mods/platrevamp/src/platrevamp_player.c"
 KIT="$ROOT/src/widget.c"
 DRAW="$ROOT/mods/platrevamp/src/platrevamp_widget.c"
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 
 for f in "$DOC" "$DIALOG" "$UNION" "$PLAYER" "$KIT" "$DRAW" "$LIMITS"; do
     if [ ! -f "$f" ]; then

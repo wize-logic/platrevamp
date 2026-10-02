@@ -25,7 +25,7 @@ import de.fiereu.bytecodec.bytesPrefixed
  * **Two opcodes, one packet.** c2s rides `0xC6` and s2c rides `0xCC`, because no single id is free
  * in both directions of both tables any more; `RegisteredItem` already splits the same way. Both
  * are free in both tables, and neither is in retail's `s2c 06 / E0–EF` entity-update family.
- * `mmo/DIVERGENCE.md` carries the row.
+ * `mmo/docs/DIVERGENCE.md` carries the row.
  *
  * @param kind which of the eight below.
  * @param sessionId the contest this belongs to. 0 before a seat exists.

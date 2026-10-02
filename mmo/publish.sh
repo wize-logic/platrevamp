@@ -25,7 +25,7 @@
 #              (feed_pin.h) beside the server pin, so a player configures
 #              NOTHING: unzip, run, and every Play fetches <URL>/linux or
 #              <URL>/windows. The signature is the trust either way
-#              (mmo/FEED.md); an https channel is verified against the roots
+#              (mmo/docs/FEED.md); an https channel is verified against the roots
 #              the launcher compiles in and needs no rule at the proxy. ONE
 #              CARRY-OVER: a launcher from before 2026-09-05 speaks plain
 #              http only and refuses a redirect, so the http path has to
@@ -117,7 +117,7 @@ case "$URL" in
     https://*) ;;
     http://*)  warn "$URL is plain http: every fetch a player's launcher makes"
                warn "will be readable on the path. Fine for a server on a laptop;"
-               warn "a release bakes an https:// address (mmo/FEED.md)";;
+               warn "a release bakes an https:// address (mmo/docs/FEED.md)";;
     *) bad "$URL is not an https:// or http:// URL"; exit 1;;
 esac
 command -v openssl >/dev/null || { bad "no openssl"; exit 1; }
@@ -277,7 +277,7 @@ for host in "${HOSTS[@]}"; do
         # signed and hashed like any other, and the app's front door fetches
         # exactly that file when the revision here is ahead of its own,
         # proves it against this inventory, and hands it to the installer
-        # (mmo/FEED.md, "the android channel"). Same documents, same
+        # (mmo/docs/FEED.md, "the android channel"). Same documents, same
         # signature, same layout as the other two, so nothing downstream
         # needs a second shape to read -- and the .apk must be the ONLY
         # entry with that suffix, because the app takes the first.

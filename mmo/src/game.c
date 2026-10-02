@@ -725,7 +725,7 @@ int mmo_game_read_load_entity(const u8 *body, size_t n, mmo_load_entity *out)
      * others are read so a fuller packet still decodes to its true end rather
      * than leaving stray bytes the next reader would misalign on.
      *
-     * 0x20 IS OURS AND IT GOES LAST ON PURPOSE (mmo/DIVERGENCE.md). Retail's
+     * 0x20 IS OURS AND IT GOES LAST ON PURPOSE (mmo/docs/DIVERGENCE.md). Retail's
      * follower field is a dex id and nothing else, which cannot say which form
      * a Rotom is in, which coat a female Pikachu wears, or that the thing
      * walking behind that player is shiny. A bit of our own after every one of

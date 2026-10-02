@@ -3,7 +3,7 @@
  * origin: engine | the member arithmetic continues pokeplatinum's own, which is
  * the species id itself into pl_personal, wotbl, evo and (plus seven) into
  * pl_poke_icon. The appended bases, the palettes and every refusal are ours,
- * out of mmo/POKE_ICONS by way of tools/portspecies.py. */
+ * out of mmo/data/POKE_ICONS by way of tools/portspecies.py. */
 #include "species_port.h"
 
 #include "species_port.gen.h"

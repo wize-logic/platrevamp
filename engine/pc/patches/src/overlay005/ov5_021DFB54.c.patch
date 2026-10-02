@@ -1,0 +1,17 @@
+--- a/src/overlay005/ov5_021DFB54.c
++++ b/src/overlay005/ov5_021DFB54.c
+@@ -1680,6 +1680,14 @@
+ 
+ static void ov5_021E0FF0(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021E0FF0 *v0 = param1;
+     MapObject *v1 = PlayerAvatar_GetMapObject(v0->playerAvatar);
+ 

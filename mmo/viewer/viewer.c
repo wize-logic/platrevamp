@@ -113,7 +113,7 @@ struct viewer {
     struct view_ui_chat ui_chat; /* its first element: the chat box */
     /* Retail's in-game UI: the party strip on the right edge, the frames a
      * HUD entry raises, and the bar itself, which is registered last so its
-     * popup is over everything. mmo/UI.md. */
+     * popup is over everything. mmo/docs/UI.md. */
     struct view_ui_party ui_party;
     struct view_ui_wins  ui_wins;
     struct view_ui_bar   ui_bar;
@@ -2675,7 +2675,7 @@ int main(int argc, char **argv)
     view_ui_gpu_init(&vw.ui_gpu);
     vw.hud.dump = o.hud_dump;
     /* The UI layer and its elements. Order is draw order, back to front;
-     * events walk it the other way. mmo/UI.md is the guide to adding one. */
+     * events walk it the other way. mmo/docs/UI.md is the guide to adding one. */
     view_ui_layer_init(&vw.ui);
     vw.ui.canvas_mode = o.ui_screen;
     view_ui_offline_set(o.offline);

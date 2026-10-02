@@ -7,7 +7,7 @@
  * with the field side of unk_02092BE8.c (FieldSystem_InitPokegearArgs) and
  * launch_application.c (PokegearPhone_LaunchApp). Carried onto this engine's
  * BgConfig / PaletteData / SpriteSystem / ApplicationManager; GPLv3 beside
- * our AGPLv3, marked `decomp` in mmo/ORIGINS.md.
+ * our AGPLv3, marked `decomp` in mmo/docs/ORIGINS.md.
  *
  * THE DEVICE IS A CHILD APPLICATION OF THE FIELD, opened the way every
  * screen on the window's bar is (platrevamp_apps.c -> the start menu's patched

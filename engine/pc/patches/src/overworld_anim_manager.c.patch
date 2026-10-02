@@ -1,0 +1,19 @@
+--- a/src/overworld_anim_manager.c
++++ b/src/overworld_anim_manager.c
+@@ -182,7 +182,16 @@
+ 
+ static void OverworldAnimManager_Tick(SysTask *sysTask, void *sysTaskParam)
+ {
++    /* pc port: an effect counts its ticks; every second one at
++     * PC_FIELD_HZ=60. Its render runs every frame regardless, so it still
++     * follows what it is attached to (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
+     OverworldAnimManager *manager = sysTaskParam;
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     OverworldAnimManager_CallTickFunc(manager);
+ }
+ 

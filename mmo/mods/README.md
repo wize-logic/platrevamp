@@ -5,11 +5,11 @@ with a `mod.toml` and no `.c`. The running game overlays its files in
 front of the player's image. No ROM rebuild.
 
 The layout is the engine's, not a sibling of it. Read
-`$ENGINE_DIR/pc/mods/README.md` and follow that tree. Do not invent a
+`engine/pc/mods/README.md` and follow that tree. Do not invent a
 second schema, do not add a TOML library, and do not write a cook here.
 
 ```console
-$ make -f $ENGINE_DIR/pc/Makefile cook \
+$ make -f engine/pc/Makefile cook \
     PC_MODS_DIR=$PWD/mmo/mods PC_MODS=bodies,hub
 ```
 
@@ -39,7 +39,7 @@ name the `id`.
 | `bodies/` | authored | a person (gfx **276**) and a building (prop **590**) (`content/people/`, `content/props/`) |
 | `sprigatito/` | authored | species 496 (`content/pokemon/sprigatito/` + `records/species/`) |
 | `imports/` | ported | a recipe, not bytes. The Gen 5 content in it -- 156 species, their sheets, 92 moves, 41 abilities, the cries -- is composed by the CLIENT at the first Play out of the player's own Black and Platinum (`mmo_speciescompose_ensure`), which is the only way it reaches a machine that is not this one; `make -C mmo import IMPORT_ROM=<other.nds>` fills the recipe's own five lines |
-| `hgss/` | ported | the whole world Heart Gold draws — Johto and Kanto — out of a Heart Gold or SoulSilver cartridge: `make -C mmo import IMPORT_PKG=mods/hgss IMPORT_ROM=<heartgold.nds>` fills `.cooked/` with 538 maps, their ground, their buildings, their people, their doors, their text, 82 tracks and a folded script for 964 of the people and signs. Its recipe is one `region` line each; [../MAPFORMATS.md](../MAPFORMATS.md) is what crosses and what does not |
+| `hgss/` | ported | the whole world Heart Gold draws — Johto and Kanto — out of a Heart Gold or SoulSilver cartridge: `make -C mmo import IMPORT_PKG=mods/hgss IMPORT_ROM=<heartgold.nds>` fills `.cooked/` with 538 maps, their ground, their buildings, their people, their doors, their text, 82 tracks and a folded script for 964 of the people and signs. Its recipe is one `region` line each; [../docs/MAPFORMATS.md](../docs/MAPFORMATS.md) is what crosses and what does not |
 | `looks/` | ported | the four player trainers the creator offers past Platinum's own two -- HeartGold's Ethan and Lyra, Black's Hilbert and Hilda -- as overworld sheets, battle fronts and backs with the throw, and card faces, composed by the CLIENT at Play out of the player's own HeartGold, Black and Platinum (`lookcompose.c`; `tools/portlooks.py` is the oracle it is held to). Its bases are allocated past every other loaded package's claims, which is why it is one package for three cartridges and why `followcompose` skips it when allocating its own |
 | `platrevamp/` | compile-time | C plugin; see [platrevamp/README.md](platrevamp/README.md) |
 

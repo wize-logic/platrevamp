@@ -23,10 +23,10 @@
 # own, `594 + the map's own source header`, because there is no Sinnoh map for
 # a Johto one to land on. Not an index over the run: an index would have moved
 # every Johto map the day the Kanto line was added below it. The server derives
-# the same numbers from mmo/MAPS without ever seeing this package, which is
+# the same numbers from mmo/data/MAPS without ever seeing this package, which is
 # what makes a ported map addressable at all.
 #
-# WHAT CROSSES is mmo/MAPFORMATS.md's list, and the short version is: the
+# WHAT CROSSES is mmo/docs/MAPFORMATS.md's list, and the short version is: the
 # ground, the buildings, the people, the doors, the music, the text, and as
 # much of each script as a world with no story can honestly run. 964 of the two
 # regions' people and signs say their piece; the rest stand there, as every one

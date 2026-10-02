@@ -32,7 +32,7 @@
  * then lets its own strings_en.xml win at the same id. That overlay is how
  * Hail is drawn as Snowscape and how Protean has a name. mmo_display_string
  * is that lookup. Official post-DS moves (Moonblast and the rest) and every
- * Gen-6 retyping are still absent, and those still trap. mmo/DISPLAY.md is
+ * Gen-6 retyping are still absent, and those still trap. mmo/docs/DISPLAY.md is
  * the register.
  *
  * The trap contract is idmap.h's. A value with no verified correspondence

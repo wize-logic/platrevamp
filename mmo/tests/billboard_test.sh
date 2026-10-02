@@ -99,7 +99,7 @@ echo "a cooked body that is not shaped like a person:"
 # --- 1. the fixture, cut from the player's own image ------------------------
 #
 # Nothing is hard-coded about WHICH members these are: the two species are
-# named, mmo/FOLLOWERS says which sprite each draws, and the sizes are read back
+# named, mmo/data/FOLLOWERS says which sprite each draws, and the sizes are read back
 # out of the art. A cartridge where either is not the size this expects refuses
 # here rather than producing a measurement of the wrong thing.
 if ! python3 - "$ROOT" "$SRC4" "$tmp/mods/followtest" \

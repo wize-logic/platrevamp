@@ -10,7 +10,7 @@ import de.fiereu.bytecodec.*
  * script's gift meant to happen. [delta] is signed: negative consumes, positive gains. Shop buys
  * and sells never arrive this way; each is already an RPC of its own.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class BagDeltaPacket(
     val itemId: Int,

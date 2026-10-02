@@ -9,7 +9,7 @@
  * few cross-calls are declared, so the numbers below are written once.
  *
  * origin: decomp | pokeheartgold include/field_system.h (struct FollowMon),
- * include/follow_mon.h, src/save_follow_mon.c. See mmo/ORIGINS.md.
+ * include/follow_mon.h, src/save_follow_mon.c. See mmo/docs/ORIGINS.md.
  */
 #ifndef PLATREVAMP_FOLLOW_INTERNAL_H
 #define PLATREVAMP_FOLLOW_INTERNAL_H

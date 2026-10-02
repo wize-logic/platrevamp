@@ -375,7 +375,7 @@ $(APPOBJ)/mmo_frontdoor_launch.o: $(NROOT)/android/src/mmo_frontdoor_launch.c \
 # read (mmo_update_latest_revision), which is how the front door learns a
 # newer build exists, and the one-file fetch (mmo_update_fetch_package) that
 # brings the new APK down proven against the signed hash for the installer
-# to put in place. mmo/FEED.md, "the android channel", is the account. They
+# to put in place. mmo/docs/FEED.md, "the android channel", is the account. They
 # are the app's flags, not the viewer's: no SDL, no freetype.
 FEEDSRCS := feed.c feed_verify.c fetch.c update.c tls.c
 FEEDOBJS := $(FEEDSRCS:%.c=$(APPOBJ)/feed/%.o)

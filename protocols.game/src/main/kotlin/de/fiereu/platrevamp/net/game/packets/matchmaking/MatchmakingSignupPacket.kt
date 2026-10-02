@@ -61,7 +61,7 @@ private val SignupRequestCodec: Codec<SignupRequest> =
  * Sign up for matchmaking.
  *
  * This is c2s 0x48, which was bound as a battle action submit until the group was read against the
- * window that actually sends it. `mmo/PVP.md` is the table.
+ * window that actually sends it. `mmo/docs/PVP.md` is the table.
  */
 data class MatchmakingSignupPacket(val request: SignupRequest)
 

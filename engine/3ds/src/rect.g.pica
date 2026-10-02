@@ -1,0 +1,69 @@
+; 3ds/src/rect.g.pica -- two corners in, one quad out (11.14).
+;
+; Point mode with a stride of four registers: v0/v1 are the first vertex's
+; position and texture coordinate, v2/v3 the second's. The first is the
+; quad's top-left corner and the second its bottom-right; the other two
+; corners are one coordinate from each, which is what makes this exact --
+; every value emitted is a value the CPU wrote, and the projection is the
+; same four dp4s present.v.pica does, on the same numbers.
+;
+; The triangles come out in the six-vertex form's own order, TL BL BR then
+; TL BR TR, through the three vertex slots: the fourth emit lands in slot 1
+; with the winding inverted, which gives (TL, BR, TR) again. Culling is off
+; in the 2D state, so the winding is kept for the byte compare, not for the
+; cull.
+;
+; Seeded from devkitPro's 3ds-examples geoshader (zlib).
+
+.gsh point c0
+
+.fvec projection[4]
+
+.out outpos position
+.out outtc0 texcoord0
+
+.entry gmain
+.proc gmain
+	; top left
+	setemit 0
+	mov r8, v0
+	mov r9, v1
+	call corner
+	emit
+
+	; bottom left: x from the first corner, y from the second
+	setemit 1
+	mov r8, v0
+	mov r8.y, v2.y
+	mov r9, v1
+	mov r9.y, v3.y
+	call corner
+	emit
+
+	; bottom right, and the first triangle
+	setemit 2, prim
+	mov r8, v2
+	mov r9, v3
+	call corner
+	emit
+
+	; top right into slot 1, inverted: (TL, BR, TR)
+	setemit 1, prim inv
+	mov r8, v2
+	mov r8.y, v0.y
+	mov r9, v3
+	mov r9.y, v1.y
+	call corner
+	emit
+
+	end
+.end
+
+; r8: display-space position (x, y, z, 1); r9: texture coordinate
+.proc corner
+	dp4 outpos.x, projection[0], r8
+	dp4 outpos.y, projection[1], r8
+	dp4 outpos.z, projection[2], r8
+	dp4 outpos.w, projection[3], r8
+	mov outtc0, r9
+.end

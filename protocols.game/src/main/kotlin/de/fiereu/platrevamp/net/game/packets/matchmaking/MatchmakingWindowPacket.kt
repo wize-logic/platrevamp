@@ -137,7 +137,7 @@ private val QueueDefinitionCodec: Codec<QueueDefinition> =
  * come either way, because the tiering screen sits behind both.
  *
  * This is s2c 0x47, which was bound as a battle-screen packet until the group was read against the
- * window that actually receives it. `mmo/PVP.md` is the table.
+ * window that actually receives it. `mmo/docs/PVP.md` is the table.
  */
 data class MatchmakingWindowPacket(
     val open: Boolean,

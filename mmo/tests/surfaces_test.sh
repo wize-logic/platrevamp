@@ -25,7 +25,7 @@ set -eu
 
 ROOT=${1:?usage: surfaces_test.sh <mmo-root>}
 
-DOC="$ROOT/SURFACES.md"
+DOC="$ROOT/docs/SURFACES.md"
 PROTO="$ROOT/../protocols.game/src/main/kotlin/de/fiereu/platrevamp/net/game/GameProtocol.kt"
 
 for f in "$DOC" "$PROTO"; do

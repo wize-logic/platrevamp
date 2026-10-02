@@ -41,7 +41,7 @@ AVDMGR="$SDK/cmdline-tools/latest/bin/avdmanager"
 CONF="${EMU_CONF:-$HERE/emu.conf}"
 OUT="${EMU_OUT:-$ROOT/mmo/build/emu}"
 APK="${APK:-$ROOT/mmo/build/android-x86/platrevamp.apk}"
-ROM="${ROM:-${PC_ROM:-$HOME/decomp/pokeplatinum/build/rom/pokeplatinum.us.nds}}"
+ROM="${ROM:-${PC_ROM:-$(cd "$(dirname "$0")/../.." && pwd)/engine/build/rom/pokeplatinum.us.nds}}"
 PKG=org.platrevamp.handheld
 ACT=org.platrevamp.handheld/.PlatRevampActivity
 # An even console port well away from the default 5554, so a developer's own

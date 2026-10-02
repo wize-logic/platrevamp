@@ -16,7 +16,7 @@ set -eu
 ROOT=${1:?usage: battle_cmd_test.sh <mmo-root> [engine-dir]}
 ENGINE=${2:-}
 
-DOC="$ROOT/BATTLE.md"
+DOC="$ROOT/docs/BATTLE.md"
 HDR="$ENGINE/include/constants/battle/battle_controller.h"
 ANIM="$ROOT/include/battle_anim.h"
 PROTO="$ROOT/../protocols.game/src/main/kotlin/de/fiereu/platrevamp/net/game/GameProtocol.kt"

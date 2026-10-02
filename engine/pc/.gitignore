@@ -1,0 +1,6 @@
+.loop-*
+.recomp-*
+.upstream-*
+shots/
+mods/**/.cooked/
+__pycache__/

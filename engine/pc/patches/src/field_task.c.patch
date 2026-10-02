@@ -1,0 +1,21 @@
+--- a/src/field_task.c
++++ b/src/field_task.c
+@@ -67,6 +67,18 @@
+         return FALSE;
+     }
+ 
++    /* pc port: every field task counts in ticks -- scripts, transitions,
++     * the rod -- so at PC_FIELD_HZ=60 the whole stack runs on every second
++     * tick. What a task polls is state that persists, so nothing is missed
++     * (pc/src/pc_tick.c). */
++    {
++        extern int pc_tick_counts(void);
++
++        if (!pc_tick_counts()) {
++            return FALSE;
++        }
++    }
++
+     // Run invocations through the call-stack until it is empty.
+     while (fieldSys->task->func(fieldSys->task) == TRUE) {
+         FieldTask *prev = fieldSys->task->prev;

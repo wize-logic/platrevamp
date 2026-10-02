@@ -1374,12 +1374,12 @@ int mmo_speciescompose_sheets(const char *bw_rom, const char *pt_rom,
  * THE EFFECT FALLS BACK WHERE THE ENGINE HAS NOTHING: 64 of the 92 use effects
  * Gen 5 invented and the client's battle scripts stop at 276, so a damaging one
  * becomes plain HIT and a status one Splash's do-nothing -- which is what the
- * server already does with them (mmo/TABLES).
+ * server already does with them (mmo/data/TABLES).
  *
  * THE ANIMATION IS BORROWED. A Gen 5 move has no script in this game and its
  * own cannot be carried, so a Gen 4 move's script bytes are written under the
  * Gen 5 id -- one cartridge's member under another id, the same act as every
- * recipe line. Which donor is mmo/MOVE_ANIMS, a repository file a player does
+ * recipe line. Which donor is mmo/data/MOVE_ANIMS, a repository file a player does
  * not have, frozen into src/move_port.gen.h the way the machine pairing is.
  *
  * Mirrors tools/portmoves.py: entry, Rules, rewrap, grow_used_in_battle, fill.

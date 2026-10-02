@@ -56,7 +56,7 @@ private val BattleListRowCodec: Codec<BattleListRow> =
  * The battles in progress, for one category of the window's Matches tab.
  *
  * This is s2c 0x4E, which was bound as a battle move list until the group was read against the
- * window that actually receives it. `mmo/PVP.md` is the table.
+ * window that actually receives it. `mmo/docs/PVP.md` is the table.
  */
 data class MatchmakingBattleListPacket(
     val total: Short,

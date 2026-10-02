@@ -87,7 +87,7 @@ fi
 # two checks are about: they measure what this game answers for a species it has
 # no data for, which is the case every machine is in until a cartridge is
 # imported. On a machine WITH a fill the same probes answer with real icon
-# members instead (mmo/ASSETS.md), and the species port's own gate in
+# members instead (mmo/docs/ASSETS.md), and the species port's own gate in
 # import_test.sh is what covers that.
 echo "and the engine's answers past its own data, now that both are bounded:"
 

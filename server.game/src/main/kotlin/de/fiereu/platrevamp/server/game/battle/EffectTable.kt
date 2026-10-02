@@ -16,7 +16,7 @@ internal data class StageEffect(val stat: BattleStat, val delta: Int, val onSelf
  * are damaging moves whose rider needs a system this server lacks (Scald's burn, Hurricane's
  * confusion, Heavy Slam's weight, a Pledge's partner) and land as their base damage. The rest are
  * status moves that cannot act here (the rooms, Telekinesis, Soak, Heal Pulse, the guards) and fail
- * visibly. `mmo/TABLES` carries the list.
+ * visibly. `mmo/data/TABLES` carries the list.
  */
 internal object EffectTable {
   private val UP =

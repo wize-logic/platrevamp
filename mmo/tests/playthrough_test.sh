@@ -4,14 +4,14 @@
 # This walked the story with the headless client, which has no engine and
 # therefore no script VM: every scene it reached came from the server's
 # Kotlin corpus. That corpus was deleted on 2026-08-20 when the client's
-# own VM became the thing that runs a cutscene (mmo/DIVERGENCE.md, "who
+# own VM became the thing that runs a cutscene (mmo/docs/DIVERGENCE.md, "who
 # runs a cutscene"), so this client can no longer reach a single gate and
 # the test SKIPs rather than reporting a front of zero.
 #
 # It is kept, not deleted, because the gap it leaves is real and worth
 # naming: **there is no automated walk of the story any more.** Replacing
 # it means driving the FUSED client instead — a ROM, PC_INPUT keypad
-# script and strided frame dumps, the way mmo/PLAY.md describes — and
+# script and strided frame dumps, the way mmo/docs/PLAY.md describes — and
 # asserting on what the engine draws rather than on what a server sends.
 # The gate list below is the specification for that replacement.
 #

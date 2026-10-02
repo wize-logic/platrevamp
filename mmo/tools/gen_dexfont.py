@@ -25,7 +25,7 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENGINE = os.environ.get(
-    "ENGINE_DIR", os.path.expanduser("~/decomp/pokeplatinum")
+    "ENGINE_DIR", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "engine"))
 )
 OUT = os.path.join(REPO, "mmo", "src", "dexfont.gen.h")
 

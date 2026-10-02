@@ -89,7 +89,7 @@ class FieldMoveWallTest :
         // through. The two are counted APART, because a wrong tile has to show up as a wrong
         // number somewhere and blurring the two regions together is how it would not: the fifth
         // land-data section being read as the first tiles of a ported plane
-        // (mmo/MAPFORMATS.md) showed up here, as two waterfalls Sinnoh does not have.
+        // (mmo/docs/MAPFORMATS.md) showed up here, as two waterfalls Sinnoh does not have.
         val seen = java.util.IdentityHashMap<Any, Boolean>()
         var planes = intArrayOf(0, 0)
         var northSouth = intArrayOf(0, 0)

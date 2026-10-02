@@ -16,7 +16,7 @@ import de.fiereu.platrevamp.common.enums.Direction
  * tiles at a time and a bike ramp throws the rider either one or three, and which of the two is the
  * cycling gear, which is not on the wire. The client knows the count exactly, because the engine
  * hands it the movement action; the server does not trust it, it checks the terrain authorises a
- * step that long (`MapEventLayout.stepLanding`). See mmo/DIVERGENCE.md.
+ * step that long (`MapEventLayout.stepLanding`). See mmo/docs/DIVERGENCE.md.
  */
 data class MovementPacket(
     val x: Int,

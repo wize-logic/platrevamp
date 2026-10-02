@@ -2,10 +2,10 @@
 """Port HeartGold/SoulSilver maps into this game's own field archives.
 
 This is the `map` kind. Until 2026-08-21 it was refused by name, because the
-per-tile meanings had no oracle at either end (mmo/MAPFORMATS.md). They do now:
-mmo/TERRAIN_MAP carries a row for every HeartGold behaviour byte with the byte
+per-tile meanings had no oracle at either end (mmo/docs/MAPFORMATS.md). They do now:
+mmo/data/TERRAIN_MAP carries a row for every HeartGold behaviour byte with the byte
 to write in the Platinum map. The refusal that remained after it was about
-SCRIPTS, and since 2026-08-30 that one is half lifted too: mmo/SCRCMD pairs the
+SCRIPTS, and since 2026-08-30 that one is half lifted too: mmo/data/SCRCMD pairs the
 commands two oracles agree on and tools/portscript.py folds a script into the
 straight line a world whose story is over would run, so a map can cross standable,
 correct underfoot, and with 639 of its people and signs saying their piece.
@@ -24,7 +24,7 @@ WHAT CROSSES, AND WHAT DOES NOT
                   matrix of its own instead and every road out of a town is a
                   wall. An interior already has a matrix to itself (a Pokemon
                   Center's is 1x1) and only needs its land data renumbered.
-                  mmo/MAPS says which a map is.
+                  mmo/data/MAPS says which a map is.
     map textures  carried verbatim. NSBTX is the same container in both games.
     area record   synthesised, 8 bytes, pointing at where the above landed --
                   ONE PER SOURCE AREA BANK, not one per map. An area bank in
@@ -50,7 +50,7 @@ WHAT CROSSES, AND WHAT DOES NOT
     people        carried, art and all. An object event's sprite is an
                   mmodel.narc member in both games and this appends the ones a
                   map asks for, gives each an appended OBJ_EVENT_GFX id, and
-                  rewrites the records. mmo/SPRITES is the lookup and the
+                  rewrites the records. mmo/data/SPRITES is the lookup and the
                   member's own TEX0 palette name is the check. A sprite that
                   table marks `-` is one HeartGold has no art of its own for --
                   the VAR_n slots a script fills in, the gate shutters, the
@@ -70,10 +70,10 @@ WHAT CROSSES, AND WHAT DOES NOT
                   are the same container and their charmaps are IDENTICAL --
                   2,871 characters, every one at the same code -- so a bank
                   crosses without transcoding and a re-encode of one comes back
-                  byte for byte. mmo/MAPFORMATS.md has the check.
+                  byte for byte. mmo/docs/MAPFORMATS.md has the check.
     scripts       folded, with --scripts, by tools/portscript.py. Not remapped:
                   a ported region is a world where the source's story is OVER
-                  (mmo/STORYEND, by tools/gen_storyend.py), so every read of
+                  (mmo/data/STORYEND, by tools/gen_storyend.py), so every read of
                   one of its flags or variables is answered with the value the
                   story left it at, every write is dropped, and the branch
                   that follows is decided here. What lands is the straight
@@ -114,7 +114,7 @@ package and one run of this: the allocator hands out members map by map from a
 single cursor.
 
 A REGION IS A SELECTION, NOT A LIST. Every HeartGold map header carries its
-own `regionNo` -- 341 Johto to 199 Kanto -- and mmo/MAPS carries the column, so
+own `regionNo` -- 341 Johto to 199 Kanto -- and mmo/data/MAPS carries the column, so
 `--region johto` is the whole of one and nothing of the other. The header id
 each map answers to is `--header-base + ITS OWN SOURCE HEADER`, which is a rule
 the server can work out from the same table without ever seeing the package,
@@ -318,7 +318,7 @@ HEADER_FIELDS = (
 
 # This game's own camera templates: sCameraTypes[] in overlay005/field_camera.c
 # has seventeen, CAMERA_TYPE_DEFAULT through CAMERA_TYPE_UNUSED_16, and the
-# source's seventeen are appended after them by the patch mmo/CAMERAS feeds.
+# source's seventeen are appended after them by the patch mmo/data/CAMERAS feeds.
 PL_CAMERA_TYPES = 17
 MAP_LABEL_WINDOW_CITY = 1
 MAP_LABEL_WINDOW_TOWN = 2
@@ -342,7 +342,7 @@ ENCOUNTERS_NONE = 0xFFFF
 # of the same kind in `include/data/map_headers.h` rather than invented:
 # Jubilife City for a city, Sandgem Town's Pokemon Center for an interior. The
 # source header's own presentation fields are not carried as BYTES because
-# HeartGold packs a different set into the same bytes (mmo/MAPFORMATS.md), so
+# HeartGold packs a different set into the same bytes (mmo/docs/MAPFORMATS.md), so
 # what a ported map gets is the destination's answer for its kind -- except
 # the battle background, which crosses by NAME (BATTLE_BG below) and falls
 # back to the kind's only for a header that names none.
@@ -372,7 +372,7 @@ KINDS = {
                      bike=0, run=0, escape=0, fly=0, lighting=0),
 }
 
-# Which of mmo/MAPS's kind column maps onto which of the above. A kind with no
+# Which of mmo/data/MAPS's kind column maps onto which of the above. A kind with no
 # row here is one nothing has been ported of yet, and is refused by name rather
 # than dressed as a city.
 MAP_KINDS = {"city_town": "city", "interior": "interior",
@@ -383,7 +383,7 @@ MAP_KINDS = {"city_town": "city", "interior": "interior",
 # (HeartGold's include/constants/battle.h against this game's generated
 # battle_backgrounds.h): plain, water, city, forest, mountain, snow, three
 # rooms, three caves, then five Elite Four chambers and the Distortion World
-# slot HeartGold's enum still carries at 17. So the name mmo/MAPS reads off
+# slot HeartGold's enum still carries at 17. So the name mmo/data/MAPS reads off
 # the source header lands on the same number here, and a fight on Route 29
 # opens on the plain field HeartGold drew rather than on the mountain the
 # `route` kind used to guess -- 51 of its 64 routes are plain, and Sprout
@@ -413,7 +413,7 @@ BATTLE_SEQS = {
 
 # The tracks a trainer's eyes meeting yours plays, one per class and split by
 # region for the single class that differs. Which name goes with which class is
-# mmo/TRAINER_CLASS's last two columns; this is only the set to CARRY, taken
+# mmo/data/TRAINER_CLASS's last two columns; this is only the set to CARRY, taken
 # from that file so the two cannot drift.
 def encounter_seqs(classes: dict) -> list[str]:
     return sorted({row[3] for row in classes.values()}
@@ -485,7 +485,7 @@ FIELD_MOVE_STRENGTH = 10002
 # So a ported ball runs THIS game's routine, fed the cartridge's item and
 # count: the porter copies this game's own bank body and writes a stub per
 # HeartGold entry in front of it (`item_banks`), and the same again for the
-# hidden items out of mmo/HIDDEN_ITEMS. What neither game has room for is
+# hidden items out of mmo/data/HIDDEN_ITEMS. What neither game has room for is
 # the FLAG. This game's 2912 flags are all spoken for and a HeartGold ball's
 # would land on a Sinnoh trainer's, so the client grows its flag array by a
 # band of HeartGold's item flags -- 0x320 (HIDDEN_ITEMS_FLAG_BASE) up to
@@ -610,8 +610,8 @@ def ported_item_flag(flag: int) -> int:
 
 
 def load_hidden_items() -> dict[int, tuple[int, int]]:
-    """mmo/HIDDEN_ITEMS: the index a hidden item's script names -> (item, count)."""
-    path = MMO / "HIDDEN_ITEMS"
+    """mmo/data/HIDDEN_ITEMS: the index a hidden item's script names -> (item, count)."""
+    path = MMO / "data" / "HIDDEN_ITEMS"
     if not path.is_file():
         die("no %s; run tools/gen_hidden_items.py" % path)
     out: dict[int, tuple[int, int]] = {}
@@ -725,7 +725,7 @@ PL_AREA_DUMMY = 1
 # WHERE A PORTED MAP'S HEADER ID STARTS. This game's own table is 593 entries
 # (`sMapHeaders`, 0..592) and 593 itself is the authored hub's, so 594 is the
 # first id a port may answer to. The server derives the same numbers from
-# mmo/MAPS rather than reading them out of a package it does not have, so this
+# mmo/data/MAPS rather than reading them out of a package it does not have, so this
 # constant is one half of a rule that has to hold in two languages -- see
 # `codegen/.../maps/PortedMaps.kt`.
 FIRST_FREE_HEADER = 594
@@ -863,7 +863,7 @@ class Scene:
 
 
 def load_scenes(path: Path) -> dict[str, Scene | None]:
-    """map name -> its Scene, or None if mmo/MAPSCENES could not read it."""
+    """map name -> its Scene, or None if mmo/data/MAPSCENES could not read it."""
     if not path.is_file():
         die("no %s; run tools/gen_mapscenes.py" % path)
     out: dict[str, Scene | None] = {}
@@ -889,7 +889,7 @@ def load_scenes(path: Path) -> dict[str, Scene | None]:
 
 def load_walls(path: Path) -> dict[str, tuple[set[int], set[int]]]:
     """map name -> (flags to treat as SET, flags to treat as CLEAR) on top of
-    the scene: mmo/MAPWALLS, the hand-written rows for the people the story
+    the scene: mmo/data/MAPWALLS, the hand-written rows for the people the story
     stood in a visitor's way and the ones it kept off stage."""
     out: dict[str, tuple[set[int], set[int]]] = {}
     if not path.is_file():
@@ -909,9 +909,9 @@ def load_walls(path: Path) -> dict[str, tuple[set[int], set[int]]]:
 # for Lugia's object, `pip_n`, and `rbanzaiheroine` contracted to RBANZAIINE.
 # Each is paired by hand on a THIRD oracle rather than by loosening the rule,
 # because the rule is the only thing stopping a port drawing the wrong person.
-# That oracle is inside the cartridge and independent of mmo/SPRITES:
+# That oracle is inside the cartridge and independent of mmo/data/SPRITES:
 # HeartGold's own sprite table (asm/overlay_01_sprite_data.s) sends each of
-# these sprites to exactly the member mmo/SPRITES names, so two answers agree
+# these sprites to exactly the member mmo/data/SPRITES names, so two answers agree
 # already and only the spelling of the palette is short. Sprite LUG_OBJ01 is
 # the one that costs something: it is Lugia, standing in its own cave, and
 # without this row nobody is drawn there at all.
@@ -923,7 +923,7 @@ HAND_PALETTES = {
 
 
 def palette_agrees(name: str, pal: str) -> bool:
-    """Whether an mmodel member's own palette name is the sprite mmo/SPRITES says.
+    """Whether an mmodel member's own palette name is the sprite mmo/data/SPRITES says.
 
     The two oracles agree on 247 of the 832 sprites with a member SPELT THE
     SAME WAY, and on 257 once two spellings HeartGold uses throughout are
@@ -947,7 +947,7 @@ def palette_agrees(name: str, pal: str) -> bool:
     if HAND_PALETTES.get(b) == a:
         return True
     # A static follower's member is the species' follower sheet, and every
-    # follower sheet calls its palette tsure_poke0 (mmo/SPRITES says why).
+    # follower sheet calls its palette tsure_poke0 (mmo/data/SPRITES says why).
     if b.startswith("follower_mon_") and a in ("tsure_poke0", "tsure_poke1"):
         return True
     if a.endswith("_pl"):
@@ -990,7 +990,7 @@ def nsbtx_palette_name(blob: bytes) -> str | None:
     An mmodel member is an NSBTX whose TEX0 carries two NNS resource
     dictionaries, and the palette one holds a single 16-byte name -- `gswoman2`
     for the member `MMODEL_GSWOMAN2` says draws SPRITE_GSWOMAN2. That is the
-    second oracle mmo/SPRITES is checked against, read out of the player's own
+    second oracle mmo/data/SPRITES is checked against, read out of the player's own
     cartridge rather than out of a header.
     """
     if len(blob) < 0x14 or blob[:4] not in (b"BTX0", b"BMD0"):
@@ -1241,8 +1241,8 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
       the art carried for it -- or, where `gfx_of` answers None, the person is
       left behind, because HeartGold has no art of its own under that id;
     * the HIDE FLAG, which becomes 0 -- a flag nothing sets -- after the
-      object has been kept or dropped on what mmo/MAPSCENES says the source's
-      own arrival script does with it, and on what mmo/MAPWALLS says a
+      object has been kept or dropped on what mmo/data/MAPSCENES says the source's
+      own arrival script does with it, and on what mmo/data/MAPWALLS says a
       visitor should find instead: a `set` row drops a person the story put
       in the way, a `clear` row keeps one it kept off stage, and either wins
       over the scene. A person the arrival script deletes by number
@@ -1261,7 +1261,7 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
     rebased rather than kept or zeroed: the flag onto the client's band of
     HeartGold's item flags, the script onto the package's copy of this game's
     own ball bank (`items`, from `item_banks`). A hidden item is the bg event
-    of the same bargain; one whose index mmo/HIDDEN_ITEMS does not know is
+    of the same bargain; one whose index mmo/data/HIDDEN_ITEMS does not know is
     dropped whole, because a type-2 event with no script is one the engine
     asks a flag about that it cannot name.
 
@@ -1279,7 +1279,7 @@ def convert_events(member: bytes, ox: int, oy: int, scene: Scene | None,
     whatever the scene says about its flag, because a visitor's world offers
     every one of those fights once: its flag becomes the next one of the
     static band, its script the folded lead-up, and the site is appended to
-    `sites` for static_sites.txt. A `set` row in mmo/MAPWALLS still drops it.
+    `sites` for static_sites.txt. A `set` row in mmo/data/MAPWALLS still drops it.
     """
     ev = parse_events(member)
     used: set[int] = set()
@@ -1607,11 +1607,11 @@ def _pl_defines(engine: Path, rel: str, names: tuple) -> list[int]:
 
 
 def _script_op(table: dict, name: str) -> tuple[int, int]:
-    """(HeartGold's opcode, this game's) for a command mmo/SCRCMD pairs by name."""
+    """(HeartGold's opcode, this game's) for a command mmo/data/SCRCMD pairs by name."""
     for c in table.values():
         if c.hg_name == name and c.pl is not None:
             return c.hg, c.pl
-    die("mmo/SCRCMD pairs no command named %s" % name)
+    die("mmo/data/SCRCMD pairs no command named %s" % name)
 
 
 def _bank_member(bodies: list[bytes | None], body: bytes, table_end: int,
@@ -1754,7 +1754,7 @@ def apricorn_bank(table: dict) -> bytes:
     def op(name: str, *ops: int) -> bytes:
         c = by_name.get(name)
         if c is None:
-            die("mmo/SCRCMD pairs no command named %s for the apricorn bank" % name)
+            die("mmo/data/SCRCMD pairs no command named %s for the apricorn bank" % name)
         if len(ops) != len(c.widths):
             die("%s takes %d operand(s), the apricorn bank gave %d"
                 % (name, len(c.widths), len(ops)))
@@ -1807,7 +1807,7 @@ def fieldmove_bank(table: dict, pl: dict) -> bytes:
         """A command by the SOURCE's name, through the pairing."""
         c = by_name.get(name)
         if c is None:
-            die("mmo/SCRCMD pairs no command named %s for the field-move bank" % name)
+            die("mmo/data/SCRCMD pairs no command named %s for the field-move bank" % name)
         return emit(c.pl, c.widths, name, ops)
 
     def own(name: str, *ops: int) -> bytes:
@@ -2050,7 +2050,7 @@ def parse_args(argv: list[str]) -> dict:
         a = argv[i]
         if a == "--map":
             if i + 1 >= len(argv):
-                die("--map needs a name from mmo/MAPS")
+                die("--map needs a name from mmo/data/MAPS")
             cur = dict(name=argv[i + 1], header=None, label=None, bgm=None)
             opts["maps"].append(cur)
             i += 2
@@ -2073,7 +2073,7 @@ def parse_args(argv: list[str]) -> dict:
             continue
         if a == "--region":
             if i + 1 >= len(argv):
-                die("--region needs the word mmo/MAPS uses (johto, kanto)")
+                die("--region needs the word mmo/data/MAPS uses (johto, kanto)")
             # Several regions in ONE run, because a package's appended members
             # must start at the built image's counts and run without a gap:
             # two runs would both start there and claim the same numbers. It is
@@ -2202,7 +2202,7 @@ def region_run(maps: dict[str, dict], regions: list[str],
         rows = sorted((r for r in maps.values() if r["region"] == region),
                       key=lambda r: r["header"])
         if not rows:
-            die("no map in mmo/MAPS is in region %r; the column takes the word "
+            die("no map in mmo/data/MAPS is in region %r; the column takes the word "
                 "HeartGold's own headers use (johto, kanto)" % region)
         for row in rows:
             if row["kind"] not in MAP_KINDS:
@@ -2453,7 +2453,7 @@ def port_music(rom: Path, dest_rom: Path, wanted: list[str]
     ids: dict[str, int] = {}
     for want in wanted:
         if want not in source.names["SEQ"]:
-            die("no sequence called %s in %s -- mmo/MAPS names it and the "
+            die("no sequence called %s in %s -- mmo/data/MAPS names it and the "
                 "source archive does not have it" % (want, src))
         i = source.names["SEQ"].index(want)
         seq = len(out.info["SEQ"])
@@ -2472,16 +2472,16 @@ def main(argv: list[str]) -> int:
     opts = parse_args(argv)
     rom, pkg, dest_rom = opts["rom"], opts["pkg"], opts["dest_rom"]
 
-    maps = load_maps(MMO / "MAPS")
-    sprites = load_sprites(MMO / "SPRITES")
-    scenes = load_scenes(MMO / "MAPSCENES")
-    walls = load_walls(MMO / "MAPWALLS")
-    tmap = load_terrain_map(MMO / "TERRAIN_MAP")
+    maps = load_maps(MMO / "data" / "MAPS")
+    sprites = load_sprites(MMO / "data" / "SPRITES")
+    scenes = load_scenes(MMO / "data" / "MAPSCENES")
+    walls = load_walls(MMO / "data" / "MAPWALLS")
+    tmap = load_terrain_map(MMO / "data" / "TERRAIN_MAP")
     # Where the story left every variable and flag, by number: the fold's
     # premise (tools/gen_storyend.py; the scenes above were run from it).
-    story = gen_storyend.load(MMO / "STORYEND")
+    story = gen_storyend.load(MMO / "data" / "STORYEND")
     if not story[0]:
-        die("no rows in %s; run tools/gen_storyend.py" % (MMO / "STORYEND"))
+        die("no rows in %s; run tools/gen_storyend.py" % (MMO / "data" / "STORYEND"))
 
     if opts["region"]:
         if opts["maps"]:
@@ -2491,7 +2491,7 @@ def main(argv: list[str]) -> int:
 
     for m in opts["maps"]:
         if m["name"] not in maps:
-            die("no map called %r in mmo/MAPS" % m["name"])
+            die("no map called %r in mmo/data/MAPS" % m["name"])
         row = maps[m["name"]]
         if row["kind"] not in MAP_KINDS:
             die("%s is a %r and nothing of that kind has been ported: its "
@@ -2541,11 +2541,11 @@ def main(argv: list[str]) -> int:
     msg_src = rom_members(rom, SRC_MSG) if opts["scripts"] else []
     cmds = {}
     if opts["scripts"]:
-        cmds = portscript.load_table(MMO / "SCRCMD")
+        cmds = portscript.load_table(MMO / "data" / "SCRCMD")
         if not cmds:
-            die("mmo/SCRCMD pairs nothing; run tools/gen_scripts.py")
+            die("mmo/data/SCRCMD pairs nothing; run tools/gen_scripts.py")
         print("portmap: %d script command(s) this port may carry, out of "
-              "mmo/SCRCMD" % len(cmds))
+              "mmo/data/SCRCMD" % len(cmds))
 
     # A warp names the SOURCE map's header id. This is the only thing that turns
     # one into a door that works: source header -> the header this port gave it.
@@ -2811,7 +2811,7 @@ def main(argv: list[str]) -> int:
             die("--trainers needs --dest-rom: a trainer is appended to this "
                 "game's own trainer archives and its lines to this game's own "
                 "message banks, and neither is in the cartridge")
-        classes = porttrainers.load_classes(MMO / "TRAINER_CLASS")
+        classes = porttrainers.load_classes(MMO / "data" / "TRAINER_CLASS")
         want: list[int] = []
         seen_ev: set[int] = set()
         for m in opts["maps"]:
@@ -2879,7 +2879,7 @@ def main(argv: list[str]) -> int:
     def gfx_of(sprite: int) -> int | None:
         """The appended OBJ_EVENT_GFX id for a source sprite, carrying its art.
 
-        Two answers have to agree before a member is carried: mmo/SPRITES says
+        Two answers have to agree before a member is carried: mmo/data/SPRITES says
         which member draws the sprite, and the member's own TEX0 names its
         palette after it (`palette_agrees`). A sprite whose two answers
         disagree is NOT carried -- the guarantee that a port never draws the
@@ -2895,14 +2895,14 @@ def main(argv: list[str]) -> int:
         if sprite in artless or sprite in mismatched:
             return None
         if sprite not in sprites:
-            die("sprite %d has no row in mmo/SPRITES -- the map places "
+            die("sprite %d has no row in mmo/data/SPRITES -- the map places "
                 "somebody this port cannot even name" % sprite)
         member, name = sprites[sprite]
         if member is None:
             artless.add(sprite)
             return None
         if member >= len(mmodel_src):
-            die("mmo/SPRITES sends sprite %d to mmodel member %d and the "
+            die("mmo/data/SPRITES sends sprite %d to mmodel member %d and the "
                 "cartridge has %d" % (sprite, member, len(mmodel_src)))
         blob = mmodel_src[member]
         pal = nsbtx_palette_name(blob)
@@ -3256,13 +3256,13 @@ def main(argv: list[str]) -> int:
                 site["header"], site["oid"], site["species"], site["level"],
                 site["flag"], site["src_flag"], site["name"]))
         write_generated(pkg, "static_sites.txt", "".join(rows))
-        # And the same rows as a tracked table, mmo/STATIC_SITES, which is
+        # And the same rows as a tracked table, mmo/data/STATIC_SITES, which is
         # what the server's codegen marks its people from: the fold is the
         # one oracle for which scenes reach their fight, and it needs the
         # cartridge, so the cook writes the answer down where a build
         # without one can read it. mapformat_test.sh holds the two copies
         # together.
-        (MMO / "STATIC_SITES").write_text(
+        (MMO / "data" / "STATIC_SITES").write_text(
             "# STATIC_SITES -- GENERATED by tools/portmap.py from the "
             "cartridge; DO NOT EDIT.\n#\n"
             "# The HeartGold people whose script stages a wild fight, as the\n"
@@ -3275,7 +3275,7 @@ def main(argv: list[str]) -> int:
             "# (`make -C mmo import IMPORT_ROM=<heartgold.nds> IMPORT_PKG=mods/hgss`).\n"
             + "".join(rows[1:]))
         print("portmap: %d static site(s) -- a scripted wild fight the server "
-              "deals on a press, on flags %d..%d; mmo/STATIC_SITES written"
+              "deals on a press, on flags %d..%d; mmo/data/STATIC_SITES written"
               % (len(static_sites), PORTED_STATIC_FLAGS_START,
                  PORTED_STATIC_FLAGS_START + len(static_sites) - 1))
 
@@ -3582,7 +3582,7 @@ def main(argv: list[str]) -> int:
         # The camera a map is looked at through is its own header's: the
         # source's seventeen templates ride after this game's seventeen
         # (mods/platrevamp/patches/src/overlay005/field_camera.c.patch, from
-        # mmo/CAMERAS), so a gym HeartGold viewed in perspective from a low
+        # mmo/data/CAMERAS), so a gym HeartGold viewed in perspective from a low
         # angle is not flattened into this game's orthographic room camera.
         camera = kind["camera"]
         if 0 <= m.get("cam", -1) < PL_CAMERA_TYPES:
@@ -3755,19 +3755,19 @@ def main(argv: list[str]) -> int:
         print("portmap: %d person(s) left behind, hidden by their map's own "
               "arrival script" % totals["dropped_hidden"])
     if totals.get("dropped_walled") or totals.get("kept_opened"):
-        print("portmap: %d person(s) left behind and %d kept on mmo/MAPWALLS' "
+        print("portmap: %d person(s) left behind and %d kept on mmo/data/MAPWALLS' "
               "say-so" % (totals.get("dropped_walled", 0),
                           totals.get("kept_opened", 0)))
     if totals.get("dropped_unread"):
         print("portmap: %d person(s) left behind carrying a hide flag on a map "
-              "with no row in mmo/MAPSCENES" % totals["dropped_unread"])
+              "with no row in mmo/data/MAPSCENES" % totals["dropped_unread"])
     if artless:
         print("portmap: %d sprite(s) HeartGold has no art of its own for, so "
               "the people wearing them stayed behind: %s"
               % (len(artless), ", ".join(sorted(sprites[s][1]
                                                 for s in artless))))
     for s, (member, pal) in sorted(mismatched.items()):
-        print("portmap: mmo/SPRITES says sprite %d is %s and mmodel member %d "
+        print("portmap: mmo/data/SPRITES says sprite %d is %s and mmodel member %d "
               "calls its palette %r -- the two oracles disagree, so the art is "
               "not carried and nobody wears it"
               % (s, sprites[s][1], member, pal))
@@ -3791,7 +3791,7 @@ def main(argv: list[str]) -> int:
               % totals["apricorn trees"])
     if totals.get("balls_unflagged") or totals.get("hidden_unknown"):
         print("portmap: %d ball(s) left behind with a flag off the band, %d "
-              "hidden item(s) with an index mmo/HIDDEN_ITEMS does not know"
+              "hidden item(s) with an index mmo/data/HIDDEN_ITEMS does not know"
               % (totals.get("balls_unflagged", 0),
                  totals.get("hidden_unknown", 0)))
     print("portmap: %d people, %d signs, %d doors (%d of them parked outside "

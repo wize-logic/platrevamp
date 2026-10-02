@@ -39,7 +39,7 @@ import unicodedata
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENGINE = os.environ.get(
-    "ENGINE_DIR", os.path.expanduser("~/decomp/pokeplatinum")
+    "ENGINE_DIR", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "engine"))
 )
 
 
@@ -109,7 +109,7 @@ def engine_items(items_txt, data_dir, gba_ids):
     return out
 
 
-FILL_TABLE = os.path.join(REPO, "mmo/ITEM_FILL")
+FILL_TABLE = os.path.join(REPO, "mmo/data/ITEM_FILL")
 
 
 def fill_items(path):
@@ -174,7 +174,7 @@ def main():
     filled = fill_items(FILL_TABLE)
     for item_id, info in filled.items():
         if item_id in engine:
-            raise SystemExit("gen_idmap_items: mmo/ITEM_FILL names %d, which the engine has"
+            raise SystemExit("gen_idmap_items: mmo/data/ITEM_FILL names %d, which the engine has"
                              % item_id)
         engine[item_id] = info
     server = server_items(SERVER_NAMES)

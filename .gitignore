@@ -84,7 +84,7 @@ docker-compose.override.yml
 /mmo/mods/sound_*_*/music.txt
 
 # The operator's feed signing key. It signs every update players fetch;
-# it never enters the repository (mmo/publish.sh, mmo/FEED.md).
+# it never enters the repository (mmo/publish.sh, mmo/docs/FEED.md).
 feed_private.pem
 *feed_private*.pem
 
@@ -99,3 +99,7 @@ feed_private.pem
 /decomp/pokefirered/
 /decomp/pokeheartgold/
 /decomp/pokeplatinum/
+
+
+# clangd's compile database, generated from the real build lines.
+/mmo/compile_commands.json

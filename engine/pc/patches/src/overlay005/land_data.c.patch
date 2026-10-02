@@ -1,0 +1,28 @@
+--- a/src/overlay005/land_data.c
++++ b/src/overlay005/land_data.c
+@@ -1,5 +1,9 @@
+ #include "overlay005/land_data.h"
+ 
++/* pc port: the map's lamps, named by their materials, for a producer's
++ * night (pc/src/pc_map_lamps.c). */
++#include "pc_map_lamps.h"
++
+ #include <nitro.h>
+ #include <string.h>
+ 
+@@ -1938,6 +1942,7 @@
+         GF_ASSERT(mapModel);
+ 
+         NNS_G3dRenderObjInit(ctx->mapRenderObj, mapModel);
++        pc_map_lamps_watch(ctx->mapRenderObj);
+ 
+         *ctx->loadedMapValid = TRUE;
+         ctx->currentSubTask = MAP_MODEL_LOADER_SUBTASK_END_TASK;
+@@ -1991,6 +1996,7 @@
+ 
+     GF_ASSERT(mapModel);
+     NNS_G3dRenderObjInit(mapRenderObj, mapModel);
++    pc_map_lamps_watch(mapRenderObj);
+ 
+     return mapModel;
+ }

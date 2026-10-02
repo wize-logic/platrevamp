@@ -272,7 +272,7 @@ int platrevamp_species_is_ported(unsigned species)
  * garbled name rather than only in a box somebody has to open.
  *
  * Nothing here is a check; it prints, and tests/sprite_oracle_test.sh is what
- * holds the numbers to what mmo/POKE_ICONS and the server's own table say. */
+ * holds the numbers to what mmo/data/POKE_ICONS and the server's own table say. */
 void platrevamp_species_dump_ported(int species)
 {
     charcode_t name[32];

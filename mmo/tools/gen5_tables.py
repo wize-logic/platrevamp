@@ -12,7 +12,7 @@ WHY THIS IS A PYTHON TOOL AND NOT A KOTLIN GENERATOR. The data is in NARC
 archives inside an NDS image. The engine port already has a reader for those
 (pc/modport.py, NitroRom) and this repo's standing rule is to import it rather
 than write a second one; codegen has no NDS reader at all and adding one would
-be exactly that second parser. mmo/TERRAIN_MAP is the precedent for a tool here
+be exactly that second parser. mmo/data/TERRAIN_MAP is the precedent for a tool here
 emitting a table codegen reads.
 
 WHAT IS TAKEN AND WHAT IS NOT. Only ids Platinum does not have: species

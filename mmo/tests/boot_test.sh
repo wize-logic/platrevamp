@@ -26,7 +26,7 @@
 #      screen whichever of the two the field puts there. The device stays
 #      VANILLA: the six platrevamp apps that used to be seated on it are gone
 #      with the poketch mods (chat and the widget screens are the window's
-#      UI layer now, mmo/UI.md), so the boot must never print "poketch take".
+#      UI layer now, mmo/docs/UI.md), so the boot must never print "poketch take".
 #      PLATREVAMP_MAIL arms the engine mail viewer on that same boot.
 #      PLATREVAMP_UNION arms the communication club's join list.
 #   4b. PLATREVAMP_WIDGET arms the kit that draws a described screen: a

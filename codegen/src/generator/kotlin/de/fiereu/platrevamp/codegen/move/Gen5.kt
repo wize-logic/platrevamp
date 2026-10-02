@@ -8,7 +8,7 @@ import java.io.File
  *
  * A Gen 5 move carries only the five flags Gen 5 has a bit for. King's rock and the two flags that
  * say how the DS draws a move are not in its data at all, so they are absent here rather than
- * guessed at from the effect; mmo/TABLES is where that gap is written down.
+ * guessed at from the effect; mmo/data/TABLES is where that gap is written down.
  */
 fun gen5Moves(dir: File): List<ParsedMove> =
     Gen5Tables(dir).moves.map {

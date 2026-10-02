@@ -15,8 +15,8 @@ import de.fiereu.bytecodec.U16LE
  * - **s2c (0xDD)** is the seat at join, absolute like the script state's: what the server holds is
  *   what the character has, none included.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`. Two ids rather than one because no id is
- * free in both directions of both tables any more (SURFACES.md, "The declared gaps").
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`. Two ids rather than one because no id
+ * is free in both directions of both tables any more (SURFACES.md, "The declared gaps").
  */
 data class RegisteredItemPacket(
     val itemId: Int,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """porticons.py -- the box and party icons of Black's 156 species, into this game's own archive.
 
-mmo/ASSETS.md says a Gen 5 cartridge refuses, and it is right about the archive
+mmo/docs/ASSETS.md says a Gen 5 cartridge refuses, and it is right about the archive
 it measured: `a/0/0/4`, the battle sprites, where a species is twenty members of
 compressed tile pools and cell banks that no Gen 4 path can consume. The ICONS
 are a different archive and nobody had looked at them. They port whole.
@@ -60,7 +60,7 @@ own recipe vocabulary, beside `pokemon` and `item_icon`, reading this table.
     porticons.py --rom PATH [--engine DIR] [--host-rom PATH] [--out FILE] [--check]
 
 --check    read and verify, write nothing.
---out      where the table goes (default mmo/POKE_ICONS).
+--out      where the table goes (default mmo/data/POKE_ICONS).
 """
 
 import argparse
@@ -298,7 +298,7 @@ def main(argv):
     ap.add_argument("--rom", required=True, help="a Black or White NDS image")
     ap.add_argument("--engine", help="the pokeplatinum checkout to verify against")
     ap.add_argument("--host-rom", help="the built Platinum image (default: the engine's)")
-    ap.add_argument("--out", help="where the table goes (default mmo/POKE_ICONS)")
+    ap.add_argument("--out", help="where the table goes (default mmo/data/POKE_ICONS)")
     ap.add_argument("--check", action="store_true", help="verify only, write nothing")
     args = ap.parse_args(argv)
 
@@ -343,7 +343,7 @@ def main(argv):
     text, rows = render(black_icons, arm9, table)
     if args.check:
         return 0
-    out = Path(args.out) if args.out else MMO / "POKE_ICONS"
+    out = Path(args.out) if args.out else MMO / "data" / "POKE_ICONS"
     out.write_text(text)
     print("  wrote %d rows to %s" % (len(rows), out))
     return 0

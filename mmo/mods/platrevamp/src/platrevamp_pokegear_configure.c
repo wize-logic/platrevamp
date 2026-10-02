@@ -4,7 +4,7 @@
  * origin: decomp | pokeheartgold src/application/pokegear/configure/
  * pokegear_configure.c, overlay_101_021EED44.c, overlay_101_021EF1D8.c and
  * overlay_101_021EF6D0.c, on this engine's services. GPLv3 beside our
- * AGPLv3, marked `decomp` in mmo/ORIGINS.md.
+ * AGPLv3, marked `decomp` in mmo/docs/ORIGINS.md.
  *
  * HeartGold unlocks every skin from the start ("the ability to unlock skins
  * was likely removed late in development", its decompilation says), and so

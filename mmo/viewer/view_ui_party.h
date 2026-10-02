@@ -11,7 +11,7 @@
  * one.
  *
  * Geometry is view_ui_game.c's and the suite holds it; this file is the
- * pixels. mmo/UI.md is the guide.
+ * pixels. mmo/docs/UI.md is the guide.
  */
 
 #ifndef PLATREVAMP_VIEW_UI_PARTY_H

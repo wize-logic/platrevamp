@@ -21,7 +21,7 @@
  *
  * What this file does NOT do is fetch. That is fetch.c and update.c, which
  * stage every download and prove it against what this file verified before
- * anything is installed; see mmo/FEED.md. What is here is the half that
+ * anything is installed; see mmo/docs/FEED.md. What is here is the half that
  * decides: verify, parse, compare against the install, and refuse to start a
  * game the feed does not vouch for, saying which file and why.
  *
@@ -189,7 +189,7 @@ int mmo_feed_declares(const mmo_feed_update *u, const char *relpath);
  *
  * which repairs when the install is at or above the floor and not when it is
  * below it. That is the opposite of what it says and of what the caller
- * around it wants, and it is not copied: see mmo/FEED.md.
+ * around it wants, and it is not copied: see mmo/docs/FEED.md.
  */
 int mmo_feed_needs_repair(int revision, int min_revision);
 

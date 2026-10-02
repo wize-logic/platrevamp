@@ -11,7 +11,7 @@
  * palette, and `tests/import_test.sh` has walked one for months.
  *
  * A follower Pokemon is not drawn that way, and it is wrong on every axis at
- * once (measured against IPGE, written up in mmo/ASSETS.md):
+ * once (measured against IPGE, written up in mmo/docs/ASSETS.md):
  *
  *      frames      8, not 16
  *      palettes    2 -- a normal coat and a shiny one -- not 1

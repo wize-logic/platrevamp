@@ -12,7 +12,7 @@ import de.fiereu.platrevamp.pokemon.EvolutionRegistry
  * [WildEncounterTable] carries was read out of Platinum's own encounter archive, and nothing below
  * touches one. The expansion is a separate list, appended to whatever the cartridge's table
  * produced, so a reader can always tell the two apart and a diff of the generated maps against the
- * decomp still passes. `mmo/DIVERGENCE.md` is where it is registered.
+ * decomp still passes. `mmo/docs/DIVERGENCE.md` is where it is registered.
  *
  * WHY IT IS APPENDED AND NOT MIXED IN. A Gen 4 grass table is twelve slots at fixed positions, and
  * five separate families of conditional swap write into those positions by index: the hour over 2

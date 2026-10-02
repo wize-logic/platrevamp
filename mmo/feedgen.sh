@@ -3,7 +3,7 @@
 # mmo/feedgen.sh — an install tree, turned into a signed update channel.
 #
 # The launcher updates by holding an install to a signed inventory
-# (mmo/FEED.md): two XML documents, each beside a detached PKCS#1 v1.5
+# (mmo/docs/FEED.md): two XML documents, each beside a detached PKCS#1 v1.5
 # SHA-256 RSA signature, plus every file of the install. This script writes
 # that channel as one directory any static web server can serve as-is:
 #

@@ -17,7 +17,7 @@ private fun parseRegionSource(spec: String): RegionSource {
  * A whole region that reached the client out of another cartridge: `ported|<decomp dir>|<mmo
  * dir>|<region>|<header base>|<wire region id>`. Not a [RegionSource] — its maps have no generated
  * source here, only the walkable surface and the address the port gave them, and both come out of
- * `mmo/MAPS`.
+ * `mmo/data/MAPS`.
  */
 private data class PortedSource(
     val dir: File,

@@ -1,0 +1,24 @@
+--- a/src/field_transition.c
++++ b/src/field_transition.c
+@@ -29,6 +29,12 @@
+ 
+     switch (data->taskState) {
+     case 0:
++        /* pc port: the effect is thirty tasks that count ticks; the field
++         * takes the console's two waits until it is done (pc/src/pc_tick.c). */
++        {
++            extern void pc_tick_hold(int on);
++            pc_tick_hold(1);
++        }
+         EncounterEffect_Start(data->encEffectID, fieldSystem, &data->done);
+         Sound_SetSceneAndPlayBGM(SOUND_SCENE_BATTLE, data->battleBGM, 1);
+         data->taskState++;
+@@ -36,6 +42,8 @@
+ 
+     case 1:
+         if (data->done == TRUE) {
++            extern void pc_tick_hold(int on);
++            pc_tick_hold(0);
+             Heap_Free(data);
+             return TRUE;
+         }

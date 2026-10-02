@@ -68,8 +68,8 @@ same argument `tests/crowd_test.sh` makes when it starves the object table.
 THE C HEADER IS THE SAME TABLE, NOT A SECOND OPINION. `--header` emits
 `src/follower_index.gen.h`, which is what the running client resolves a species
 with. It comes out of this generator rather than out of a reader of
-`mmo/FOLLOWERS`, for the reason phase 1 did not build the table out of
-`mmo/SPRITES`: two artifacts generated from one source can be compared, and one
+`mmo/data/FOLLOWERS`, for the reason phase 1 did not build the table out of
+`mmo/data/SPRITES`: two artifacts generated from one source can be compared, and one
 generated from the other can only inherit its mistakes.
 
     python3 mmo/tools/gen_followers.py [heartgold-dir] [out]
@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -212,7 +213,7 @@ def build(hg: Path):
         "SPRITE_" + BASE_SPRITE_NAME in sprites else sprites[BASE_SPRITE_NAME]
 
     # sprite id -> mmodel member, by the name both headers give it. The same
-    # pairing gen_sprites.py writes into mmo/SPRITES, done again from the same
+    # pairing gen_sprites.py writes into mmo/data/SPRITES, done again from the same
     # two headers rather than read back out of that table: two tables generated
     # from one source can be compared, one generated from the other cannot.
     member_of = {sid: models[name] for name, sid in sprites.items()
@@ -575,8 +576,10 @@ def _walk_sequence(mmodel: list[bytes]):
 
 
 def _engine_pc() -> Path | None:
-    root = decomp_dir("pokeplatinum")
-    if root is None or not (root / "pc").is_dir():
+    # The port is this repo's engine/ (or ENGINE_DIR); the decompilation
+    # checkout under it has no pc/ of its own.
+    root = Path(os.environ.get("ENGINE_DIR") or MMO.parent / "engine")
+    if not (root / "pc" / "modport.py").is_file():
         return None
     return root / "pc"
 
@@ -626,7 +629,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     hg = Path(args[0]) if args else decomp_dir("pokeheartgold")
-    out = Path(args[1]) if len(args) > 1 else MMO / "FOLLOWERS"
+    out = Path(args[1]) if len(args) > 1 else MMO / "data" / "FOLLOWERS"
     if hg is None:
         die("need a heartgold checkout; pass one or set DECOMP_DIR")
 

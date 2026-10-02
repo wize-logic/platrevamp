@@ -65,13 +65,15 @@ GAME_KEY="keys/build/game.public.pem"
 # libsdl2-dev is not needed to build or test the client itself — the suite skips
 # the window and the launcher when it is absent — but a runner that has it is
 # the only place those two get checked at all, so a CI machine installs it.
+# libfreetype-dev goes with it: the window's host panel draws with freetype, so
+# with SDL2 present and freetype absent the viewer, and so `make test`, fails.
 #
 # gcc-mingw-w64-i686 is the other toolchain. The `windows` stage cross-builds
 # the same sources to PE and gates on the link, which is the whole of what a
 # Linux runner can say about a Windows binary: nothing here can run one.
 PACKAGES=(
     build-essential gcc-multilib libc6-dev-i386
-    make python3 git libsdl2-dev
+    make python3 git libsdl2-dev libfreetype-dev
     gcc-mingw-w64-i686
 )
 
@@ -157,7 +159,29 @@ stage_build() {
     good "link ok, $compiled compiled"
 }
 
+# The launcher's window is raylib, which Ubuntu does not package. A GitHub runner
+# carries Homebrew, off PATH, and Homebrew is where mmo/Makefile looks for it on
+# a desk too, so the test stage installs it there when pkg-config cannot already
+# find one. Without either the launcher, and so `make test`, cannot build.
+need_raylib() {
+    local brew
+    brew=$(command -v brew || true)
+    if [[ -z "$brew" && -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+        brew=/home/linuxbrew/.linuxbrew/bin/brew
+    fi
+    if [[ -z "$brew" ]]; then
+        pkg-config --exists raylib 2>/dev/null \
+            || say "no raylib and no Homebrew: the launcher will not build"
+        return 0
+    fi
+    eval "$("$brew" shellenv)"
+    PKG_CONFIG_PATH="$("$brew" --prefix)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" \
+        pkg-config --exists raylib 2>/dev/null && return 0
+    run "$brew" install raylib || die "Homebrew could not install raylib"
+}
+
 stage_test() {
+    need_raylib
     run make -f mmo/Makefile test || die "the client test suite failed"
     summary "tests: all pass"
 }
@@ -330,7 +354,7 @@ stage_server() {
 
 # The Windows cross build, and the honest limit of it: a Linux runner can link
 # a PE binary and can never run one, so the link IS the gate and everything
-# past it is a person on a Windows machine (mmo/WINDOWS.md).
+# past it is a person on a Windows machine (mmo/docs/WINDOWS.md).
 #
 # The archive and platrevamp-client.exe need nothing but the toolchain, so this
 # stage needs no network. The window and the front door need SDL2, raylib and

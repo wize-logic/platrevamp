@@ -119,7 +119,7 @@ PERSONAL_TYPE1_AT, PERSONAL_TYPE2_AT = 6, 7
 #
 # So a ported species BORROWS the row of the species this game already draws at
 # the nearest height, ties going to the lower id. That is grounded in the one
-# fact there is and it is a borrow, said so here and in mmo/TABLES. Leaving them
+# fact there is and it is a borrow, said so here and in mmo/data/TABLES. Leaving them
 # at zero was the alternative and it is worse than wrong: scale 0 draws nothing,
 # on a screen the player can now reach.
 COMPARISON_FIRST, COMPARISON_LISTS = 3, 8

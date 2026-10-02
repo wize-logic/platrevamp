@@ -1,0 +1,81 @@
+--- a/src/battle_anim/battle_anim_system.c
++++ b/src/battle_anim/battle_anim_system.c
+@@ -49,6 +49,12 @@
+ #include "sys_task_manager.h"
+ #include "system.h"
+ #include "vram_transfer.h"
++#include "pc_sprite_mirror.h"
++
++/* pc port: which battler sprite each script copy mirrors, and the character
++ * VRAM it was loaded to, so the mirror can let go of it when the copy goes. */
++static PokemonSprite *sCopyMirrorSource[BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES];
++static u32 sCopyMirrorAddr[BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES];
+ 
+ #define BATTLE_ANIM_SCRIPT_RES_ID(MEMBER_IDX)  (MEMBER_IDX + 5000)
+ #define BATTLE_ANIM_SCRIPT_MAX_SFX_WAIT_FRAMES 90 // 3s
+@@ -1919,6 +1925,16 @@
+             10 * 10 * ((8 / 2) * 8));
+     }
+ 
++    /* pc port: the copy keeps showing what its battler shows. The tiles it
++     * was loaded from follow the sprite's texture, and this attachment has
++     * each new frame queued into the copy's VRAM too (pc_sprite_mirror.c). */
++    if (battlerSprite != NULL) {
++        NNSG2dImageProxy *proxy = Sprite_GetImageProxy(sprite->sprite);
++        sCopyMirrorSource[spriteID] = battlerSprite;
++        sCopyMirrorAddr[spriteID] = proxy->vramLocation.baseAddrOfVram[NNS_G2D_VRAM_TYPE_2DMAIN];
++        pc_sprite_mirror_attach(battlerSprite, sCopyMirrorAddr[spriteID]);
++    }
++
+     if (BattleAnimSystem_GetBattlerSprite(system, battler) != NULL) {
+         NNSG2dImagePaletteProxy *proxy = Sprite_GetPaletteProxy(sprite->sprite);
+         int offset = PlttTransfer_GetPlttOffset(proxy, NNS_G2D_VRAM_TYPE_2DMAIN);
+@@ -1956,6 +1972,13 @@
+ {
+     BattleAnimScript_Next(system);
+ 
++    for (int i = 0; i < BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES; i++) {
++        if (sCopyMirrorSource[i] != NULL) {
++            pc_sprite_mirror_detach(sCopyMirrorSource[i], sCopyMirrorAddr[i]);
++            sCopyMirrorSource[i] = NULL;
++        }
++    }
++
+     if (system->pokemonSpriteManager != NULL) {
+         SpriteSystem_FreeResourcesAndManager(system->context->spriteSystem, system->pokemonSpriteManager);
+     }
+@@ -1970,6 +1993,11 @@
+     int spriteID = BattleAnimScript_ReadWord(system->scriptPtr);
+     BattleAnimScript_Next(system);
+ 
++    if (sCopyMirrorSource[spriteID] != NULL) {
++        pc_sprite_mirror_detach(sCopyMirrorSource[spriteID], sCopyMirrorAddr[spriteID]);
++        sCopyMirrorSource[spriteID] = NULL;
++    }
++
+     if (system->pokemonSprites[spriteID] != NULL) {
+         Sprite_DeleteAndFreeResources(system->pokemonSprites[spriteID]);
+     }
+@@ -3943,6 +3971,22 @@
+                     }
+                 }
+ 
++                /* pc port: the stand-in is an OBJ at BG0's own priority, so it
++                 * sits in front of the PokemonSprite it copies, and nothing
++                 * hides that sprite while the copy is up (renderMode never
++                 * moves, MON_SPRITE_HIDE is not touched): the cartridge draws
++                 * both for the whole ball throw and the pictures coincide.
++                 * The copy is there for the hardware, which renders the 3D
++                 * scene while the CPU is still remapping texture VRAM for the
++                 * seal effect; this rasterizer draws from a finished list, and
++                 * measured over every window (encounter, ball open, send-out)
++                 * the two pictures differ only by the 2D/3D 5-to-8 bit colour
++                 * rounding. A sprite that moves on its own -- a mod's Gen 5
++                 * loop, or hd3d drawing it sharper than an OBJ can -- showed
++                 * the static copy sitting on top of it, so the copy keeps its
++                 * VRAM and its palette and draws nothing. */
++                ManagedSprite_SetDrawFlag(managedSprite, 0);
++
+                 if (pokemonSprite != NULL) {
+                     NNSG2dImageProxy *imageProxy;
+ 

@@ -19,7 +19,7 @@ import de.fiereu.bytecodec.U8
  * = header shr 8` and `map = header and 0xFF`. [direction] is the wire facing, the same 0..3
  * [MovementPacket] carries.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class ScriptWarpArrivedPacket(
     val mapHeaderId: Int,

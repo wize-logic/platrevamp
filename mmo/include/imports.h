@@ -7,7 +7,7 @@
  * does not it is four lines of nothing — and the game looks identical, because
  * an unclaimed member falls through to the player's own image. Nothing is
  * broken in that second case and nothing says so either, which is exactly the
- * placeholder-that-says-nothing `mmo/ASSETS.md` was written to prevent.
+ * placeholder-that-says-nothing `mmo/docs/ASSETS.md` was written to prevent.
  *
  * So a package is asked two questions and both are answered in a sentence a
  * player can read: which cartridge does this want, and is that cartridge here.

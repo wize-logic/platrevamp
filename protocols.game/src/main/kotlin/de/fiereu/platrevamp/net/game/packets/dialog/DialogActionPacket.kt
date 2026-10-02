@@ -15,8 +15,9 @@ data class CreatureMovesArg(val team: Byte, val moveIds: List<Short>) : DialogMe
  * `BufferRivalName` and `BufferCounterpartName`, whose names live on this server and not in any
  * text bank the client can look them up in.
  *
- * Retail's own tag set stops at 3, so this tag is ours (`mmo/DIVERGENCE.md`). A DS line addresses
- * its variables by slot (`{STRVAR_1 3, 1, 0}` is slot 1), which is what [stringVariable] is.
+ * Retail's own tag set stops at 3, so this tag is ours (`mmo/docs/DIVERGENCE.md`). A DS line
+ * addresses its variables by slot (`{STRVAR_1 3, 1, 0}` is slot 1), which is what [stringVariable]
+ * is.
  */
 data class TextStringArg(val stringVariable: Byte, val text: String) : DialogMessageArg()
 

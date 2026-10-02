@@ -24,7 +24,7 @@
  * tests/blackanim_harness.c all build it.
  *
  * Provenance: the bank formats are NitroSystem's (g2d_Cell_data.h,
- * g2d_Animation_data.h in the engine checkout); see mmo/ORIGINS.md.
+ * g2d_Animation_data.h in the engine checkout); see mmo/docs/ORIGINS.md.
  */
 #ifndef MMO_BLACKCOMPOSE_H
 #define MMO_BLACKCOMPOSE_H

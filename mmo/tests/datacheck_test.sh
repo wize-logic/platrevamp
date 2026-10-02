@@ -3,7 +3,7 @@
 # and then broken one way at a time.
 #
 # The first check is the live one and it is the point of the file: every tree
-# mmo/DATA_SOURCES declares must hold the same bytes in $ENGINE_DIR and in
+# mmo/data/DATA_SOURCES declares must hold the same bytes in $ENGINE_DIR and in
 # the pokeplatinum tree codegen reads. Unlike the engine surface, this one has nothing that goes
 # legitimately stale -- the two checkouts either agree or the client is about to
 # draw a world the server is not computing -- so live divergence fails here
@@ -21,7 +21,7 @@
 set -eu
 
 ROOT=${1:?usage: datacheck_test.sh <mmo-root> <engine-dir>}
-ENGINE=${2:-$HOME/decomp/pokeplatinum}
+ENGINE=${2:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 
 TOOL="$ROOT/tools/data_surface.sh"
 REPO=$(CDPATH= cd -- "$ROOT/.." && pwd)

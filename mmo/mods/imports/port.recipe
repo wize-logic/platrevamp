@@ -15,19 +15,19 @@
 #
 # `trainer` copies the five a trainer class's picture is -- sheet, palette,
 # cell bank, animation bank, scan sheet -- onto the five the destination class
-# draws from; both games index them at `class * 5` and mmo/TRAINER_GFX names
+# draws from; both games index them at `class * 5` and mmo/data/TRAINER_GFX names
 # the classes on each side.
 #
 # `pokemon` copies one species' six sprite members -- four character sheets,
 # front and back for each of the two genders, and two palettes, normal and
 # shiny -- onto the destination species' six. `item_icon` copies the two an
 # item's picture is, a character sheet and a palette, onto the two the
-# destination item draws from; the member numbers come from mmo/ITEM_ICONS,
+# destination item draws from; the member numbers come from mmo/data/ITEM_ICONS,
 # which is generated from each game's own item table because the two number
 # their icons differently.
 #
 # `mmodel`, `build_model` and `cry` are refused by NAME rather than left
-# unrecognised, each on a measurement written up in mmo/ASSETS.md: an overworld
+# unrecognised, each on a measurement written up in mmo/docs/ASSETS.md: an overworld
 # person's members are not a function of any id named in a tree we can read, a
 # building's textures live in its map's area texture set and not in the model
 # archive, and a cry is one record inside the same SDAT the music refusal
@@ -39,7 +39,7 @@
 # MAPFORMATS.md, a foreign region's per-tile meanings and script opcodes are
 # numbered by the game they came from and no source we can read names one of
 # them. What a kind needs before it is added is an oracle -- the engine's own
-# loader reading the ported member back -- and mmo/CARTRIDGES records which
+# loader reading the ported member back -- and mmo/data/CARTRIDGES records which
 # cartridge was measured to serve which kind, so a line asking a slot for a
 # kind it does not serve stops before the image is opened.
 #

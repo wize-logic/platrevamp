@@ -6,9 +6,7 @@ on:
       - "mmo/**"
       - ".github/workflows/client.yml"
   push:
-    # The development branch as well as master: everything lands on
-    # native-client first, so a gate that ran on master alone ran too late to
-    # stop anything.
+    # native-client is where work lands; master is fast-forwarded to it.
     branches: [ "master", "native-client" ]
     paths:
       - "mmo/**"
@@ -48,7 +46,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y $(mmo/ci.sh packages)
 
       # Gates on the link and nothing past it: no Linux runner can execute a PE
-      # binary, so a Windows session is a person's job (mmo/WINDOWS.md).
+      # binary, so a Windows session is a person's job (mmo/docs/WINDOWS.md).
       - name: Cross-build the client for Windows
         run: mmo/ci.sh windows
 

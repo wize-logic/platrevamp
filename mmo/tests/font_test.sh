@@ -22,7 +22,7 @@ ROOT=${1:?usage: font_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 BOOT="$ROOT/mods/platrevamp/src/platrevamp_boot.c"
 FONT="$ROOT/mods/platrevamp/src/platrevamp_font.c"
 

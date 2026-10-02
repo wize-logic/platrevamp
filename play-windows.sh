@@ -71,7 +71,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ROOT="$(pwd)"
-export ENGINE_DIR="${ENGINE_DIR:-$HOME/decomp/pokeplatinum}"
+export ENGINE_DIR="${ENGINE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/engine}"
 
 MODE=play
 BUILD=1

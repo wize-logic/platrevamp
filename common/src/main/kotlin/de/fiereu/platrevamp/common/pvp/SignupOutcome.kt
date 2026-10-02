@@ -12,7 +12,7 @@ package de.fiereu.platrevamp.common.pvp
  *
  * Three of the twenty entries in the source table share byte 13, and the client's own lookup keeps
  * the last of them, so 13 means [REQUIREMENTS_NOT_MET] here and the other two are unreachable.
- * `mmo/PVP.md` carries the reasoning.
+ * `mmo/docs/PVP.md` carries the reasoning.
  */
 enum class SignupOutcome(val id: Byte, val stringId: Int) {
   ACCEPTED(0, 0),

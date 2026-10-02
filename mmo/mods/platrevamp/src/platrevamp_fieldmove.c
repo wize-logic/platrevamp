@@ -44,7 +44,7 @@
 #define FIELDMOVE_ENTRY_RUBBLE 1
 #define FIELDMOVE_VERDICT_FRAMES 600
 /* HeartGold's TILE_BEHAVIOR_HEADBUTT. This game names nothing at 0x06, so the
- * porter carries the byte as it is (mmo/TERRAIN_MAP, hgonly-inert). */
+ * porter carries the byte as it is (mmo/data/TERRAIN_MAP, hgonly-inert). */
 #define HG_TILE_BEHAVIOR_HEADBUTT 0x06
 /* The porter appends a ported header after the engine's own last one. */
 #define PORTED_HEADER_FIRST 594

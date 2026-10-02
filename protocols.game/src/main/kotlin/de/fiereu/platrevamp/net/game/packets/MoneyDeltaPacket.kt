@@ -11,7 +11,7 @@ import de.fiereu.bytecodec.*
  * [delta] is signed: negative spends, positive earns. The server-shop RPC flow never arrives this
  * way; it pays inside its own exchange.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class MoneyDeltaPacket(
     val delta: Int,

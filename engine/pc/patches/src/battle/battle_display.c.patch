@@ -1,0 +1,20 @@
+--- a/src/battle/battle_display.c
++++ b/src/battle/battle_display.c
+@@ -66,6 +66,7 @@
+ #include "pokemon.h"
+ #include "pokemon_anim.h"
+ #include "pokemon_sprite.h"
++#include "pc_sprite_mirror.h"
+ #include "render_window.h"
+ #include "sound.h"
+ #include "sound_playback.h"
+@@ -5885,6 +5886,9 @@
+     PokemonSpriteData_SetYOffset(BattleSystem_GetPokemonSpriteData(battleSys), battler, yOffset);
+ 
+     monSprite = PokemonSpriteManager_CreateSpriteAtIndex(monSpriteMan, spriteTemplate, x, y + yOffset, z, battler, battler, animFrames, callback);
++    /* pc port: the battle's OBJ image of this sprite follows its texture from
++     * here on, so a script's copy of it shows what it shows (pc_sprite_mirror.c). */
++    pc_sprite_mirror_set(monSprite, tiles);
+ 
+     if (battlerType & BATTLER_THEM) {
+         if (battlerType > BATTLER_TYPE_SOLO_ENEMY) {

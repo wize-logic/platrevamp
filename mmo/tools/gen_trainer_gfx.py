@@ -14,7 +14,7 @@ both inherited a class from Diamond.
     source       HeartGold's `constants/trainer_class.h`, the same constants its
                  own `trainer_class * 5` indexing takes.
 
-Same rule as mmo/ITEM_ICONS: two tagged name spaces, neither derived from the
+Same rule as mmo/data/ITEM_ICONS: two tagged name spaces, neither derived from the
 other, and a name with no row refused rather than fallen back from. Run from
 the repo root and commit the emitted table; a fill reads the committed copy.
 
@@ -145,7 +145,7 @@ def emit(pl: list, hg: list) -> str:
 def main(argv: list[str]) -> int:
     engine = Path(argv[1]) if len(argv) > 1 else None
     hgdir = Path(argv[2]) if len(argv) > 2 else None
-    out = Path(argv[3]) if len(argv) > 3 else MMO / "TRAINER_GFX"
+    out = Path(argv[3]) if len(argv) > 3 else MMO / "data" / "TRAINER_GFX"
 
     if engine is None:
         env = subprocess.run(["sh", "-c", 'echo "${ENGINE_DIR:-}"'],

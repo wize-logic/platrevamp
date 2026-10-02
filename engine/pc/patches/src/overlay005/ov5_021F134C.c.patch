@@ -1,0 +1,17 @@
+--- a/src/overlay005/ov5_021F134C.c
++++ b/src/overlay005/ov5_021F134C.c
+@@ -129,6 +129,14 @@
+ 
+ static void ov5_021F1424(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     int v0;
+     UnkStruct_ov5_021F1388 *v1 = param1;
+ 

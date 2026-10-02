@@ -2,7 +2,7 @@
 """Port one named track out of another cartridge's SDAT into this game's.
 
 This is the `music` kind. It was refused by name until 2026-08-21, and the
-refusal (mmo/ASSETS.md) was exact about why:
+refusal (mmo/docs/ASSETS.md) was exact about why:
 
     "every reference inside an SDAT is an index into its own tables. A sequence
     names the bank it plays through; a bank names up to four wave archives.

@@ -9,7 +9,7 @@
  * overlay_101_021EDCE0.c and fly_map.c (the fly map), overlay_101_021F79B4.c
  * (the fly points) and asm/unk_0203BA5C.s (where a fly lands). Carried onto
  * this engine's services; GPLv3 beside our AGPLv3, marked `decomp` in
- * mmo/ORIGINS.md.
+ * mmo/docs/ORIGINS.md.
  *
  * TWO HEARTGOLD SCREENS IN ONE CARD. HeartGold's device has a map card to
  * look at, and a separate fly map that the move Fly opens from the party.
@@ -20,7 +20,7 @@
  * for: the MMO's travel is a service of the world, not of a move slot, the
  * way the PC's TRAVEL row already is (platrevamp_travel.c), and every fly
  * point is open, because the cleared story is the default world
- * (mmo/STORYEND). The landing is a warp this client takes and reports
+ * (mmo/data/STORYEND). The landing is a warp this client takes and reports
  * (platrevamp_boot.c, ScriptWarpArrived); the server moves its record.
  *
  * NOT CARRIED: the marking mode (Y on the map; icons and words per town in

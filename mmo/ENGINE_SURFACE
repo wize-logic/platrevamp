@@ -9,7 +9,7 @@
 # hashed as its bytes. Do not edit by hand: a hash nobody computed is
 # worse than no hash, because it reads as verified.
 #
-# pin: e307191de535a9ba1da36765c09ab574882de887
+# pin: 21f93dee0d5f38ef1dd5560d42065561b0826599
 
 1cee4dedf6b02380fcdf86c3126cdee027e442159f4545fd7eee2507ef8934b0  include/applications/mail.h
 de0a824e69fe1724fe22dc4616aed019560f210d8b87d7e282db25c113bdd244  include/applications/naming_screen.h
@@ -188,14 +188,6 @@ b2f4f46c0e21b29aeb17db5ee626320efd33dcd6ad34cafcb1ef1c32d0069870  include/unk_02
 8bded86e9f11e44a77c8ffb4aa4cef4512aec5eb3230e3b7f6872f722755beb8  include/unk_02099500.h
 53f7a67b4b03f2626d0659bc9eef4ea6919eec07a50aba0c033f0f311ce20f48  include/vars_flags.h
 5c29e7623647b05f73a2d56c5bae568fe34eb4a04f49e12a19bcd9da50de6da8  include/vram_transfer.h
-368bd8716747c2255b5f4a1c2c476ae2118a81f8aa945ab2bb82faeffc80c0cc  pc/Makefile
-db09694d9291bb6073d7e7d5a3112a2ec50aadced8ea8829490e33c48b7cc316  pc/include/pc_modfs.h
-5fe686a3b8c317f5df4a53de4cf2e6e1b19f978a6df5817b250db14b8c0519fb  pc/include/pc_view.h
-6e08d0b9bf54bd0a38bd7cdafd98828f80d4ed102e005c6030cebc68028e8d87  pc/src/pc_modfs.c
-af5687ddbbf9c8bf1ce4e142052febb1adab60ec9705896cc30fc8dfaec7f4ae  pc/src/pc_polydump.c
-9fafb36e20a9b9fd0797c05ab7cd76696c785ef4798e0fdd90d9ab6ed62a7135  pc/src/pc_view.c
-87e2823b62a59381700d9ac4b487f46aa440e9c08ebe910a4e2dbfc02f4ee1c9  pc/src/pc_win_clock.c
-1b9527642b5eae55072909ede2106edc8e3d1db0065bcf7f9620b72060b6a74e  pc/stubs.list
 a47021f1417b84b3663626cb3e88d51cbe295b2fe1fd8dc2dc1544bf3714f845  src/applications/bag/main.c
 745f92145bc7a3831dbd02d7cab70eaa89c27b92fe379c5a17b1f63c72bdfb85  src/applications/mail_viewer.c
 3ba2678d8433e14c7147e9e90332546e9e8e283ff3e32f090439e064810dcd2a  src/applications/naming_screen.c
@@ -307,4 +299,3 @@ a8481a58f0de442f29425d7715e36b2c743edc604027c3c5546979aaa1bd7544  src/unk_0207A6
 7cbe54cea348ed4f11b02cb09dbcb56311aef999246e725b690e6d02635f9148  src/unk_02092494.c
 1add899be56c01f0d36c81ee74bf48fc458c3175161007919e3506d60ed57069  src/wireless_manager.c
 439518c35195bbe7ec24abffb7d364dba837ff33dca46998a9b233cbdb2673a6  subprojects/NitroSystem-071126.1/libraries/snd/src/sndarc.c
-9b4c89cd84c8f6f7b030a1ef1e4c1817d3a3f9b7552a017c919c263ea00e8cdc  tools/armrec/strip_asm.py

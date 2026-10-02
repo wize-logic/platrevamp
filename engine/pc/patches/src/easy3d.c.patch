@@ -1,0 +1,23 @@
+--- a/src/easy3d.c
++++ b/src/easy3d.c
+@@ -7,6 +7,7 @@
+ #include "constants/graphics.h"
+ 
+ #include "g3d_pipeline.h"
++#include "pc_field_tex.h"
+ #include "gx_layers.h"
+ #include "system.h"
+ 
+@@ -80,7 +81,11 @@
+ 
+ void Easy3D_Init(const u8 heapID)
+ {
+-    sPipelineBuffers = G3DPipeline_Init(heapID, TEXTURE_VRAM_SIZE_256K, PALETTE_VRAM_SIZE_64K, Easy3D_SetupEngine);
++    /* The field asks for 384 KB when it has three texture banks; everyone
++     * else who calls this keeps the engine's 256 KB (pc_field_tex.h). */
++    sPipelineBuffers = G3DPipeline_Init(heapID,
++                                        pc_field_tex_easy3d_size(TEXTURE_VRAM_SIZE_256K, TEXTURE_VRAM_SIZE_384K),
++                                        PALETTE_VRAM_SIZE_64K, Easy3D_SetupEngine);
+ }
+ 
+ static void Easy3D_SetupEngine(void)

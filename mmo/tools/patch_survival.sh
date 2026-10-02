@@ -34,9 +34,18 @@
 # gate.
 set -eu
 
+# The engine's git history is the decompilation's. In this repo engine/ is the
+# port with the decompilation linked in (tools/engine_overlay.py), so its git
+# answers are PlatRevamp's; ask the checkout engine/src really lives in instead.
+egit() {
+    _eg=$engine
+    if [ -L "$engine/src" ]; then _eg=$(cd "$engine/src" && pwd -P)/..; fi
+    git -C "$_eg" "$@"
+}
+
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/tools/engine_pipeline.sh"
-engine=${ENGINE:-$HOME/decomp/pokeplatinum}
+engine=${ENGINE:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 patches=$root/mods/platrevamp/patches
 limit=40
 head_only=0
@@ -52,7 +61,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if ! git -C "$engine" rev-parse HEAD >/dev/null 2>&1; then
+if ! egit rev-parse HEAD >/dev/null 2>&1; then
     echo "patch_survival: SKIP (no engine git checkout at $engine)"
     exit 0
 fi
@@ -66,10 +75,10 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 # verdict about it is about the wrong bytes.  `:worktree` is the pseudo-revision
 # that says so, and it is what the gate reads.
 head_rev() {
-    if [ -n "$(git -C "$engine" status --porcelain -- "$1" 2>/dev/null)" ]; then
+    if [ -n "$(egit status --porcelain -- "$1" 2>/dev/null)" ]; then
         echo ":worktree"
     else
-        git -C "$engine" rev-parse HEAD
+        egit rev-parse HEAD
     fi
 }
 
@@ -78,7 +87,7 @@ rev_label() {
     if [ "$1" = ":worktree" ]; then
         echo "worktree"
     else
-        git -C "$engine" rev-parse --short "$1"
+        egit rev-parse --short "$1"
     fi
 }
 
@@ -96,7 +105,7 @@ verdict() {
             echo "absent"
             return
         fi
-    elif ! git -C "$engine" show "$_rev:$_file" >"$tmp/w/$_file" 2>/dev/null; then
+    elif ! egit show "$_rev:$_file" >"$tmp/w/$_file" 2>/dev/null; then
         echo "absent"
         return
     fi
@@ -128,7 +137,7 @@ verdict() {
     fi
 }
 
-echo "engine: $engine at $(git -C "$engine" rev-parse --short HEAD)"
+echo "engine: $engine at $(egit rev-parse --short HEAD)"
 overall_fuzz=0
 overall_bad=0
 overall_offset=0
@@ -137,6 +146,14 @@ overall_ambiguous=0
 for p in $(find "$patches" -name '*.patch' | sort); do
     rel=${p#"$patches"/}
     file=${rel%.patch}
+    # A file of the port itself (engine/pc/...) is tracked in this repo beside
+    # the patch that targets it, so its only revision that matters is the one
+    # on disk; the decompilation's history never had it.
+    port_own=0
+    eroot=$(cd "$engine" && pwd -P)
+    if [ -f "$engine/$file" ]; then
+        case $(realpath "$engine/$file") in "$eroot"/*) port_own=1 ;; esac
+    fi
     # A patch whose base is NOT IN THE ENGINE'S HISTORY AT ALL. That is a
     # meson wrap under subprojects/ -- the engine's own Makefile says those
     # "are meson wraps that a re-download would reset", so they are never
@@ -145,7 +162,7 @@ for p in $(find "$patches" -name '*.patch' | sort); do
     # different and false thing: there is no history to rot against. The
     # compile still applies it, and a hunk that stops landing there still fails
     # loudly into the skip count. Counted separately and not gated.
-    if [ -z "$(git -C "$engine" log --all --format=%H -n 1 -- "$file" 2>/dev/null)" ]; then
+    if [ "$port_own" = 0 ] && [ -z "$(egit log --all --format=%H -n 1 -- "$file" 2>/dev/null)" ]; then
         if [ -f "$engine/$file" ]; then
             printf '%s: unversioned (a meson wrap) -- the compile applies it, this cannot check it\n' "$file"
         else
@@ -154,18 +171,20 @@ for p in $(find "$patches" -name '*.patch' | sort); do
         fi
         continue
     fi
-    if [ "$head_only" = 1 ]; then
+    if [ "$port_own" = 1 ]; then
+        revs=":worktree"
+    elif [ "$head_only" = 1 ]; then
         revs=$(head_rev "$file")
     else
-        revs=$(git -C "$engine" log --format=%H -n "$limit" -- "$file")
+        revs=$(egit log --format=%H -n "$limit" -- "$file")
         # Both, in history mode: the working tree is what the compile reads, and
         # HEAD is where the sweep over the file's own history starts.  The awk
         # below drops the duplicate when the target is not dirty.
         revs="$(head_rev "$file")
-$(git -C "$engine" rev-parse HEAD)
+$(egit rev-parse HEAD)
 $revs"
     fi
-    if [ "$(head_rev "$file")" = ":worktree" ]; then
+    if [ "$port_own" = 0 ] && [ "$(head_rev "$file")" = ":worktree" ]; then
         printf '%s: read from the WORKING TREE, uncommitted in the engine, and the working tree is what the compile patches\n' "$file"
     fi
     n=0 clean=0 offset=0 fuzz=0 fail=0 absent=0 basegone=0

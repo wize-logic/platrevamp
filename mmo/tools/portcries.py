@@ -93,8 +93,8 @@ def main(argv: list[str]) -> int:
         return 2
     image = Path(argv[1])
     out = Path(argv[2]) if len(argv) > 2 else MMO / "mods" / "imports" / "cries.bin"
-    engine = os.path.expanduser("~/decomp/pokeplatinum")
     import os
+    engine = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "engine"))
     engine = os.environ.get("ENGINE_DIR", engine)
     sd = st.load_sdat(image, engine, ("IRBO", "IRAO"))
 

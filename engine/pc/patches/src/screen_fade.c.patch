@@ -1,0 +1,15 @@
+--- a/src/screen_fade.c
++++ b/src/screen_fade.c
+@@ -156,8 +156,11 @@
+ 
+ void ExecScreenFade(void)
+ {
++    /* pc port: a fade counts ticks, so at PC_FIELD_HZ=60 it steps on every
++     * second one and lasts what it lasts at 30 (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
+     ScreenFadeManager *manager = &sScreenFadeManager;
+-    if (manager->active && TryScreenFade(&manager->screen, &manager->mainScreenFade, &manager->subScreenFade) == TRUE) {
++    if (manager->active && pc_tick_counts() && TryScreenFade(&manager->screen, &manager->mainScreenFade, &manager->subScreenFade) == TRUE) {
+         ResetScreenFadeManager(manager);
+     }
+ }

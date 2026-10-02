@@ -14,7 +14,7 @@
  * last. The frames a menu entry raises belong to view_ui_wins.c.
  *
  * Geometry, the tables and every string are view_ui_game.c's; this file is
- * the pixels, the pointer and the keys. mmo/UI.md is the guide.
+ * the pixels, the pointer and the keys. mmo/docs/UI.md is the guide.
  */
 
 #ifndef PLATREVAMP_VIEW_UI_BAR_H

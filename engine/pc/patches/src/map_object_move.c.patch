@@ -1,0 +1,22 @@
+--- a/src/map_object_move.c
++++ b/src/map_object_move.c
+@@ -91,7 +91,18 @@
+     if (MapObject_CheckStatus(mapObj, MAP_OBJ_STATUS_4)) {
+         MapObject_DoMovementAction(mapObj);
+     } else if (MapObject_IsMovementPaused(mapObj) == FALSE && sub_02063478(mapObj) == TRUE && sub_020673C0(mapObj) == FALSE) {
+-        sub_02062B14(mapObj);
++        /* pc port: a movement type counts its idle ticks and rolls its next
++         * step; every second tick at PC_FIELD_HZ=60, so a wanderer wanders
++         * at the console's rate and draws the console's numbers from the
++         * RNG (pc/src/pc_tick.c). A type that is mid-step runs every tick:
++         * the follower types (unk_0206450C.c, and a mod's) advance their
++         * own walk from here, with the held-movement bit clear, and gated
++         * they walked a tile in twice the time and fell behind. */
++        extern int pc_tick_counts(void);
++
++        if (pc_tick_counts() || MapObject_IsMoving(mapObj)) {
++            sub_02062B14(mapObj);
++        }
+     }
+ 
+     sub_0206353C(mapObj);

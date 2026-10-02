@@ -16,10 +16,10 @@ import javax.inject.Singleton
  * addition.
  *
  * **A client with its own script VM runs these instead.** The fused client's engine runs a map's
- * entry, on-frame and coordinate scripts itself (`mmo/DIVERGENCE.md`, "who runs a cutscene"), so
- * starting them here as well puts two copies of one cutscene on one player — measured: a Twinleaf
- * arrival that walked an npc from the server while the engine walked its own. Such a session says
- * so on join ([CLIENT_RUNS_SCRIPTS]) and both entry points return early for it.
+ * entry, on-frame and coordinate scripts itself (`mmo/docs/DIVERGENCE.md`, "who runs a cutscene"),
+ * so starting them here as well puts two copies of one cutscene on one player — measured: a
+ * Twinleaf arrival that walked an npc from the server while the engine walked its own. Such a
+ * session says so on join ([CLIENT_RUNS_SCRIPTS]) and both entry points return early for it.
  *
  * Per session rather than per server, because both clients talk to one server: the headless CLI has
  * no engine and therefore no VM, so the ported corpus is the only thing that can run a cutscene for

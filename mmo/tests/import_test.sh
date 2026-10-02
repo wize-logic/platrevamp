@@ -71,10 +71,10 @@ RECIPE="$PKG/port.recipe"
 FUSED="$BUILD/fused/pokeplatinum"
 CLIENT="$BUILD/platrevamp-client"
 ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
-SRC="${PLATREVAMP_IMPORT_ROM:-$ENGINE/../pokeheartgold/build/heartgold.us/pokeheartgold.us.nds}"
-SRC5="${PLATREVAMP_GEN5_ROM:-$ENGINE/../pokeblack/baserom.nds}"
+SRC="${PLATREVAMP_IMPORT_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeheartgold/build/heartgold.us/pokeheartgold.us.nds}"
+SRC5="${PLATREVAMP_GEN5_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
 # The follower table's cartridge half wants any HGSS image; SoulSilver's map and
-# overworld archives are byte-identical to HeartGold's (mmo/CARTRIDGES), and it
+# overworld archives are byte-identical to HeartGold's (mmo/data/CARTRIDGES), and it
 # is the one this repo has beside it. Same variable mapformat_test.sh uses.
 SRC4="${PLATREVAMP_GEN4_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokesoulsilver.nds}"
 GEN5_NARC=a/0/0/4
@@ -95,7 +95,7 @@ stamp() { if [ -e "$1" ]; then ls -l --time-style=+%s "$1" | awk '{print $5, $6}
 # below that runs modport.py or the driver over it asks this first, and the SKIP
 # names the path it looked at with the variable EXPANDED, because an unexpanded
 # `$ENGINE_DIR` in a log is how one tree's measurement became a claim about
-# another (mmo/DATA_SOURCES). The suite's own rule, from mmo/Makefile's `test:`
+# another (mmo/data/DATA_SOURCES). The suite's own rule, from mmo/Makefile's `test:`
 # block: absent input SKIPs, and a FAIL means the porter refused something it
 # should have ported.
 PORTER="$ENGINE/pc/modport.py"
@@ -156,7 +156,7 @@ fi
 # committed copy: regenerate it beside the tree and insist it comes out the same.
 if ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the cartridge table)"
-elif python3 "$ROOT/tools/gen_cartridges.py" "$ROOT/CARTRIDGES" \
+elif python3 "$ROOT/tools/gen_cartridges.py" "$ROOT/data/CARTRIDGES" \
         "$tmp/cartridges.gen.h" > "$tmp/gen.log" 2>&1 \
         && cmp -s "$tmp/cartridges.gen.h" "$ROOT/src/cartridges.gen.h"; then
     ok "the committed cartridge table is what CARTRIDGES generates"
@@ -170,14 +170,14 @@ fi
 # that can rot is the committed one. SKIPs without them, like every other check
 # whose input is a checkout.
 icons_engine=$ENGINE
-if [ ! -f "$ROOT/ITEM_ICONS" ]; then
-    bad "mmo/ITEM_ICONS is committed beside the recipe that reads it"
+if [ ! -f "$ROOT/data/ITEM_ICONS" ]; then
+    bad "mmo/data/ITEM_ICONS is committed beside the recipe that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the item-icon table)"
 elif python3 "$ROOT/tools/gen_item_icons.py" "$icons_engine" \
         "$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null)" \
         "$tmp/ITEM_ICONS" > "$tmp/icons.log" 2>&1; then
-    if cmp -s "$tmp/ITEM_ICONS" "$ROOT/ITEM_ICONS"; then
+    if cmp -s "$tmp/ITEM_ICONS" "$ROOT/data/ITEM_ICONS"; then
         ok "the committed item-icon table is what its two trees generate"
     else
         bad "the committed item-icon table is what its two trees generate"
@@ -193,8 +193,8 @@ fi
 # three, and one ARM9 table reproducing all 494 palette indices -- and writes
 # nothing if any of them fails, so regenerating it and insisting the bytes match
 # is the whole gate. Needs both images and SKIPs without either.
-if [ ! -f "$ROOT/POKE_ICONS" ]; then
-    bad "mmo/POKE_ICONS is committed beside the tool that reads it"
+if [ ! -f "$ROOT/data/POKE_ICONS" ]; then
+    bad "mmo/data/POKE_ICONS is committed beside the tool that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the icon table)"
 elif [ ! -f "$SRC5" ]; then
@@ -203,7 +203,7 @@ elif [ ! -f "$ROM" ]; then
     echo "  SKIP (no built image at $ROM)"
 elif python3 "$ROOT/tools/porticons.py" --rom "$SRC5" --engine "$ENGINE" \
         --host-rom "$ROM" --out "$tmp/POKE_ICONS" > "$tmp/icongen.log" 2>&1; then
-    if cmp -s "$tmp/POKE_ICONS" "$ROOT/POKE_ICONS"; then
+    if cmp -s "$tmp/POKE_ICONS" "$ROOT/data/POKE_ICONS"; then
         ok "the committed icon table is what a Gen 5 cartridge generates"
     else
         bad "the committed icon table is what a Gen 5 cartridge generates"
@@ -446,7 +446,7 @@ elif python3 "$ROOT/tools/portspecies.py" --header --out "$tmp/species_port.gen.
         bad "and it accounts for all 100 of this game's machines"
     fi
     # The move fill freezes one of its own, and it needs no cartridge at all:
-    # mmo/MOVE_ANIMS is a repository file saying which Gen 4 animation each
+    # mmo/data/MOVE_ANIMS is a repository file saying which Gen 4 animation each
     # ported move borrows, and the fill on a player's machine has no checkout to
     # read it from. Held here beside the species one for the same reason.
     if [ ! -f "$ROOT/src/move_port.gen.h" ]; then
@@ -529,14 +529,14 @@ else
     head -3 "$tmp/dexdiff.log" | sed 's/^/       /'
 fi
 
-if [ ! -f "$ROOT/TRAINER_GFX" ]; then
-    bad "mmo/TRAINER_GFX is committed beside the recipe that reads it"
+if [ ! -f "$ROOT/data/TRAINER_GFX" ]; then
+    bad "mmo/data/TRAINER_GFX is committed beside the recipe that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the trainer table)"
 elif python3 "$ROOT/tools/gen_trainer_gfx.py" "$ENGINE" \
         "$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null)" \
         "$tmp/TRAINER_GFX" > "$tmp/trgen.log" 2>&1; then
-    if cmp -s "$tmp/TRAINER_GFX" "$ROOT/TRAINER_GFX"; then
+    if cmp -s "$tmp/TRAINER_GFX" "$ROOT/data/TRAINER_GFX"; then
         ok "the committed trainer table is what its two trees generate"
     else
         bad "the committed trainer table is what its two trees generate"
@@ -556,15 +556,15 @@ fi
 # `tsure_poke0` and `tsure_poke1`. What replaces it is the member's shape and
 # HeartGold's own size flag, and both are measured here rather than asserted.
 hg4=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null || true)
-if [ ! -f "$ROOT/FOLLOWERS" ]; then
-    bad "mmo/FOLLOWERS is committed beside the recipe that reads it"
+if [ ! -f "$ROOT/data/FOLLOWERS" ]; then
+    bad "mmo/data/FOLLOWERS is committed beside the recipe that reads it"
 elif ! command -v python3 >/dev/null 2>&1; then
     echo "  SKIP (no python3 to regenerate the follower table)"
 elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
     echo "  SKIP (no heartgold checkout to regenerate the follower table)"
 elif python3 "$ROOT/tools/gen_followers.py" "$hg4" \
         "$tmp/FOLLOWERS" > "$tmp/folgen.log" 2>&1; then
-    if cmp -s "$tmp/FOLLOWERS" "$ROOT/FOLLOWERS"; then
+    if cmp -s "$tmp/FOLLOWERS" "$ROOT/data/FOLLOWERS"; then
         ok "the committed follower table is what its tree generates"
     else
         bad "the committed follower table is what its tree generates"
@@ -576,7 +576,7 @@ else
 fi
 
 # The same table again as the three arrays the running client does arithmetic
-# on. Generated from the checkout rather than from mmo/FOLLOWERS, so the two
+# on. Generated from the checkout rather than from mmo/data/FOLLOWERS, so the two
 # artifacts can be compared instead of one inheriting the other's mistakes --
 # and stale is what this catches, since nothing about a .gen.h says it is old.
 if [ ! -f "$ROOT/src/follower_index.gen.h" ]; then
@@ -650,7 +650,7 @@ fi
 # The cartridge half. A clean image agrees three ways; then each refusal is
 # reached on purpose, because a check nothing ever trips is a check nobody has
 # seen work -- the argument datacheck_test.sh already makes about its own tool.
-if [ ! -f "$ROOT/FOLLOWERS" ] || ! command -v python3 >/dev/null 2>&1; then
+if [ ! -f "$ROOT/data/FOLLOWERS" ] || ! command -v python3 >/dev/null 2>&1; then
     :
 elif [ -z "$hg4" ] || [ ! -d "$hg4" ]; then
     :
@@ -1147,7 +1147,7 @@ else
                 agree=0
                 why="$why
        $code: the client named no slot"
-            elif ! grep -q "^$code  *$slot\([ 	]\|$\)" "$ROOT/CARTRIDGES"; then
+            elif ! grep -q "^$code  *$slot\([ 	]\|$\)" "$ROOT/data/CARTRIDGES"; then
                 agree=0
                 why="$why
        $code: the client says $slot, its registry row does not"
@@ -1237,7 +1237,7 @@ else
                 "$tmp/refout$$" > "$tmp/ref$$.log" 2>&1; then
             bad "'$k' is refused by name"
         elif grep -q "'$k' is refused rather than unported" "$tmp/ref$$.log" \
-                && grep -q "mmo/ASSETS.md" "$tmp/ref$$.log" \
+                && grep -q "mmo/docs/ASSETS.md" "$tmp/ref$$.log" \
                 && [ ! -d "$tmp/refout$$" ]; then
             ok "'$k' is refused by name, with the measurement and where to read it"
         else
@@ -1727,11 +1727,11 @@ else
             tr_lo=
         fi
         exp=$(awk -v c="$tr_dst" '$1 == "pl" && $2 == c { print $3 }' \
-              "$ROOT/TRAINER_GFX")
+              "$ROOT/data/TRAINER_GFX")
         if [ "$exp" = "$tr_lo" ]; then
-            ok "and that is where mmo/TRAINER_GFX says $tr_dst starts"
+            ok "and that is where mmo/data/TRAINER_GFX says $tr_dst starts"
         else
-            bad "and that is where mmo/TRAINER_GFX says $tr_dst starts"
+            bad "and that is where mmo/data/TRAINER_GFX says $tr_dst starts"
             echo "       table says: ${exp:-nothing}"
         fi
     fi
@@ -1755,11 +1755,11 @@ else
         # A line that lands on the SOURCE numbers would leave the destination
         # untouched and still look filled, so insist the two differ.
         exp=$(awk -v i="$icon_dst" '$1 == "pl" && $2 == i { print $3, $4 }' \
-              "$ROOT/ITEM_ICONS")
+              "$ROOT/data/ITEM_ICONS")
         if [ "$exp" = "$icon_ncgr $icon_nclr" ]; then
-            ok "and they are the members mmo/ITEM_ICONS says $icon_dst draws from"
+            ok "and they are the members mmo/data/ITEM_ICONS says $icon_dst draws from"
         else
-            bad "and they are the members mmo/ITEM_ICONS says $icon_dst draws from"
+            bad "and they are the members mmo/data/ITEM_ICONS says $icon_dst draws from"
             echo "       table says: ${exp:-nothing}"
         fi
     fi

@@ -44,7 +44,7 @@
 #     the Linux -m32 build has used since the particle emitter first divided
 #     by a one-frame lifetime. pc_div0.c's #if picks the x86 half by itself.
 
-PLATREVAMP_ENGINE ?= $(HOME)/decomp/pokeplatinum
+PLATREVAMP_ENGINE ?= $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../engine)
 
 override ANDROID_ARCH := i686-linux-android
 override ABI := -fno-short-enums -fsigned-char -fPIC -D_FILE_OFFSET_BITS=64

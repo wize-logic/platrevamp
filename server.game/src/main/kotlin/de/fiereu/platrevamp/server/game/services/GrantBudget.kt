@@ -13,9 +13,9 @@ private val log = KotlinLogging.logger {}
  *
  * The client's engine runs the field scenes, so a scene's gift, an item, a coin, a monster, reaches
  * this server as a report of something that has already happened, with no script id on it and no
- * way to ask the scene whether it meant to. That is the arrangement `mmo/DIVERGENCE.md` records,
- * and it is why the reports cannot simply be trusted for value: a modified client that says "I
- * gained 99 Master Balls" is indistinguishable, packet for packet, from one that did.
+ * way to ask the scene whether it meant to. That is the arrangement `mmo/docs/DIVERGENCE.md`
+ * records, and it is why the reports cannot simply be trusted for value: a modified client that
+ * says "I gained 99 Master Balls" is indistinguishable, packet for packet, from one that did.
  *
  * Until a claim can be held against the bytecode of the scene that made it, what is left is the
  * shape of honest play. A scene hands out a handful of items, a mart sale pays out once, a starter

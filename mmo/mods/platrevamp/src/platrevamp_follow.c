@@ -16,7 +16,7 @@
  * calls (FollowMon_InitMapObject on a new map, FollowMon_ChangeMon on a field
  * put back after a battle or a menu).
  *
- * WHAT IS THIS GAME'S AND NOT THE CARTRIDGE'S, all of it in mmo/DIVERGENCE.md:
+ * WHAT IS THIS GAME'S AND NOT THE CARTRIDGE'S, all of it in mmo/docs/DIVERGENCE.md:
  *
  *   the picture     HeartGold's sprite id is one of its own; here a follower is
  *                   an appended graphics id out of a filled content package

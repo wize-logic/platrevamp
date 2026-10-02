@@ -1,0 +1,90 @@
+--- a/src/overlay005/ov5_021D5EB8.c
++++ b/src/overlay005/ov5_021D5EB8.c
+@@ -459,6 +459,14 @@
+ 
+ static void ov5_021D5FE4(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021D5EF8 *v0 = param1;
+     BOOL v1;
+ 
+@@ -515,6 +523,14 @@
+ 
+ static void ov5_021D60B4(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021D5EF8 *v0 = param1;
+     BOOL v1;
+ 
+@@ -802,6 +818,14 @@
+ 
+ static void ov5_021D6284(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021D61D0 *v0 = param1;
+     SpriteList_Update(v0->unk_130);
+ }
+@@ -1129,6 +1153,18 @@
+     return 1;
+ }
+ 
++/* pc port: the weather's frame task counts ticks; every second one at
++ * PC_FIELD_HZ=60 (pc/src/pc_tick.c). The task's own handle is unchanged. */
++static void PCWeatherTick(SysTask *task, void *param)
++{
++    extern int pc_tick_counts(void);
++    UnkStruct_ov5_021D69B8 *v0 = param;
++
++    if (pc_tick_counts()) {
++        v0->unk_18(task, v0->unk_08);
++    }
++}
++
+ static BOOL ov5_021D676C(UnkStruct_ov5_021D6594 *param0, int param1, int param2, u32 param3)
+ {
+     UnkStruct_ov5_021D69B8 *v0 = param0->unk_00 + param1;
+@@ -1147,7 +1183,7 @@
+         return 0;
+     }
+ 
+-    v0->unk_08->unk_B88 = SysTask_Start(v0->unk_18, v0->unk_08, 4);
++    v0->unk_08->unk_B88 = SysTask_Start(PCWeatherTick, v0, 4);
+ 
+     if (v0->unk_08->unk_B88 == NULL) {
+         return 0;
+@@ -1308,6 +1344,14 @@
+ 
+ static void ov5_021D6A84(SysTask *param0, void *param1)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     UnkStruct_ov5_021D69B8 *v0 = param1;
+     UnkStruct_ov5_021D6594 *v1 = v0->unk_08->unk_00;
+     BOOL v2;

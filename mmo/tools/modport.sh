@@ -52,7 +52,7 @@
 #              is no Sinnoh follower for a Johto one to land on, all 566 cross
 #              at once because appended members must run without a gap, and
 #              what a species gets is a graphics id that did not exist before.
-#   text       refused by name, in the recipe loop. mmo/MAPFORMATS.md.
+#   text       refused by name, in the recipe loop. mmo/docs/MAPFORMATS.md.
 #
 # A DECOMP CHECKOUT IS NOT A SOURCE. Some of those games have one in this repo
 # and it feeds the server's tables; it is not a cartridge and it does not feed
@@ -128,7 +128,7 @@ while read -r want kind src dst rest; do
              "an overworld person's members are not a function of any id named" \
              "in a tree we can read (Platinum's 278 gfx ids reach 470 members" \
              "through undecompiled overlay 5), so there is nothing to build a" \
-             "table from; see mmo/ASSETS.md" >&2
+             "table from; see mmo/docs/ASSETS.md" >&2
         exit 1 ;;
     build_model|building)
         # Also a measurement. Platinum keeps one 590-member archive where
@@ -142,7 +142,7 @@ while read -r want kind src dst rest; do
              "a building's textures live in the area texture set its map" \
              "names, not in the model archive, so a ported one draws" \
              "untextured; the two archives share four members in any case;" \
-             "see mmo/ASSETS.md" >&2
+             "see mmo/docs/ASSETS.md" >&2
         exit 1 ;;
     cry)
         # A cry is a sound, and a sound here is one SDAT record among the
@@ -153,7 +153,7 @@ while read -r want kind src dst rest; do
         echo "modport: $RECIPE: '$kind' is refused rather than unported --" \
              "a cry is a record inside the cartridge's one SDAT, so it is the" \
              "'music' refusal: the parts reference each other by index and a" \
-             "sound cannot be a member; see mmo/ASSETS.md" >&2
+             "sound cannot be a member; see mmo/docs/ASSETS.md" >&2
         exit 1 ;;
     music|sound|sdat)
         # NOT A RECIPE LINE, and no longer a refusal about the format. An SDAT
@@ -170,13 +170,13 @@ while read -r want kind src dst rest; do
              "an SDAT is one container (2133 sequences / 771 banks / 771 wave" \
              "archives here, 2379 / 778 / 778 there) whose parts reference" \
              "each other by index, so a track is not a member;" \
-             "mmo/tools/portmusic.py writes one in, and mmo/ASSETS.md has the" \
+             "mmo/tools/portmusic.py writes one in, and mmo/docs/ASSETS.md has the" \
              "measurement" >&2
         exit 1 ;;
     map)
         # Same shape: the porter exists, the recipe grammar does not reach it.
         # mmo/tools/portmap.py converts HeartGold maps into this game's field
-        # archives, translating every tile through mmo/TERRAIN_MAP -- which is
+        # archives, translating every tile through mmo/data/TERRAIN_MAP -- which is
         # what used to be missing and what MAPFORMATS.md refused on -- and
         # carrying the buildings, the people and the doors with them. It needs a
         # map header id, a place name and a BGM per map to be addressable, and a
@@ -188,7 +188,7 @@ while read -r want kind src dst rest; do
              "one map needs a header id, a label and a bgm that a recipe line" \
              "has no column for, so mmo/tools/portmap.py takes those directly." \
              "A WHOLE REGION needs none of them and is a line here: try" \
-             "'$want region johto -'; see mmo/MAPFORMATS.md" >&2
+             "'$want region johto -'; see mmo/docs/MAPFORMATS.md" >&2
         exit 1 ;;
     follower|follow_mon|tsurepoke)
         # Same shape as map and music: the porter exists, the grammar does not
@@ -197,13 +197,13 @@ while read -r want kind src dst rest; do
         # for a Johto one to land on, the whole set crosses at once because
         # appended members have to run without a gap, and what a species gets is
         # a graphics id that did not exist before. mmo/tools/portfollow.py does
-        # it, checking the three oracles mmo/ASSETS.md measures before it writes
+        # it, checking the three oracles mmo/docs/ASSETS.md measures before it writes
         # a byte.
         echo "modport: $RECIPE: '$kind' is not a kind this driver carries --" \
              "a follower is appended with a graphics id of its own rather than" \
              "landing on one of this game's, and all 566 cross at once;" \
              "mmo/tools/portfollow.py fills a package with them, and" \
-             "mmo/ASSETS.md has the measurement" >&2
+             "mmo/docs/ASSETS.md has the measurement" >&2
         exit 1 ;;
     text)
         # Still refused on the measurement. A foreign region's script opcodes
@@ -211,7 +211,7 @@ while read -r want kind src dst rest; do
         # can read names one of them, in any generation; MAPFORMATS.md counts it.
         echo "modport: $RECIPE: '$kind' is refused rather than unported --" \
              "a foreign region's script opcodes have no oracle in any source" \
-             "here; see mmo/MAPFORMATS.md" >&2
+             "here; see mmo/docs/MAPFORMATS.md" >&2
         exit 1 ;;
     esac
 done < "$RECIPE"
@@ -227,7 +227,7 @@ case "$code" in
 esac
 
 # WHICH SLOT THIS IMAGE FILLS. The code is not a string to compare against a
-# recipe line any more, it is a key into ../CARTRIDGES -- the one table the
+# recipe line any more, it is a key into ../data/CARTRIDGES -- the one table the
 # client's own `platrevamp-client cartridges` is generated from, so a screen and
 # this script cannot say different things about the same cartridge. The lookup
 # is by the whole four characters (the fourth is the build's region, and a
@@ -235,7 +235,7 @@ esac
 # still resolves to its slot by the three that name the game, so a player who
 # hands us SoulSilver is told we have not read SoulSilver rather than that
 # their file is not a cartridge.
-REGISTRY=${PLATREVAMP_CARTRIDGES:-$(dirname "$0")/../CARTRIDGES}
+REGISTRY=${PLATREVAMP_CARTRIDGES:-$(dirname "$0")/../data/CARTRIDGES}
 if [ ! -f "$REGISTRY" ]; then
     echo "modport: no cartridge registry at $REGISTRY" >&2
     exit 1
@@ -300,24 +300,24 @@ note=$(echo "$row" | cut -d'|' -f6-)
 if [ "$row_code" != "$code" ]; then
     echo "modport: that build of $slot_name is not one this client has read" \
          "($code). $ROM is a cartridge we know the game of and not one we have" \
-         "measured; mmo/CARTRIDGES is where a measured one is written down" >&2
+         "measured; mmo/data/CARTRIDGES is where a measured one is written down" >&2
     exit 1
 fi
 if [ "$status" != read ]; then
     # The status is the category and the note is the measurement behind it. A
     # player told only the category has been told a verdict; the note is what
     # makes it a reading of their own cartridge.
-    echo "modport: $slot_name ($code) does not fill a package -- mmo/CARTRIDGES" \
+    echo "modport: $slot_name ($code) does not fill a package -- mmo/data/CARTRIDGES" \
          "records it as '$status': $note" >&2
     exit 1
 fi
 
 # WHICH TWO MEMBERS HOLD AN ITEM'S PICTURE. An icon is a character sheet and a
 # palette, and the two games number them differently, so a recipe line names
-# items and mmo/ITEM_ICONS turns those names into four member numbers. The
+# items and mmo/data/ITEM_ICONS turns those names into four member numbers. The
 # table is generated from the engine's own item id map and HeartGold's own item
 # table, and committed -- a fill needs neither tree.
-ICONS=${PLATREVAMP_ITEM_ICONS:-$(dirname "$0")/../ITEM_ICONS}
+ICONS=${PLATREVAMP_ITEM_ICONS:-$(dirname "$0")/../data/ITEM_ICONS}
 
 # The item-icon archive on each side. HeartGold's NitroFS has no names, so its
 # archives are addressed the way its own decomp maps them (filesystem.mk:
@@ -326,15 +326,15 @@ SRC_ICON_NARC=a/0/1/8
 DST_ICON_NARC=itemtool/itemdata/item_icon.narc
 
 # The trainer-front archive on each side, and where a class's run of five
-# starts. mmo/TRAINER_GFX is generated from the engine's own naix and
+# starts. mmo/data/TRAINER_GFX is generated from the engine's own naix and
 # HeartGold's own class constants.
 SRC_TRGRA_NARC=a/0/5/8
 DST_TRGRA_NARC=poketool/trgra/trfgra.narc
-GFX=${PLATREVAMP_TRAINER_GFX:-$(dirname "$0")/../TRAINER_GFX}
+GFX=${PLATREVAMP_TRAINER_GFX:-$(dirname "$0")/../data/TRAINER_GFX}
 
 # The map table, generated from the source game's own headers. It is what says
 # which region a map is in, and therefore what a `region` line may name.
-MAPS=${PLATREVAMP_MAPS:-$(dirname "$0")/../MAPS}
+MAPS=${PLATREVAMP_MAPS:-$(dirname "$0")/../data/MAPS}
 
 # THIS GAME'S OWN IMAGE, which a region port needs and the other kinds do not:
 # the place-name bank a ported banner is appended to is the destination's, and
@@ -404,18 +404,18 @@ while read -r want kind src dst rest; do
         case ",$kinds," in
         *",$kind,"*) ;;
         *) echo "modport: $RECIPE asks $slot_name for '$kind' and" \
-                "mmo/CARTRIDGES says it serves: ${kinds:--}" >&2
+                "mmo/data/CARTRIDGES says it serves: ${kinds:--}" >&2
            exit 1 ;;
         esac
-        # A region with no maps is a typo, and mmo/MAPS is committed, so it is
+        # A region with no maps is a typo, and mmo/data/MAPS is committed, so it is
         # answerable before the image is opened.
-        # Field 11, and it has moved twice: mmo/MAPS grew a column both times
+        # Field 11, and it has moved twice: mmo/data/MAPS grew a column both times
         # and this index did not, so the check read the KIND column and refused
         # every region there is. tests/mapformat_test.sh now holds it to the
         # column the porter's own reader takes.
         if ! awk -v r="$src" '$1 == "hg" && $11 == r { found = 1; exit }
                               END { exit !found }' "$MAPS" 2>/dev/null; then
-            echo "modport: $RECIPE: no map in mmo/MAPS is in region '$src'." \
+            echo "modport: $RECIPE: no map in mmo/data/MAPS is in region '$src'." \
                  "The column takes the word the cartridge's own map headers" \
                  "use: $(awk '$1 == "hg" { print $11 }' "$MAPS" 2>/dev/null |
                           sort -u | tr '\n' ' ')" >&2
@@ -425,7 +425,7 @@ while read -r want kind src dst rest; do
         case ",$kinds," in
         *",$kind,"*) ;;
         *) echo "modport: $RECIPE asks $slot_name for '$kind' and" \
-                "mmo/CARTRIDGES says it serves: ${kinds:--}" >&2
+                "mmo/data/CARTRIDGES says it serves: ${kinds:--}" >&2
            exit 1 ;;
         esac
         # Both endpoints have to be items each side actually has. The table is
@@ -434,13 +434,13 @@ while read -r want kind src dst rest; do
         if [ "$kind" = trainer ]; then
             gfx_row hg "$src" >/dev/null || {
                 echo "modport: $RECIPE: $slot_name has no trainer class" \
-                     "called '$src'. mmo/TRAINER_GFX lists both games'" \
+                     "called '$src'. mmo/data/TRAINER_GFX lists both games'" \
                      "classes, tagged hg and pl" >&2
                 exit 1
             }
             gfx_row pl "$dst" >/dev/null || {
                 echo "modport: $RECIPE: this game has no trainer class" \
-                     "called '$dst'. mmo/TRAINER_GFX lists both games'" \
+                     "called '$dst'. mmo/data/TRAINER_GFX lists both games'" \
                      "classes, tagged hg and pl" >&2
                 exit 1
             }
@@ -454,7 +454,7 @@ while read -r want kind src dst rest; do
         # porter allocates every archive from a single cursor for every map of
         # every region at once.
         regions="${regions:+$regions,}$src"
-        echo "region $code:$src -> the maps mmo/MAPS names in it" \
+        echo "region $code:$src -> the maps mmo/data/MAPS names in it" \
             >> "$STAGE/port.log"
         continue
     fi
@@ -470,7 +470,7 @@ while read -r want kind src dst rest; do
                     other=" -- it is one of this game's own item names, and the source column takes the cartridge's"
                 fi
                 echo "modport: $RECIPE: $slot_name has no item called" \
-                     "'$src'$other. mmo/ITEM_ICONS lists both games' names," \
+                     "'$src'$other. mmo/data/ITEM_ICONS lists both games' names," \
                      "tagged hg and pl" >&2
                 exit 1
             }
@@ -480,7 +480,7 @@ while read -r want kind src dst rest; do
                     other=" -- it is one of $slot_name's item names, and the destination column takes this game's"
                 fi
                 echo "modport: $RECIPE: this game has no item called" \
-                     "'$dst'$other. mmo/ITEM_ICONS lists both games' names," \
+                     "'$dst'$other. mmo/data/ITEM_ICONS lists both games' names," \
                      "tagged hg and pl" >&2
                 exit 1
             }
@@ -572,7 +572,7 @@ while read -r want kind src dst rest; do
         # porter allocates every archive from a single cursor for every map of
         # every region at once.
         regions="${regions:+$regions,}$src"
-        echo "region $code:$src -> the maps mmo/MAPS names in it" \
+        echo "region $code:$src -> the maps mmo/data/MAPS names in it" \
             >> "$STAGE/port.log"
         continue
     fi
@@ -589,7 +589,7 @@ while read -r want kind src dst rest; do
         if [ "${dst_users:-1}" -gt 1 ]; then
             echo "modport: $RECIPE: '$dst' draws from a palette $dst_users" \
                  "items share, so this line would repaint the others too;" \
-                 "mmo/ITEM_ICONS names the count" >&2
+                 "mmo/data/ITEM_ICONS names the count" >&2
             exit 1
         fi
         # The porter logs a raw member at the index it read, which is the

@@ -13,7 +13,7 @@
  * launcher.cfg), and it must carry the host the URL named. The feed's own
  * signature still stands behind every byte that arrives (feed.h); TLS adds
  * that nobody on the path reads the traffic, replays an old signed feed, or
- * holds an install at a revision the operator has moved past. mmo/FEED.md.
+ * holds an install at a revision the operator has moved past. mmo/docs/FEED.md.
  */
 
 #ifndef PLATREVAMP_TLS_H

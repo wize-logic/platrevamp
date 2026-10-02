@@ -65,7 +65,7 @@ static const char *const filter_opts = "nearest;linear;scale2x";
 static const char *const fit_opts    = "aspect;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
- * cartridges are named on the box (mmo/CARTRIDGES' slot names). */
+ * cartridges are named on the box (mmo/data/CARTRIDGES' slot names). */
 static const char *const soundtrack_opts = "Platinum;Heart Gold;Black & White";
 /* The three 3D resolutions, in step order from MMO_LAUNCH_HD3D_MIN up. The
  * multiplier behind each one is the plan's business, not the panel's. */
@@ -1485,8 +1485,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         s->discord = dc;
     }
     y += 30;
-    /* Whose sound Sinnoh plays, the composed packages behind mmo/SOUNDTRACKS
-     * and mmo/SOUNDFONTS. The choice is checked at Play, which refuses by
+    /* Whose sound Sinnoh plays, the composed packages behind mmo/data/SOUNDTRACKS
+     * and mmo/data/SOUNDFONTS. The choice is checked at Play, which refuses by
      * name if the named package has not been composed into the install's
      * mods folder. The instruments follow the tracks: pinning a font away
      * from its own soundtrack is not finished and has no row here, and

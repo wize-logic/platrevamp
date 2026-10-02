@@ -39,7 +39,7 @@ that moved, and the tool stops.
     Gen 4 effect id. The other 64 use effects Gen 5 invented, and the client's
     battle scripts stop at 276 -- so a damaging one becomes plain HIT and a
     status one becomes Splash's do-nothing, which is what the server does with
-    them today (mmo/TABLES). When the server learns an effect, this is where
+    them today (mmo/data/TABLES). When the server learns an effect, this is where
     the client's half of it is decided.
   * THE TEXT GOES THROUGH THE ENGINE'S OWN CHARMAP (tools/msgenc/charmap.txt),
     and the writer is proven by decoding this game's three banks and encoding
@@ -49,7 +49,7 @@ that moved, and the tool stops.
     is printed. The typographic apostrophe is the one this game's banks use.
   * THE ANIMATION IS BORROWED. A Gen 5 move has no script in this game and its
     scripts cannot be carried (hg-engine holds them in HeartGold's VM, under a
-    licence this repository cannot take). mmo/MOVE_ANIMS names a Gen 4 donor for
+    licence this repository cannot take). mmo/data/MOVE_ANIMS names a Gen 4 donor for
     each of the 92, chosen by type and class and by hand where that was blind,
     and the donor's own script bytes are written under the Gen 5 id -- one
     cartridge's member under another id, the same act as every recipe line.
@@ -286,7 +286,7 @@ class Rules:
 # --------------------------------------------------------------------- anims
 
 def read_anims(path):
-    """mmo/MOVE_ANIMS: `<gen5 move> <gen4 donor>` per line, comments after #."""
+    """mmo/data/MOVE_ANIMS: `<gen5 move> <gen4 donor>` per line, comments after #."""
     table = {}
     if not Path(path).is_file():
         return table
@@ -334,7 +334,7 @@ def propose_anims(gen5_rows, own, names4, names5):
 def render_header(anims):
     """The client's copy of what a player's machine cannot work out.
 
-    mmo/MOVE_ANIMS is a repository file: which Gen 4 animation each Gen 5 move
+    mmo/data/MOVE_ANIMS is a repository file: which Gen 4 animation each Gen 5 move
     borrows, chosen by type and class and corrected by hand. A player has no
     checkout, so it is frozen here the way the machine pairing is frozen into
     species_port.gen.h, and tests/import_test.sh holds this file against the
@@ -346,7 +346,7 @@ def render_header(anims):
              " * table -- both of them answers no cartridge can give, so both are frozen",
              " * here for the fill that runs on a player's machine.",
              " *",
-             " * The donors are mmo/MOVE_ANIMS, which carries the reason for each by hand.",
+             " * The donors are mmo/data/MOVE_ANIMS, which carries the reason for each by hand.",
              " * The counts are the changes Gen 5 made to moves both games have; the fill",
              " * refuses whole if it measures a different number, because a count that",
              " * moves is a decode that moved. */",
@@ -448,11 +448,11 @@ def check(black_rows, black_names, black_descs, plat, engine, anims):
     # The donor table.
     missing = [m for m in range(FIRST_PORTED, LAST_PORTED + 1) if m not in anims]
     if missing:
-        failures.append("mmo/MOVE_ANIMS names no animation donor for %d moves (first %s); "
+        failures.append("mmo/data/MOVE_ANIMS names no animation donor for %d moves (first %s); "
                         "--propose-anims prints a first cut" % (len(missing), missing[:5]))
     bad = [(m, d) for m, d in anims.items() if not FIRST_SHARED <= d <= LAST_SHARED]
     if bad:
-        failures.append("mmo/MOVE_ANIMS donors past this game's own moves: %s" % bad[:5])
+        failures.append("mmo/data/MOVE_ANIMS donors past this game's own moves: %s" % bad[:5])
     return failures, lines
 
 
@@ -533,7 +533,7 @@ def main(argv):
     ap.add_argument("--engine", help="the pokeplatinum checkout")
     ap.add_argument("--host-rom", help="the built Platinum image")
     ap.add_argument("--package", help="the package to fill (default mmo/mods/imports)")
-    ap.add_argument("--anims", help="the donor table (default mmo/MOVE_ANIMS)")
+    ap.add_argument("--anims", help="the donor table (default mmo/data/MOVE_ANIMS)")
     ap.add_argument("--check", action="store_true", help="prove and decode, write nothing")
     ap.add_argument("--propose-anims", action="store_true", help="print a first cut of MOVE_ANIMS and stop")
     ap.add_argument("--header", action="store_true",
@@ -542,10 +542,10 @@ def main(argv):
     args = ap.parse_args(argv)
 
     if args.header:
-        anims = read_anims(Path(args.anims) if args.anims else MMO / "MOVE_ANIMS")
+        anims = read_anims(Path(args.anims) if args.anims else MMO / "data" / "MOVE_ANIMS")
         missing = [m for m in range(FIRST_PORTED, LAST_PORTED + 1) if m not in anims]
         if missing:
-            die("mmo/MOVE_ANIMS names no donor for %d moves (first %s)"
+            die("mmo/data/MOVE_ANIMS names no donor for %d moves (first %s)"
                 % (len(missing), missing[:5]))
         out = Path(args.out) if args.out else MMO / "src" / "move_port.gen.h"
         out.write_text(render_header(anims))
@@ -573,7 +573,7 @@ def main(argv):
         sys.stdout.write(propose_anims(rows, rules.own, names4, names))
         return 0
 
-    anims = read_anims(Path(args.anims) if args.anims else MMO / "MOVE_ANIMS")
+    anims = read_anims(Path(args.anims) if args.anims else MMO / "data" / "MOVE_ANIMS")
     failures, lines = check(rows, names, descs, plat, engine, anims)
     for line in lines:
         print("  " + line)

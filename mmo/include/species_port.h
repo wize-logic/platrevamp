@@ -15,7 +15,7 @@
  * WHAT A FILL DOES NOT BUY, and this file will not pretend otherwise:
  *
  *   - the battle sprite. pl_pokegra has no Gen 5 sheet and the cartridge's own
- *     are cell-composed pools no Gen 4 path reads (mmo/ASSETS.md), so the
+ *     are cell-composed pools no Gen 4 path reads (mmo/docs/ASSETS.md), so the
  *     engine draws its placeholder — bounded, since 2026-08-30, rather than
  *     reading past the archive.
  *   - the cry, since 2026-08-31, through its own door rather than this one:

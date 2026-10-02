@@ -6,7 +6,20 @@
 # not an ABI change, because the ABI flags below are the engine's.
 
 ROOT   := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
-ENGINE ?= $(HOME)/decomp/pokeplatinum
+ENGINE ?= $(abspath $(ROOT)/../engine)
+# engine/ is the port (pc/, 3ds/, the tools it adds); the pokeplatinum
+# decompilation it builds against is an unmodified pret checkout, linked into
+# engine/ by tools/engine_overlay.py on every make so the port finds it as its
+# own parent folder. ENGINE_GIT is that checkout -- where the engine's commit,
+# history and cleanliness are asked about. Pointing ENGINE at a whole engine
+# checkout of its own skips the overlay and asks that checkout instead.
+DECOMP_PLATINUM ?= $(shell $(ROOT)/tools/decomp_dir.sh pokeplatinum 2>/dev/null)
+ifeq ($(ENGINE),$(abspath $(ROOT)/../engine))
+ifneq ($(DECOMP_PLATINUM),)
+_engine_overlay := $(shell python3 $(ROOT)/tools/engine_overlay.py $(DECOMP_PLATINUM) $(ENGINE) >&2)
+endif
+endif
+ENGINE_GIT := $(or $(shell [ -L $(ENGINE)/src ] && cd $(ENGINE)/src && cd "$$(pwd -P)/.." && pwd),$(ENGINE))
 
 # ------------------------------------------------------------- the two builds
 #
@@ -164,7 +177,15 @@ endif
 # that a checkout with no keys generated yet still builds a client the committed
 # capture fixtures verify against. mmo/dist.sh pins the live server's key for a
 # release, next to the live address.
-SERVER_HOST       ?= 127.0.0.1
+# A working build dials the local server, and a local server is reached at this
+# machine's WSL2 address, never 127.0.0.1: from Windows and from a device on the
+# network that name is the dialler itself. The address moves when WSL restarts;
+# the pin is rewritten every make, so the next build follows it. A release names
+# its host (dist.sh); anything else is SERVER_HOST=<host> on the command line.
+LOCAL_HOST := $(shell dev=$$(ip -4 route show default 2>/dev/null | awk '{print $$5; exit}'); \
+                ip -4 -o addr show $${dev:+dev $$dev} scope global 2>/dev/null | \
+                awk '{split($$4,a,"/"); print a[1]; exit}')
+SERVER_HOST       ?= $(or $(LOCAL_HOST),127.0.0.1)
 SERVER_LOGIN_PORT ?= 2106
 SERVER_GAME_PORT  ?= 7777
 SERVER_SETTABLE   ?= 1
@@ -415,14 +436,14 @@ status:
 # again: the two checkouts holding the same bytes says nothing about the two
 # halves numbering the same things. It walks the id classes both hold -- species,
 # moves, items, maps, flags -- in the engine's constant lists and in the codegen
-# renders the server compiles, and fails on any disagreement mmo/TABLES has not
+# renders the server compiles, and fails on any disagreement mmo/data/TABLES has not
 # written down, or any it has written down that is no longer true. Neither half
 # can do this for itself: each round-trips its own numbering happily, which is
 # how the item map spent four phases translating ids that were already the same
 # number. It SKIPs when the server has not been built.
 #
 # datacheck_test.sh is the seventeenth and generalizes that last observation:
-# text is not the only archive held twice. Every tree mmo/DATA_SOURCES declares
+# text is not the only archive held twice. Every tree mmo/data/DATA_SOURCES declares
 # -- field data, moves, species, text, the generated enum dumps -- must hold the
 # same bytes in the engine checkout and in the decomp submodule, or the client
 # renders one world while the server computes another with both sides' own checks
@@ -712,61 +733,16 @@ status:
 # Windows. SKIPs the link without mingw, and the two windows without
 # `make -f Makefile.win winlibs`.
 TRACE  := $(ROOT)/traces/login-admin.trace
+# tests/suite.py runs the list. It traces each test the first time, stamps
+# the content of every file the test read, and after that reruns a test only
+# when one of those changed; tests that do not touch each other's files run side
+# by side. `make test ALL=1` runs everything, `ONLY=boot,pace` names some,
+# `DRY=1` says what would run and why. Without strace it runs every test.
+SUITE_FLAGS = $(if $(ALL),--all) $(if $(ONLY),--only $(ONLY)) $(if $(DRY),--dry-run) \
+	$(if $(JOBS),-j $(JOBS))
 test: $(TESTBIN) $(TARGET)
-	@$(TESTBIN)
-	@$(ROOT)/tests/realbin_test.sh $(TARGET) $(TRACE)
-	@$(ROOT)/tests/ci_test.sh $(ROOT)/ci.sh $(ROOT)/../.github/workflows/client.yml \
-	    $(ROOT)/../start-server.sh
-	@$(ROOT)/tests/package_test.sh $(ROOT)
-	@$(ROOT)/tests/viewer_test.sh $(ROOT) $(BUILD)
-	@$(ROOT)/tests/crowd_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/heap_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/name_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/label_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/ceiling_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/charmap_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/pincheck_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/world_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/idmap_gen_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/text_gen_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/display_gen_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/osk_gen_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/sprite_gen_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/sprite_oracle_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/settings_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/update_test.sh $(ROOT) $(BUILD)
-	@$(ROOT)/tests/battle_seam_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/boot_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/play_test.sh $(ROOT) $(BUILD)
-	@$(ROOT)/tests/offline_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/contest_test.sh $(ROOT) $(BUILD)
-	@$(ROOT)/tests/playthrough_test.sh $(ROOT) $(BUILD)
-	@$(ROOT)/tests/datacheck_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/tablediff_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/surfaces_test.sh $(ROOT)
-	@$(ROOT)/tests/modwarn_test.sh $(ROOT)
-	@$(ROOT)/tests/pvp_test.sh $(ROOT)
-	@$(ROOT)/tests/battle_cmd_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/anim_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/battle_lab_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/widgets_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/poketch_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/wide_margin_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/font_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/camera_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/pace_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/sound_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/soundtrack_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/viewpage_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/crowd_perf_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/screenshot_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/mapformat_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/overlay_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/billboard_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/follower_field_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/import_test.sh $(ROOT) $(BUILD) $(ENGINE)
-	@$(ROOT)/tests/windows_test.sh $(ROOT) $(ENGINE)
-	@$(ROOT)/tests/arm_test.sh $(ROOT) $(ENGINE)
+	@$(PYTHON) $(ROOT)/tests/suite.py --root $(ROOT) --build $(BUILD) --engine $(ENGINE) \
+	    --target $(TARGET) --testbin $(TESTBIN) --trace $(TRACE) $(SUITE_FLAGS)
 
 # Frame-channel drift guard. include/view_channel.h is our copy of the layout of
 # the shared page the game publishes frames into, held here so the window can be
@@ -786,6 +762,13 @@ test: $(TESTBIN) $(TARGET)
 # compiles each header alone so a size mismatch is a FAIL rather than a
 # crash, and refuses a live /dev/shm page of the wrong size.
 VIEWCHECK := $(BUILD)/viewcheck
+# clangd's compile database, read out of the build's own dry runs (the client
+# with -B, the engine and mods from `make -n fused`). Rerun after a flag or
+# source-list change; mmo/compile_commands.json is gitignored.
+.PHONY: compdb
+compdb:
+	@$(PYTHON) $(ROOT)/tools/compile_commands.py $(ROOT)
+
 .PHONY: viewcheck
 viewcheck:
 	@if [ ! -f $(ENGINE)/pc/include/pc_view.h ]; then \
@@ -1003,7 +986,7 @@ LAUNCHLINK    ?= $(RAYLIB_LIBS) -Wl,-rpath,'$$ORIGIN' \
 
 # ------------------------------------------------------------------ mbedTLS
 #
-# The TLS the update fetch speaks (launcher/tls.c; mmo/FEED.md), built from
+# The TLS the update fetch speaks (launcher/tls.c; mmo/docs/FEED.md), built from
 # the submodule pinned at third_party/mbedtls under our own configuration,
 # launcher/mmo_mbedtls_config.h -- the library's own mbedtls_config.h is never
 # read -- into one archive. Every library file is compiled; the ones the
@@ -1204,9 +1187,9 @@ ENGINE_COMMIT_FILE := $(ROOT)/ENGINE_COMMIT
 # include gets the banner.
 enginecheck:
 	@pin=`grep -vE '^[[:space:]]*(#|$$)' $(ENGINE_COMMIT_FILE) | head -1 | tr -d '[:space:]'`; \
-	 head=`git -C $(ENGINE) rev-parse HEAD 2>/dev/null`; \
+	 head=`git -C $(ENGINE_GIT) rev-parse HEAD 2>/dev/null`; \
 	 if [ -z "$$head" ]; then \
-	   echo "enginecheck: SKIP (no engine git HEAD at $(ENGINE))"; \
+	   echo "enginecheck: SKIP (no engine git HEAD at $(ENGINE_GIT))"; \
 	   exit 0; \
 	 elif [ -z "$$pin" ]; then \
 	   echo "enginecheck: SKIP (no pinned commit in $(ENGINE_COMMIT_FILE))"; \
@@ -1217,8 +1200,8 @@ enginecheck:
 	 if [ "$$pin" = "$$head" ]; then \
 	   echo "enginecheck: ok (engine at pinned `echo $$pin | cut -c1-10`)"; \
 	 elif [ $$st -eq 0 ]; then \
-	   ahead=`git -C $(ENGINE) rev-list --count $$pin..$$head 2>/dev/null`; \
-	   behind=`git -C $(ENGINE) rev-list --count $$head..$$pin 2>/dev/null`; \
+	   ahead=`git -C $(ENGINE_GIT) rev-list --count $$pin..$$head 2>/dev/null`; \
+	   behind=`git -C $(ENGINE_GIT) rev-list --count $$head..$$pin 2>/dev/null`; \
 	   if [ -z "$$ahead" ]; then \
 	     echo "enginecheck: the pinned commit is not in this engine checkout at all"; \
 	     echo "  (it has never fetched it; pull-engines.sh brings it up)."; \
@@ -1295,13 +1278,13 @@ tablediff:
 # What it does is put the sentence in the log, so a fused build that suddenly
 # fails to boot is read as "the engine is mid-edit" and not as "my patch".
 enginewip:
-	@n=`git -C $(ENGINE) status --porcelain -- . 2>/dev/null | wc -l`; \
+	@n=`git -C $(ENGINE_GIT) status --porcelain --untracked-files=no -- . 2>/dev/null | wc -l`; \
 	 if [ "$$n" -gt 0 ]; then \
 	   echo " enginecheck: the engine checkout is MID-EDIT -- $$n uncommitted file(s)."; \
 	   echo "   A fused build taken now is built against sources nobody committed."; \
 	   echo "   If it stops booting, re-check after that tree settles before"; \
 	   echo "   believing anything here caused it:"; \
-	   git -C $(ENGINE) status --porcelain -- . 2>/dev/null | head -8 | sed 's/^/     /'; \
+	   git -C $(ENGINE_GIT) status --porcelain --untracked-files=no -- . 2>/dev/null | head -8 | sed 's/^/     /'; \
 	 fi
 
 # Patch-context guard, and the reason it is fatal where enginecheck is not.
@@ -1620,7 +1603,7 @@ soundtrack:
 	 for f in hg bw; do \
 	   rom=$$(rom_for $$f); [ -n "$$rom" ] || continue; \
 	   ENGINE=$(ENGINE) python3 $(ROOT)/tools/soundfont.py compose \
-	     "$(SOUNDTRACK_BASE)" "$$rom" $(ROOT)/SOUNDFONTS $$(slot_for $$f) \
+	     "$(SOUNDTRACK_BASE)" "$$rom" $(ROOT)/data/SOUNDFONTS $$(slot_for $$f) \
 	     $(BUILD)/soundtrack/fonted-$$f.sdat; \
 	 done; \
 	 for t in pt hg bw; do for f in pt hg bw; do \
@@ -1634,11 +1617,11 @@ soundtrack:
 	   echo "== sound_$${t}_$${f}"; \
 	   refopt=""; \
 	   if [ "$$t" != pt ] && [ "$$f" != "$$t" ]; then \
-	     refopt="--refont --fonts=$(ROOT)/SOUNDFONTS"; \
+	     refopt="--refont --fonts=$(ROOT)/data/SOUNDFONTS"; \
 	   fi; \
 	   ENGINE=$(ENGINE) python3 $(ROOT)/tools/soundtrack.py $$refopt \
 	     $(BUILD)/soundtrack/fonted-$$f.sdat "$${trom:--}" \
-	     $(ROOT)/SOUNDTRACKS $$(slot_for $$t) \
+	     $(ROOT)/data/SOUNDTRACKS $$(slot_for $$t) \
 	     $(ROOT)/mods/sound_$${t}_$${f}/replace/data/sound/pl_sound_data.sdat; \
 	 done; done
 

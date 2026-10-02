@@ -7,7 +7,7 @@ import de.fiereu.bytecodec.*
  *
  * This is s2c 0x75. It was bound as a matchmaking side team, and it is neither about a side nor
  * about a team: it is a tab, a flag, a page number, a total, and that many whole tournaments.
- * `mmo/PVP.md` is the table.
+ * `mmo/docs/PVP.md` is the table.
  */
 data class TournamentPagePacket(
     val tab: Byte,

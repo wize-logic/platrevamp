@@ -1,0 +1,13 @@
+--- a/src/berry_patch_graphics.c
++++ b/src/berry_patch_graphics.c
+@@ -134,7 +134,9 @@
+         ov5_021EDEB4(mapObject, graphicsData->graphicsObject);
+ 
+         if (ov5_021ECD38(mapObject) == 0) {
+-            Billboard_AdvanceAnim(graphicsData->graphicsObject, FX32_ONE );
++            /* pc port: half as far a tick at PC_FIELD_HZ=60 (pc/src/pc_tick.c). */
++            extern int pc_tick_scale(void);
++            Billboard_AdvanceAnim(graphicsData->graphicsObject, FX32_ONE / pc_tick_scale());
+         }
+ 
+         ov5_021EDED8(mapObject, graphicsData->graphicsObject);

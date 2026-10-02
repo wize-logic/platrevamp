@@ -1,0 +1,33 @@
+--- a/src/resource_collection.c
++++ b/src/resource_collection.c
+@@ -1,5 +1,7 @@
+ #include "resource_collection.h"
+ 
++#include "pc_field_tex.h"
++
+ #include <nitro.h>
+ #include <string.h>
+ 
+@@ -232,6 +234,22 @@
+     TextureResource *texResource = TextureResourceManager_AddTexture(texMgr, data, id, mode, heapID);
+     TextureResource_AllocVRam(texResource);
+ 
++    /* TexRes_AllocVRam never looks at the keys it gets back, so a texture the
++     * banks had no room for passed in silence and the object drew as a shadow
++     * with no picture. Say so (pc_field_tex.h). */
++    {
++        void *texData = texResource->mode == TEX_RESOURCE_MODE_NORMAL
++            ? Resource_GetData(texResource->resource)
++            : texResource->textureData;
++        const NNSG3dResTex *texRes = NNS_G3dGetTex(texData);
++        u32 texSize = NNS_G3dTexGetRequiredSize(texRes);
++        u32 plttSize = NNS_G3dPlttGetRequiredSize(texRes);
++
++        pc_field_tex_report(id, texSize, plttSize,
++                            texSize == 0 || texResource->texKey != NNS_GFD_ALLOC_ERROR_TEXKEY,
++                            plttSize == 0 || texResource->paletteKey != NNS_GFD_ALLOC_ERROR_PLTTKEY);
++    }
++
+     return texResource;
+ }
+ 

@@ -3,7 +3,7 @@
  * A cartridge here is a SLOT, not a path. The player does not name a file for a
  * porter to read; they own an image, the client works out which slot it fills,
  * and every question after that — what it unlocks, why it was turned away, what
- * a screen calls it — is a lookup into one table. `mmo/CARTRIDGES` is that
+ * a screen calls it — is a lookup into one table. `mmo/data/CARTRIDGES` is that
  * table and `tools/gen_cartridges.py` renders it into `src/cartridges.gen.h`,
  * so `tools/modport.sh` and this client read the same rows rather than each
  * keeping its own list.

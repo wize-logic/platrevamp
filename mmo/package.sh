@@ -14,7 +14,7 @@
 #     platrevamp                  run this          (Windows: PlatRevamp.cmd)
 #     bin/platrevamp-launch       the front door -- finds the two below beside it
 #     bin/platrevamp-view         the window
-#     bin/pokeplatinum         the game (32-bit; see mmo/PACKAGE.md)
+#     bin/pokeplatinum         the game (32-bit; see mmo/docs/PACKAGE.md)
 #     bin/SDL2.dll             Windows only -- the one library a -static exe
 #                              cannot absorb, and it goes beside the window
 #     res/launcher/            the two pictures the launcher draws
@@ -36,7 +36,7 @@
 # NOTHING THIRD-PARTY AS GAME DATA GOES IN. The cartridge image, every NARC
 # member a porter filled from one, and any species face taken from a commercial
 # ROM are the player's; this packages programs and launcher art we hold the
-# rights to. mmo/PACKAGE.md is the allowlist. The folder is a local build
+# rights to. mmo/docs/PACKAGE.md is the allowlist. The folder is a local build
 # (`make package`); this script does not publish it.
 #
 # NOTHING IN THE FOLDER THAT A PROGRAM IN THE FOLDER DOES NOT READ. No README,
@@ -44,7 +44,7 @@
 # either: a release is the game, the two programs that put it on a screen, and
 # the handful of files those three open. Every other file was one a player had
 # to be told to ignore. What a player must supply, what the object code is
-# licensed under and what is deliberately absent are mmo/PACKAGE.md's, and in
+# licensed under and what is deliberately absent are mmo/docs/PACKAGE.md's, and in
 # full in the two git trees the programs are built from -- which is a local
 # build's position anyway, since the folder is not the copy anyone is conveyed.
 #
@@ -243,7 +243,7 @@ done
 # `rom/` and `mods/` are made here and stay empty: they are the two directories
 # the player fills, and each program already looks in its own one. A note in
 # either saying so was one more file to read past on the way to the game, and
-# mmo/PACKAGE.md is where what may go in them is decided.
+# mmo/docs/PACKAGE.md is where what may go in them is decided.
 #
 # `logs/` is the third and is the one the PROGRAMS fill: the session trace, the
 # window's ledger and a crash report all land there, so that being asked for a

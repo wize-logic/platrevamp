@@ -12,7 +12,7 @@ oracle behind it. What every cartridge supports instead is the closure port
 `portmusic.py` already proved: carry the foreign SEQUENCE with its own bank
 and its own waves, byte-identical per note.
 
-So this reads a track map (mmo/SOUNDTRACKS), and for every row appends the
+So this reads a track map (mmo/data/SOUNDTRACKS), and for every row appends the
 foreign track's closure to Platinum's archive and REWRITES THE PLATINUM
 SEQUENCE RECORD IN PLACE to point at it. The engine keeps asking for its own
 sequence ids and every id answers with the other game's rendition:

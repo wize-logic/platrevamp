@@ -12,7 +12,7 @@
  * One element owns all four, the way f/NA0 owns retail's, so raising, z-order
  * and dragging are one small state machine instead of four. Geometry is
  * view_ui_game.c's and the suite holds it; this file binds it to the page and
- * the renderer. mmo/UI.md is the guide.
+ * the renderer. mmo/docs/UI.md is the guide.
  */
 
 #ifndef PLATREVAMP_VIEW_UI_WINS_H

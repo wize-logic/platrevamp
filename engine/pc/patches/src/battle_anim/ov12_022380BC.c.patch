@@ -1,0 +1,37 @@
+--- a/src/battle_anim/ov12_022380BC.c
++++ b/src/battle_anim/ov12_022380BC.c
+@@ -10,6 +10,7 @@
+ #include "narc.h"
+ #include "pokemon.h"
+ #include "pokemon_sprite.h"
++#include "pc_sprite_mirror.h"
+ 
+ static void ov12_022380DC(BattlerSpriteContext *battlerSpriteCtx, int param1, int param2, enum HeapID heapID);
+ 
+@@ -95,6 +96,8 @@
+ 
+     PokemonSprite_ScheduleReloadFromNARC(battlerSpriteCtx->sprites[battlerSpriteCtx->targetBattler]);
+     CharacterSprite_LoadPokemonSprite(v1->narcID, v1->character, heapID, battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles, v7, FALSE, v4, v1->spindaSpots);
++    /* pc port: those tiles now follow the sprite's texture (pc_sprite_mirror.c). */
++    pc_sprite_mirror_set(battlerSpriteCtx->sprites[battlerSpriteCtx->targetBattler], battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles);
+ 
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->narcID = v1->narcID;
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->palette = v1->palette;
+@@ -145,6 +148,8 @@
+     }
+ 
+     CharacterSprite_LoadPokemonSprite(v0->narcID, v0->character, heapID, battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles, v5, FALSE, v3, v0->spindaSpots);
++    /* pc port: those tiles now follow the sprite's texture (pc_sprite_mirror.c). */
++    pc_sprite_mirror_set(battlerSpriteCtx->sprites[battlerSpriteCtx->targetBattler], battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles);
+ 
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->narcID = v0->narcID;
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->palette = v0->palette;
+@@ -184,6 +189,8 @@
+ 
+     PokemonSprite_ScheduleReloadFromNARC(battlerSpriteCtx->sprites[battlerSpriteCtx->targetBattler]);
+     CharacterSprite_LoadSpriteFrame0(v1->narcID, v1->character, heapID, battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles);
++    /* pc port: those tiles now follow the sprite's texture (pc_sprite_mirror.c). */
++    pc_sprite_mirror_set(battlerSpriteCtx->sprites[battlerSpriteCtx->targetBattler], battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->tiles);
+ 
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->narcID = v0.narcID;
+     battlerSpriteCtx->pokemonSpriteData[battlerSpriteCtx->targetBattler]->palette = v0.palette;

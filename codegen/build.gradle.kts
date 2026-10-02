@@ -35,7 +35,7 @@ val ndsRegionSources =
 val mapRegionSources = regionSources + ndsRegionSources
 
 // Regions this game did not ship, which reached the CLIENT out of another cartridge. The maps and
-// their walkable surface are generated from mmo/MAPS and that cartridge's own decompilation:
+// their walkable surface are generated from mmo/data/MAPS and that cartridge's own decompilation:
 // without the surface every tile of a ported map is one the server has no record of and therefore
 // allows, and without the maps there is no address for a player to be at.
 //
@@ -58,7 +58,7 @@ val portedRegionId = 3
 // is mmo/tools/decomp_dir.sh; it is spelled a second time here because Gradle cannot shell out at
 // configuration time without losing the configuration cache. `printDecompTrees` prints what it
 // picked, because an unprinted tree is how one checkout's measurement became a claim about
-// another (mmo/DATA_SOURCES).
+// another (mmo/data/DATA_SOURCES).
 val decompRoot =
     providers
         .environmentVariable("DECOMP_DIR")
@@ -111,10 +111,10 @@ jteCodegen {
     inputDirs.from(mapRegionSources.values.map { decompDir(it) })
     if (portedRegions.isNotEmpty()) {
       inputDirs.from(decompDir(portedMapSource))
-      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/MAPS"))
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/data/MAPS"))
       // The scripted wild fights a cook found, which the ported people are marked from.
-      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/STATIC_SITES"))
-      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/TERRAIN_MAP"))
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/data/STATIC_SITES"))
+      inputFiles.from(rootProject.layout.projectDirectory.file("mmo/data/TERRAIN_MAP"))
     }
     extraArgs.set(
         mapRegionSources.map { (region, decomp) ->

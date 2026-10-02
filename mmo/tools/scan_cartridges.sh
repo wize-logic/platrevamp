@@ -18,7 +18,7 @@
 # reader of an NDS header is exactly what SETTLED §73 refuses, and it is also
 # how two answers about one cartridge start: the porter says IPKE and the
 # scanner says something else. So every file is handed to the porter, and its
-# answer is looked up in mmo/CARTRIDGES.
+# answer is looked up in mmo/data/CARTRIDGES.
 #
 # TWO DECISIONS, RECORDED RATHER THAN LEFT TO DRIFT:
 #
@@ -44,10 +44,10 @@ case "${1:-}" in --quiet) folder=$repo/roms ;; esac
 quiet=0
 for a in "$@"; do [ "$a" = --quiet ] && quiet=1; done
 
-ENGINE=${ENGINE_DIR:-$HOME/decomp/pokeplatinum}
+ENGINE=${ENGINE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 PORTER=$ENGINE/pc/modport.py
 PYTHON=${PYTHON:-python3}
-REGISTRY=${PLATREVAMP_CARTRIDGES:-$root/CARTRIDGES}
+REGISTRY=${PLATREVAMP_CARTRIDGES:-$root/data/CARTRIDGES}
 MANIFEST=$folder/cartridges.found
 
 if [ ! -d "$folder" ]; then

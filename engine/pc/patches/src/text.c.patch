@@ -1,0 +1,20 @@
+--- a/src/text.c
++++ b/src/text.c
+@@ -233,7 +233,17 @@
+ 
+     TextPrinter *printer = (TextPrinter *)data;
+ 
++    /* pc port: a printer paces its glyphs in ticks, so at PC_FIELD_HZ=60 it
++     * renders on every second one and a speed setting means what it did at
++     * 30. A callback that is mid-way (a button wait) still runs every tick.
++     * The synchronous path above never comes here (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
+     if (printer->callbackResult == 0) {
++        if (!pc_tick_counts()) {
++            return;
++        }
++
+         printer->callbackParam = 0;
+         Text_GenerateFontHalfRowLookupTable(printer->template.fgColor, printer->template.bgColor, printer->template.shadowColor);
+ 

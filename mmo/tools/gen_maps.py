@@ -97,7 +97,7 @@ def read_labels(hg: Path) -> dict[int, str]:
 
 def main(argv: list[str]) -> int:
     hg = Path(argv[1]) if len(argv) > 1 else decomp_dir("pokeheartgold")
-    out = Path(argv[2]) if len(argv) > 2 else MMO / "MAPS"
+    out = Path(argv[2]) if len(argv) > 2 else MMO / "data" / "MAPS"
     if hg is None:
         die("need a heartgold checkout; pass one or set DECOMP_DIR")
 

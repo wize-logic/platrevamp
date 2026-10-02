@@ -6,7 +6,7 @@
  * panel (view_hud_draw.c); they moved here when the panel stopped being the
  * only host UI, so every element draws with the same face and the same fade.
  * Layout stays SDL-free in view_ui.c; this file only puts pixels behind it.
- * mmo/UI.md is the guide to adding an element.
+ * mmo/docs/UI.md is the guide to adding an element.
  */
 
 #ifndef PLATREVAMP_VIEW_UI_DRAW_H

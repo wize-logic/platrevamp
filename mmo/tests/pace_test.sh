@@ -37,7 +37,7 @@ ROOT=${1:?usage: pace_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 GEOM="$ROOT/viewer/view_geom.h"
 VIEWC="$ROOT/viewer/viewer.c"
 CHANH="$ROOT/include/view_channel.h"

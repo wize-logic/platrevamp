@@ -16,11 +16,11 @@ set -eu
 ROOT=${1:?usage: anim_test.sh <mmo-root> [engine-dir]}
 ENGINE=${2:-}
 
-DOC="$ROOT/ANIM.md"
+DOC="$ROOT/docs/ANIM.md"
 OVERLAY="$ROOT/src/display_overlay.gen.h"
 IDMAP="$ROOT/include/idmap.h"
 ANIMH="$ROOT/include/battle_anim.h"
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 
 for f in "$DOC" "$OVERLAY" "$IDMAP" "$ANIMH" "$LIMITS"; do
     if [ ! -f "$f" ]; then

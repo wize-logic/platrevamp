@@ -25,7 +25,7 @@ import de.fiereu.platrevamp.common.MON_STATUS_MASK
  * burn, paralysis, sleep, a freeze — which lived and died inside the session until the record had
  * somewhere to keep it.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class BattleOutcomeMove(val id: Int, val pp: Int)
 

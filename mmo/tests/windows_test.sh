@@ -30,7 +30,7 @@ set -eu
 ROOT=${1:?usage: windows_test.sh <mmo-root> [engine-dir]}
 ENGINE=${2:-}
 
-DOC="$ROOT/WINDOWS.md"
+DOC="$ROOT/docs/WINDOWS.md"
 MKWIN="$ROOT/Makefile.win"
 MK="$ROOT/Makefile"
 PLAT="$ROOT/src/platform.c"
@@ -269,7 +269,7 @@ grep -q 'Makefile.win package' "$DOC" \
 # other here. A region added to armrec_rt.h and not to platform.c is not held,
 # and the game dies at boot on a machine where something takes it, which is a
 # failure nobody would trace back to a table.
-ARMREC="${ENGINE:-$HOME/decomp/pokeplatinum}/tools/armrec/armrec_rt.h"
+ARMREC="${ENGINE:-$(cd "$(dirname "$0")/../.." && pwd)/engine}/tools/armrec/armrec_rt.h"
 PLATC="$ROOT/src/platform.c"
 if [ ! -f "$ARMREC" ]; then
     echo "  SKIP the guest region table (no armrec_rt.h at $ARMREC)"
@@ -314,7 +314,7 @@ else
     # And the GBA slot, which is pc_main.c's rather than armrec's: CTRDG_Init
     # probes it at boot whether or not a cartridge is modelled, so it is as
     # fixed as any of them.
-    AGB="${ENGINE:-$HOME/decomp/pokeplatinum}/pc/src/pc_main.c"
+    AGB="${ENGINE:-$(cd "$(dirname "$0")/../.." && pwd)/engine}/pc/src/pc_main.c"
     if [ -f "$AGB" ]; then
         ab=$(sed -n 's/.*want = (void \*)0x\([0-9A-Fa-f]*\)u.*/\1/p' "$AGB" | head -1)
         al=$(sed -n 's/.*len = 0x\([0-9A-Fa-f]*\)u.*/\1/p' "$AGB" | head -1)

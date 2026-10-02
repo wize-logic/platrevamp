@@ -9,7 +9,7 @@ that build; the engine half is the port's documented mod mechanism
 For the honest inventory of what this single-player engine has no path for that
 a shared online world needs — the player-count ceiling, free text, post-DS
 content, region formats and the rest, each with what this client does about it —
-read [`../../ENGINE_LIMITS.md`](../../ENGINE_LIMITS.md) first.
+read [`../../docs/ENGINE_LIMITS.md`](../../docs/ENGINE_LIMITS.md) first.
 
 ## Why a mod
 
@@ -221,7 +221,7 @@ This client is code stacked onto the pokeplatinum decompilation; it carries no
 game content of its own. Everything a person must provide comes from a **built
 decomp ROM** — the same one the `pc/` port runs on — and none of it is produced
 by anything in this repository. A built decomp lives in the engine tree at
-`$ENGINE_DIR/build/rom/`, produced by the decomp's own toolchain
+`engine/build/rom/`, produced by the decomp's own toolchain
 (`configure` then `ninja -C build/rom`); this project only reads it.
 
 **At build time**, `make fused` runs the engine's build, which reads two files
@@ -290,13 +290,13 @@ on purpose — the port is `-m32` and the host's SDL2 is 64-bit, so they meet in
 shared-memory page, not in a link):
 
 ```console
-$ mmo/build/fused/pokeplatinum --rom $ENGINE_DIR/build/rom/pokeplatinum.us.nds \
+$ mmo/build/fused/pokeplatinum --rom engine/build/rom/pokeplatinum.us.nds \
       --view platrevamp &
 $ mmo/build/fused/pcview platrevamp
 ```
 
 **It must be run from a shell that can reach your display** — under WSL, your
-own terminal. `$ENGINE_DIR/pc/play.sh` is the engine's equivalent one-liner but
+own terminal. `engine/pc/play.sh` is the engine's equivalent one-liner but
 it looks in `build/pc-mods` and follows neither override, so it does not run an
 out-of-tree build.
 
@@ -312,10 +312,12 @@ a fused build breaks one day with a compile error deep in an engine source, and
 nothing says the base changed rather than the client.
 
 So the commit the fused build is *known* to build against is recorded in
-`mmo/ENGINE_COMMIT` (the sha on its last line; the rest is comment). Nobody
-types it: `make -C mmo pin` reads it out of the engine's git and writes the file
-and `mmo/ENGINE_SURFACE` together. `make -C mmo enginecheck` compares
-`$ENGINE_DIR`'s `git HEAD` to that pin. `make -C mmo
+`mmo/ENGINE_COMMIT` (the sha on its last line; the rest is comment): the pret
+pokeplatinum commit `engine/` builds against. The port itself is tracked in this
+repo, so only that decompilation can drift. Nobody types it: `make -C mmo pin`
+reads it out of the decompilation checkout's git and writes the file and
+`mmo/ENGINE_SURFACE` together. `make -C mmo enginecheck` compares that
+checkout's `git HEAD` to the pin. `make -C mmo
 fused` runs that check first, so the drift is the first thing you read, ahead of
 any error the changed engine then produces.
 
@@ -371,8 +373,9 @@ which is where this project was at 43 commits).
 ### What a bump has to prove
 
 1. **`make -C mmo pincheck`, and read the diff of every path it names.** Not the
-   6,080-file diff — the two or three that reached this build. `git -C $ENGINE_DIR
-   log --oneline <pin>..HEAD -- <path>` is printed for each.
+   6,080-file diff — the two or three that reached this build. `git log
+   --oneline <pin>..HEAD -- <path>` in the decompilation checkout is printed for
+   each.
 2. **`make -C mmo patchcheck`**, every hunk still on exact context and every
    hunk's context still naming ONE site in the file. Fatal, and the one that
    catches a patch landing in the wrong place with the build silent. An offset
@@ -400,7 +403,7 @@ fails any of them is not pinned; the client stays on the last good one and the
 break is investigated first.
 
 **What the manifest cannot cover.** `generated/movement_actions.h` is included by
-a mod source and is built into `$ENGINE_DIR/build/pc/geninclude` from `res/` —
+a mod source and is built into `engine/build/pc/geninclude` from `res/` —
 there is no committed path to hash, so `pincheck` reports it as unresolved every
 run rather than pretending. If a mod source starts including another generated
 header, expect the same line.

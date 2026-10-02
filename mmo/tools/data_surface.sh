@@ -16,7 +16,7 @@
 # every day that meant nothing, which is the wallpaper ENGINE_SURFACE was built
 # to end. Content is the question that can be acted on.
 #
-# The trees, and which generator reads each, are mmo/DATA_SOURCES. The generator
+# The trees, and which generator reads each, are mmo/data/DATA_SOURCES. The generator
 # set there is checked against codegen/build.gradle.kts, so a generator that
 # starts reading the DS decomp fails this until the trees it reads are listed.
 # That is the only way an unguarded tree gets caught before it diverges.
@@ -30,10 +30,19 @@
 #          checkout is absent.
 set -eu
 
+# The engine's git history is the decompilation's. In this repo engine/ is the
+# port with the decompilation linked in (tools/engine_overlay.py), so its git
+# answers are PlatRevamp's; ask the checkout engine/src really lives in instead.
+egit() {
+    _eg=$engine
+    if [ -L "$engine/src" ]; then _eg=$(cd "$engine/src" && pwd -P)/..; fi
+    git -C "$_eg" "$@"
+}
+
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 repo=$(CDPATH= cd -- "$root/.." && pwd)
 
-engine=${ENGINE:-$HOME/decomp/pokeplatinum}
+engine=${ENGINE:-$(cd "$(dirname "$0")/../.." && pwd)/engine}
 decomp=
 sources=
 gradle=
@@ -54,7 +63,7 @@ done
 
 [ -n "$decomp" ] || decomp=$("$root/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || true)
 [ -n "$decomp" ] || decomp=$repo/decomp/pokediamond/other_games/pokeplatinum
-[ -n "$sources" ] || sources=$root/DATA_SOURCES
+[ -n "$sources" ] || sources=$root/data/DATA_SOURCES
 [ -n "$gradle" ] || gradle=$repo/codegen/build.gradle.kts
 
 if [ "$mode" != check ]; then
@@ -97,7 +106,7 @@ rows() { grep -vE '^[[:space:]]*(#|$)|^readers:' "$sources"; }
 # One tree, listed as every file under it with its hash, sorted by path so the
 # two listings line up and `diff` names exactly what moved.
 listing() {
-    (cd "$1" && find "$2" -type f -print0 2>/dev/null | LC_ALL=C sort -z |
+    (cd "$1" && find -H "$2" -type f -print0 2>/dev/null | LC_ALL=C sort -z |
         xargs -0 -r sha256sum) 2>/dev/null || true
 }
 
@@ -191,8 +200,8 @@ if [ "$bad" -eq 0 ]; then
     # that the answer that matters is already known.
     span=
     dpin=$(git -C "$decomp" rev-parse HEAD 2>/dev/null || true)
-    if [ -n "$dpin" ] && git -C "$engine" cat-file -e "$dpin" 2>/dev/null; then
-        c=$(git -C "$engine" rev-list --count "$dpin"..HEAD 2>/dev/null || true)
+    if [ -n "$dpin" ] && egit cat-file -e "$dpin" 2>/dev/null; then
+        c=$(egit rev-list --count "$dpin"..HEAD 2>/dev/null || true)
         [ -n "$c" ] && span=", engine $c commit(s) ahead of the submodule and none of it here"
     fi
     if [ "$same" = 1 ]; then
@@ -208,6 +217,6 @@ echo "datacheck: $moved of $n trees the client and the server both read have"
 echo "  diverged between the two checkouts. The client would render one world"
 echo "  while the server computed another, and every check on either side would"
 echo "  still pass -- each round-trips its own copy. Bring the two to the same"
-echo "  upstream content before trusting either. mmo/DATA_SOURCES says who reads"
+echo "  upstream content before trusting either. mmo/data/DATA_SOURCES says who reads"
 echo "  what and why the two pins cannot be one."
 exit 1

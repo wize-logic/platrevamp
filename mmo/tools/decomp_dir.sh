@@ -31,7 +31,7 @@
 # The same rule is implemented once more in codegen/build.gradle.kts, because
 # Gradle cannot shell out at configuration time without losing the configuration
 # cache. Both print the path they picked: an unprinted tree is how a measurement
-# of one checkout was once recorded as a fact about another (mmo/DATA_SOURCES).
+# of one checkout was once recorded as a fact about another (mmo/data/DATA_SOURCES).
 set -eu
 
 name=${1:?usage: decomp_dir.sh <name> [--why]}

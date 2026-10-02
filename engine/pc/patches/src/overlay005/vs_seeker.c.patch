@@ -1,0 +1,17 @@
+--- a/src/overlay005/vs_seeker.c
++++ b/src/overlay005/vs_seeker.c
+@@ -636,6 +636,14 @@
+ 
+ static void VsSeeker_TrackAnimation(SysTask *task, void *param)
+ {
++    /* pc port: counts ticks; every second one at PC_FIELD_HZ=60
++     * (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++
++    if (!pc_tick_counts()) {
++        return;
++    }
++
+     VsSeekerAnimationTask *vssAnimTask = (VsSeekerAnimationTask *)param;
+ 
+     if (MapObject_HasAnimationEnded(vssAnimTask->animationTask) == TRUE) {

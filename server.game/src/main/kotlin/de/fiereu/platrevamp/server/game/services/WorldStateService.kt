@@ -33,7 +33,7 @@ private val WORLD_FLAG_GROUPS =
  */
 /**
  * The world clock's seat, riding the save-block list because the game wire has no op left of its
- * own (`mmo/DIVERGENCE.md`). Six bytes: years since 2000, month, day, hour, minute, second.
+ * own (`mmo/docs/DIVERGENCE.md`). Six bytes: years since 2000, month, day, hour, minute, second.
  *
  * The client's console clock is a fixed epoch that only advances with frames, so without this every
  * session is the same permanent mid-morning: no dusk, no night, and a month that never turns over

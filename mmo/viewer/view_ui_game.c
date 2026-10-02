@@ -45,7 +45,7 @@ static int label_w(view_ui_measure measure, void *ctx, const char *s,
 /* f/x71's ten, in the order it lays them out, with 31914's own labels and
  * the keys config/main.properties binds by default, and two of ours before
  * the last: the Poketch, which is the game's own lower screen, and the
- * Pokegear, HeartGold's own device (mmo/UI.md). Six name a screen the engine
+ * Pokegear, HeartGold's own device (mmo/docs/UI.md). Six name a screen the engine
  * draws and are asked for over the page; two raise a popup; three have no
  * server on this side and say so the way retail does. */
 static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {

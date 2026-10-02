@@ -7,7 +7,7 @@
  *
  * This file used to switch it on itself, at every join, for a reason that has
  * stopped being one. The window hides the second screen whenever the guest
- * says the lower one is the Poketch (mmo/UI.md), and the guest used to decide
+ * says the lower one is the Poketch (mmo/docs/UI.md), and the guest used to decide
  * that by asking whether a PoketchSystem was running -- so the device had to
  * run for the screen to be hidden. It does not any more: platrevamp_hud.c reads
  * the field instead, and the unavailable placeholder is exactly as much a

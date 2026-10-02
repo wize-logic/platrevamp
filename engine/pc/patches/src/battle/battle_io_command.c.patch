@@ -1,0 +1,19 @@
+--- a/src/battle/battle_io_command.c
++++ b/src/battle/battle_io_command.c
+@@ -33,6 +33,7 @@
+ #include "party.h"
+ #include "pokemon.h"
+ #include "pokemon_sprite.h"
++#include "pc_sprite_mirror.h"
+ #include "sprite_system.h"
+ 
+ typedef void (*BattleCommandPtr)(BattleSystem *, BattlerData *);
+@@ -694,6 +695,8 @@
+ 
+     PokemonSprite_ScheduleReloadFromNARC(battlerData->monSprite);
+     CharacterSprite_LoadPokemonSprite(monSpriteTemplatePtr->narcID, monSpriteTemplatePtr->character, HEAP_ID_BATTLE, PokemonSpriteData_GetTiles(BattleSystem_GetPokemonSpriteData(battleSys), battlerData->battler), message->personality, FALSE, face, monSpriteTemplatePtr->spindaSpots);
++    /* pc port: those tiles now follow the sprite's texture (pc_sprite_mirror.c). */
++    pc_sprite_mirror_set(battlerData->monSprite, PokemonSpriteData_GetTiles(BattleSystem_GetPokemonSpriteData(battleSys), battlerData->battler));
+ 
+     PokemonSpriteData_SetNarcID(BattleSystem_GetPokemonSpriteData(battleSys), battlerData->battler, monSpriteTemplatePtr->narcID);
+     PokemonSpriteData_SetPalette(BattleSystem_GetPokemonSpriteData(battleSys), battlerData->battler, monSpriteTemplatePtr->palette);

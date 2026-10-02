@@ -45,8 +45,8 @@ data class SaveBlockEntry(
  * as a sparse list either way, and the whole save blocks that hang off the same ownership.
  *
  * This packet is not retail's. 31914's server runs the cutscene and its client only ever replies to
- * a box, so there is no opcode there for either direction of this — see `mmo/DIVERGENCE.md`. Here
- * the engine's own VM runs the scene, which makes the client the writer of every gate a scene
+ * a box, so there is no opcode there for either direction of this — see `mmo/docs/DIVERGENCE.md`.
+ * Here the engine's own VM runs the scene, which makes the client the writer of every gate a scene
  * branches on, and the traffic runs the other way:
  * - **s2c**, once per join and ahead of the map, is the seat: everything the server holds for this
  *   character, so the scene the engine builds is the one their progress earned. It is absolute, not

@@ -23,7 +23,7 @@
  * fingers: 31914 binds A to Z and B to X, the opposite way round from the base
  * port, and X and Y to S and A, which is the same. Its remaining twenty-two
  * bindings are for buttons and screens a DS does not have — it never binds L,
- * R, START or SELECT at all — so those four stay the port's. mmo/SETTINGS.md
+ * R, START or SELECT at all — so those four stay the port's. mmo/docs/SETTINGS.md
  * holds the whole table and where each half came from.
  *
  * origin: retail | VIEW_DEFAULT_MAP — the confirm/cancel keys are 31914's own

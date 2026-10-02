@@ -20,7 +20,7 @@ import de.fiereu.bytecodec.*
  * report's identity: a grant naming an individual its character already owns is the same catch told
  * twice and is refused, not stored again.
  *
- * This packet is not retail's; see `mmo/DIVERGENCE.md`.
+ * This packet is not retail's; see `mmo/docs/DIVERGENCE.md`.
  */
 data class ScriptGrantPacket(
     val dexId: Int,

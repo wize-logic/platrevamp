@@ -11,7 +11,7 @@
  * `theme/` folder beside the program). Without one it paints its OWN art into
  * these same sheets rather than falling back to flat rectangles, which is what
  * makes a themed window the default on every platform with nothing to install:
- * view_ui_skin.c. mmo/UI.md says how.
+ * view_ui_skin.c. mmo/docs/UI.md says how.
  *
  * SDL-free like the rest of the layout: which texel lands where is arithmetic
  * the -m32 suite holds (tests/view_ui_test.c), including the PNG reader the

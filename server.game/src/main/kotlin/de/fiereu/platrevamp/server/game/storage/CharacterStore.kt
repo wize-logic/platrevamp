@@ -51,7 +51,7 @@ const val MONEY_MAX = 999_999
  * It used to be 660 — the size retail's own client gives container 0 — and the 120 slots past the
  * engine's boxes were exactly that, seatable by the server and invisible to the player. Growing the
  * engine's boxes instead would change the save block and needs box names the message bank does not
- * have; see `mmo/DIVERGENCE.md`.
+ * have; see `mmo/docs/DIVERGENCE.md`.
  *
  * The two halves are named because the box screen is not the only thing that counts in boxes: a
  * slot spelled `box * 30 + position` in one file and `box * PC_BOX_SIZE + position` in another is

@@ -1,0 +1,80 @@
+--- a/src/overlay005/fieldmap.c
++++ b/src/overlay005/fieldmap.c
+@@ -1,5 +1,11 @@
+ #include "overlay005/fieldmap.h"
+ 
++#include "pc_field_tex.h"
++
++/* pc port: a producer's sun shadow (pc/src/pc_gpu3d_gl.c) falls on an outdoor
++ * map and on nothing else; the field says which is up (pc/hw/pc_gpu3d.c). */
++extern void pc_gpu3d_scene(int sunlit);
++
+ #include <nitro.h>
+ #include <string.h>
+ 
+@@ -193,7 +199,10 @@
+ 
+         VramTransfer_New(128, HEAP_ID_FIELD1);
+         BillboardLists_Create(4, HEAP_ID_FIELD1);
++        /* The field's own texture VRAM size, taken once by Easy3D_Init. */
++        pc_field_tex_arm_easy3d();
+         Easy3D_Init(HEAP_ID_FIELD1);
++        pc_gpu3d_scene(MapHeader_IsOutdoors(fieldSystem->location->mapHeaderID));
+ 
+         ov5_021D15B4();
+         ov5_021D154C();
+@@ -334,6 +343,7 @@
+             ov5_021D15E8();
+             BillboardLists_Delete();
+             VramTransfer_Free();
++            pc_gpu3d_scene(0);
+             Easy3D_Shutdown();
+             ov5_021D1AE4(fieldSystem->unk_04->unk_04);
+             SetVBlankCallback(NULL, NULL);
+@@ -474,14 +484,21 @@
+         sub_020559DC(fieldSystem);
+     }
+ 
++    /* pc port: the signpost, the texture animations and the prop animations
++     * count ticks; every second one at PC_FIELD_HZ=60 (pc/src/pc_tick.c). */
++    extern int pc_tick_counts(void);
++    int pcCounts = pc_tick_counts();
++
+     AreaLightManager_UpdateActiveTemplate(fieldSystem->areaLightMan);
+-    Signpost_DoCurrentCommand(fieldSystem);
++    if (pcCounts) {
++        Signpost_DoCurrentCommand(fieldSystem);
++    }
+ 
+-    if ((param1 & 1) != 0) {
++    if ((param1 & 1) != 0 && pcCounts) {
+         TextureResourceManager_Free(fieldSystem->unk_04->unk_10);
+     }
+ 
+-    if ((param1 & 8) != 0) {
++    if ((param1 & 8) != 0 && pcCounts) {
+         MapPropAnimationManager_AdvanceAnimations(fieldSystem->mapPropAnimMan);
+     }
+ 
+@@ -523,7 +540,10 @@
+         GX_VRAM_OBJEXTPLTT_NONE,
+         GX_VRAM_SUB_OBJ_16_I,
+         GX_VRAM_SUB_OBJEXTPLTT_NONE,
+-        GX_VRAM_TEX_01_AB,
++        /* A, B and D when the host asks for three banks. D is unused by this
++         * plan -- the field's captures go into C -- and one player's sheet
++         * never needed it (pc_field_tex.h). */
++        pc_field_tex_banks() == 3 ? GX_VRAM_TEX_012_ABD : GX_VRAM_TEX_01_AB,
+         GX_VRAM_TEXPLTT_0123_E
+     };
+ 
+@@ -841,7 +861,8 @@
+             v2 = 5;
+         }
+ 
+-        ov5_021ECC20(fieldSystem->mapObjMan, 32, MapObjectsToPreload_GetCount(fieldSystem->mapObjectsToPreload) + 3, MapObjectsToPreload_GetIDs(fieldSystem->mapObjectsToPreload), v2);
++        /* How many distinct overworld appearances may be resident at once. */
++        ov5_021ECC20(fieldSystem->mapObjMan, pc_field_tex_slots(), MapObjectsToPreload_GetCount(fieldSystem->mapObjectsToPreload) + 3, MapObjectsToPreload_GetIDs(fieldSystem->mapObjectsToPreload), v2);
+     }
+ 
+     FieldEffect_InitRenderObject(fieldSystem->fieldEffMan);

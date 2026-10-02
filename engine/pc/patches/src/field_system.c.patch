@@ -1,0 +1,32 @@
+--- a/src/field_system.c
++++ b/src/field_system.c
+@@ -204,6 +204,15 @@
+ 
+ static BOOL HandleInputsEventsAndProcesses(FieldSystem *fieldSystem)
+ {
++    /* pc port: PC_FIELD_HZ=60 ticks the overworld once per vblank. The host
++     * decides at the top of the tick so the tick's work and the loop's tail
++     * after its wait see the same rate (pc/src/pc_tick.c). */
++    {
++        extern void pc_tick_field_begin(int fieldRunning);
++        pc_tick_field_begin(fieldSystem->processManager->parent != NULL
++            && fieldSystem->runningFieldMap);
++    }
++
+     HandleFieldInput(fieldSystem);
+     if (FieldTask_Run(fieldSystem) == TRUE && fieldSystem->unk_04 != NULL) {
+         FieldSystem_SendPoketchEvent(fieldSystem, POKETCH_EVENT_SLEEP, 0);
+@@ -358,3 +367,13 @@
+ {
+     return ((FieldSystem *)fieldSystem)->saveData;
+ }
++
++/* pc port: the save lab writes a save from outside the field engine's own
++ * save flow, and needs the FieldSystem this file keeps to itself. Without it
++ * the lab cannot run FieldSystem_SaveObjects, and a save with no saved map
++ * objects has no player object to load -- which is why an early version of
++ * the lab produced saves the CONTINUE path refused. */
++FieldSystem *pc_lab_field_system(void)
++{
++    return sFieldSystem;
++}

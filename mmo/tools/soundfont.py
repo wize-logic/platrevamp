@@ -23,7 +23,7 @@ Two subcommands:
 
   survey  <base> <foreign> <heartgold|blackwhite> [--out FILE] [--force]
           [--previews DIR]
-      Computes the mapping and writes the table (default mmo/SOUNDFONTS,
+      Computes the mapping and writes the table (default mmo/data/SOUNDFONTS,
       merged column-wise; refuses to overwrite an existing slot column
       without --force, because the table is curated after it is generated).
       --previews writes pt/donor wav pairs for every row a human should
@@ -955,7 +955,7 @@ def main(argv):
         pre = {p: (cell_for(p, qb) if qb is not None else None, t2)
                for p, (qb, t2) in raw.items()}
         table = out_table or (Path(__file__).resolve().parent.parent
-                              / "SOUNDFONTS")
+                              / "data" / "SOUNDFONTS")
         write_table(table, slot, mapping, ptf, used, notes, force)
         tiers = Counter(t for (_, t) in mapping.values())
         print("soundfont: %s -> %s (%s)" % (slot, table, dict(tiers)))

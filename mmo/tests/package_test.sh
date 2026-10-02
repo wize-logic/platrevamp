@@ -6,7 +6,7 @@
 # is an exact list — seven files on Linux, eight on Windows, and nothing
 # else — checked here against a list written independently of the one
 # package.sh stages from, so the two drifting apart is a failure rather than a
-# rename that agrees with itself. mmo/PACKAGE.md is the class allowlist; this
+# rename that agrees with itself. mmo/docs/PACKAGE.md is the class allowlist; this
 # file is the names, one list per host.
 #
 # Every one of those seven is a program or a file a program in the folder
@@ -165,7 +165,7 @@ fi
 # sent to for the ROM, the licences and the local-build position.
 allow_says=1
 for phrase in 'may carry' 'Gen-5' 'pokeplatinum.us.nds' 'AGPLv3' 'GPLv3' 'does not publish'; do
-    grep -qF "$phrase" "$ROOT/PACKAGE.md" || { bad "PACKAGE.md never mentions $phrase"; allow_says=0; }
+    grep -qF "$phrase" "$ROOT/docs/PACKAGE.md" || { bad "PACKAGE.md never mentions $phrase"; allow_says=0; }
 done
 [ "$allow_says" -eq 1 ] && ok "PACKAGE.md is the allowlist and names the ROM, both licences and the Gen-5 refuse"
 

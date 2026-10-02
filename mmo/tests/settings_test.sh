@@ -24,7 +24,7 @@ ROOT=${1:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
 BUILD=${2:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
 ENGINE=${3:?usage: settings_test.sh <mmo-root> <build-dir> <engine-dir>}
 
-PAGE="$ROOT/SETTINGS.md"
+PAGE="$ROOT/docs/SETTINGS.md"
 PLAN="$ROOT/launcher/launch_plan.c"
 INPUT="$ROOT/viewer/view_input.c"
 MOD="$ROOT/mods/platrevamp/src/platrevamp_input.c"

@@ -23,7 +23,7 @@ ROOT=${1:?usage: crowd_perf_test.sh <mmo-root> [build-dir] [engine-dir]}
 BUILD=${2:-}
 ENGINE=${3:-}
 
-LIMITS="$ROOT/ENGINE_LIMITS.md"
+LIMITS="$ROOT/docs/ENGINE_LIMITS.md"
 
 for f in "$LIMITS"; do
     if [ ! -f "$f" ]; then

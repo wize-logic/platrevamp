@@ -56,7 +56,7 @@ private val LadderRowCodec: Codec<LadderRow> =
  * it was seen doing.
  *
  * This is s2c 0x4C, which was bound as a battle move-target list until the group was read against
- * the window that actually receives it. `mmo/PVP.md` is the table.
+ * the window that actually receives it. `mmo/docs/PVP.md` is the table.
  */
 data class MatchmakingLadderPagePacket(
     val total: Int,

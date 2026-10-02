@@ -143,7 +143,7 @@ int mmo_speciescompose_sheets(const char *bw_rom, const char *pt_rom,
  * measured off the player's OWN Platinum at fill time, from the moves that
  * already share the effect, the animation donor and the type and class. The
  * animation is a Gen 4 move's script written under the Gen 5 id, and which
- * donor is mmo/MOVE_ANIMS, frozen into src/move_port.gen.h because a player has
+ * donor is mmo/data/MOVE_ANIMS, frozen into src/move_port.gen.h because a player has
  * no checkout to read it from.
  *
  * The shared range is the oracle here too: the 467 moves both games have are

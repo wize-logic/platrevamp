@@ -5,7 +5,7 @@
  *
  * Every member is arithmetic, because each appended run has no gap in it: the
  * base plus the species less MMO_PORTED_FIRST. The palette is not arithmetic and
- * never will be, so it is a byte each, out of mmo/POKE_ICONS.
+ * never will be, so it is a byte each, out of mmo/data/POKE_ICONS.
  *
  * The bases are the fill tool's own constants, emitted from it rather than
  * written again here: the place the bytes go and the place the client looks for
