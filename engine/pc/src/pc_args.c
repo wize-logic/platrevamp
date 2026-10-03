@@ -78,6 +78,18 @@ static const struct pc_opt PC_OPTS[] = {
       " write --save and exit" },
     { "--lab-at",         "PC_LAB_AT",         "N",
       "the frame the recipe is applied at (default 600)" },
+    { "--lab-camera",     "PC_LAB_CAMERA",     "POSES",
+      "with a recipe that has a map line: once its warp settles, hold the"
+      " field camera at each pose before the save, poses split by ';', each"
+      " \"pitch dist fov yaw ahead lift [near]\" -- degrees below the"
+      " horizon, world units to the target (a tile is 16), vertical half-angle,"
+      " degrees from the player's facing, tiles ahead, units of lift, and the"
+      " near clip (default 8); the log names the frame each pose starts on" },
+    { "--lab-camera-hold", "PC_LAB_CAMERA_HOLD", "N",
+      "frames each --lab-camera pose is held (default 20)" },
+    { "--lab-camera-hide", "PC_LAB_CAMERA_HIDE", "0|1",
+      "1 hides every map object, the player included, while the --lab-camera"
+      " poses are held" },
     { "--sweep",          "PC_SWEEP",          "FILE",
       "one boot, many maps: each line is `mapHeaderId warpId` and the run"
       " changes map to each in turn and reports what it found" },
@@ -179,6 +191,36 @@ static const struct pc_opt PC_OPTS[] = {
       " puddle, a waterfall, by their material names) takes the sun's glint"
       " on the texture's own light and dark, a tint toward the hour's sky,"
       " and a shore where the ground under it is near (default 1)" },
+    { "--gpu3d-filter",   "PC_GPU3D_FILTER",   "off|world",
+      "with --gpu3d gl: world samples every textured polygon that is not a"
+      " sprite trilinearly with the driver's best anisotropy, its"
+      " transparent texels coloured from their neighbours so cutouts keep"
+      " clean edges; sprites and screen-facing quads stay nearest (default"
+      " off, the DS's own sampling)" },
+    { "--gpu3d-outline",  "PC_GPU3D_OUTLINE",  "0|1|W",
+      "with --gpu3d gl: the game's edge marking drawn W of the DS's pixels"
+      " wide at every internal resolution, the band's last pixel by its"
+      " share (1 is the DS's own width, 0.25..2); 0 marks one pixel at every"
+      " scale, the DS's at native and a quarter of it at --hd3d 4 (default"
+      " 0)" },
+    { "--gpu3d-grade",    "PC_GPU3D_GRADE",    "0|1|T,G,S,L",
+      "with --gpu3d-light soft or full: the colour grade a host lays over"
+      " the 3D layer, never the 2D (default 1 -- the host's; PlatRevamp's is"
+      " the season and the place, and the engine alone has none); 0 refuses"
+      " it; T,G,S,L fixes temperature (+ warm), tint (+ green), saturation"
+      " (1 as drawn) and lift toward white (0) for the eye, wherever the"
+      " host asked for a grade or, with no host, on every outdoor frame" },
+    { "--view-2d",        "PC_VIEW_2D",        "nearest|smooth",
+      "at an internal resolution above one, smooth fills each native 2D pixel's"
+      " block by scale2x's corner rule generalised to the scale -- text and"
+      " menus drawn by their own edges rather than copied in blocks; no new"
+      " colour is made and the 3D layer is untouched (default nearest)" },
+    { "--view-depth",     "PC_VIEW_DEPTH",     "6|8",
+      "8 keeps two more bits a channel through the 2D engine's alpha blends,"
+      " brightness effects and MASTER_BRIGHT fades, and draws a screen fade"
+      " by the fade task's own 1/128ths leaned across each step, so a fade"
+      " and a dimmed gradient stop banding; every other pixel is the DS's"
+      " own (default 6, the DS's arithmetic and every digest's)" },
     { "--lamps",          "PC_LAMPS",          "FILE",
       "material-name tokens appending to the built-in lamp names, one"
       " `<token> <kind>` per line: a material whose name (case dropped, the"

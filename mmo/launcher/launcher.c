@@ -580,6 +580,18 @@ static void leave_if_signalled(void)
         _exit(128 + (int)stop_sig);
 }
 
+/* How long Play waits for the game's page and then its first frame, in the
+ * 100 ms ticks both waits count. A boot is well under a second from a local
+ * disk, but the game reads every package's members before it publishes
+ * anything, and from a slow disk or a network share that is the whole wait:
+ * measured 2026-10-03, the 15,124-file imports package alone took 18 s to
+ * boot through \\wsl.localhost, and the old ten-second limit gave up on a
+ * game that was still loading. So the limit is for a game that has stopped,
+ * not one that is slow: it is generous, an exit ends the wait at once, and
+ * after the first ten seconds the player is told it is still loading. */
+#define PLAY_BOOT_TICKS 1200
+#define PLAY_BOOT_SLOW_TICKS 100
+
 #ifdef MMO_ONE_EXE
 /*
  * THE ONE PROGRAM (include/inproc.h): the game and the window are threads of
@@ -686,7 +698,7 @@ static int play_inproc(const mmo_launch_plan *p, struct ui *u)
     }
     snprintf(live_chan, sizeof live_chan, "%s", p->chan);
 
-    for (i = 0; i < 100; i++) {
+    for (i = 0; i < PLAY_BOOT_TICKS; i++) {
         if (mmo_shm_exists(p->chan))
             break;
         if (mmo_inproc_game_state(&status) == MMO_INPROC_DONE) {
@@ -694,6 +706,8 @@ static int play_inproc(const mmo_launch_plan *p, struct ui *u)
                 status);
             return -1;
         }
+        if (i == PLAY_BOOT_SLOW_TICKS)
+            say(u, 0, "the game is still loading its content packages...");
         mmo_plat_sleep_us(100000);
     }
     if (!mmo_shm_exists(p->chan)) {
@@ -703,7 +717,7 @@ static int play_inproc(const mmo_launch_plan *p, struct ui *u)
     }
     /* And its first frame, after which it no longer writes the environment
      * the window is about to read (inproc.h, mmo_inproc_game_framed). */
-    for (i = 0; i < 200 && !mmo_inproc_game_framed(); i++) {
+    for (i = 0; i < PLAY_BOOT_TICKS && !mmo_inproc_game_framed(); i++) {
         if (mmo_inproc_game_state(&status) == MMO_INPROC_DONE) {
             say(u, 1, "the game exited before it drew anything (status %d)",
                 status);
@@ -889,9 +903,9 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     signal(SIGINT, reap_on_signal);
     signal(SIGTERM, reap_on_signal);
 
-    /* Ten seconds: a cold ROM mmap and the port's own boot, measured at well
-     * under a second here, with room for a machine that is not this one. */
-    for (i = 0; i < 100; i++) {
+    /* PLAY_BOOT_TICKS (above play_inproc): a slow boot is waited for, and
+     * an exit ends the wait at once. */
+    for (i = 0; i < PLAY_BOOT_TICKS; i++) {
         if (mmo_shm_exists(p->chan))
             break;
         if (mmo_proc_exited(port, &status)) {
@@ -901,6 +915,8 @@ static int play(const mmo_launch_plan *p, struct ui *u)
             mmo_proc_free(port);
             return -1;
         }
+        if (i == PLAY_BOOT_SLOW_TICKS)
+            say(u, 0, "the game is still loading its content packages...");
         mmo_plat_sleep_us(100000);
     }
     if (!mmo_shm_exists(p->chan)) {

@@ -117,6 +117,18 @@ SERIAL = {"play", "offline", "contest", "playthrough", "pace", "crowd_perf"}
 # still seen. ALL=1 traces it again, which picks up a folder it never touched.
 COARSE = {"modwarn"}
 
+# Inputs a test depends on through less than their bytes. pincheck's
+# tools/engine_surface.sh reads a mod source only for its `#include "..."`
+# lines and asks of a mod patch only whether it exists (the engine's own
+# pc/patches it reads whole), so an edit to a mod's code or to one of its
+# hunks -- the commonest edits there are -- no longer reruns its six minutes.
+# (test, path relative to the repo, what of the file counts)
+VIEWS = [
+    ("pincheck", r"mmo/mods/platrevamp/src/[^/]+\.c$", "includes"),
+    ("pincheck", r"mmo/mods/platrevamp/patches/.+\.patch$", "exists"),
+]
+INCLUDE_LINE = re.compile(rb'^#include "([^"]*)"', re.M)
+
 LIVE_PORTS = {2106, 7777, 7778}
 # Bump when what a trace counts as an input changes; every stamp then lapses.
 STAMP_VERSION = 2
@@ -187,6 +199,20 @@ class Hasher:
         with self.lock:
             self.memo[p] = key + [d]
         return d
+
+    def view(self, p: str, kind: str) -> str:
+        """What of a file a test reads, for VIEWS: its include lines in
+        order (engine_surface.sh's own sed), or only that it exists."""
+        if not os.path.isfile(p):
+            return self.file(p)
+        if kind == "exists":
+            return "exists"
+        try:
+            with open(p, "rb") as f:
+                incs = INCLUDE_LINE.findall(f.read())
+        except OSError:
+            return "unreadable"
+        return "includes:" + hashlib.sha1(b"\n".join(incs)).hexdigest()
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -498,6 +524,15 @@ def main():
                 out[x] = hasher.file(x)
         return out
 
+    def fp(name, p):
+        """An input's fingerprint for this test: its VIEWS entry, or its bytes."""
+        if p.startswith(repo + "/"):
+            rel = p[len(repo) + 1:]
+            for t, rx, kind in VIEWS:
+                if t == name and re.match(rx, rel):
+                    return hasher.view(p, kind)
+        return hasher.file(p)
+
     def stale(name, argv):
         """None when the stamp still holds, else the reason to run."""
         if o.all:
@@ -514,9 +549,19 @@ def main():
             return "its arguments changed"
         if st.get("env") != ekey:
             return "the environment changed"
+        upgraded = False
         for p, h in st["inputs"].items():
+            v = fp(name, p)
+            if v == h:
+                continue
             if hasher.file(p) != h:
                 return "changed: " + os.path.relpath(p, repo) if p.startswith(repo) else "changed: " + p
+            # A stamp from before this input had a view holds its bytes'
+            # hash; they still match, so the view is what it would hold.
+            st["inputs"][p] = v
+            upgraded = True
+        if upgraded:
+            (stamps / (name + ".json")).write_text(json.dumps(st, indent=0))
         return None
 
     plan = []
@@ -610,7 +655,7 @@ def main():
                                                  or x in wrote_into
                                                  or any(a.startswith(x + "/") for a in anchors)):
                         continue  # ...nor a folder above the repo or the engine
-                    inputs[x] = h
+                    inputs[x] = fp(name, x)
                 stamp = dict(v=STAMP_VERSION, argv=argv, env=ekey,
                              passed=time.strftime("%Y-%m-%d %H:%M"), seconds=round(dt, 1),
                              inputs=inputs)

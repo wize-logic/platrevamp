@@ -106,3 +106,22 @@
  void ov5_021EDED8(MapObject *param0, Billboard *param1)
  {
      int v0 = 1;
+@@ -1633,11 +1713,18 @@
+     v2->unk_04 = 0;
+ }
+ 
++/* platrevamp: mods/platrevamp/src/platrevamp_sprite3d.c */
++void platrevamp_sprite3d_note(const void *res_tex, const void *file);
++
+ static void ov5_021EE0E8(UnkStruct_ov5_021ED0A4 *param0, int param1, void *param2, int param3)
+ {
+     TextureResource *v0 = TextureResourceManager_AddTextureAndAllocVRam(param0->unk_F0, param2, param1, 1, HEAP_ID_FIELD1);
+ 
+     GF_ASSERT(v0 != NULL);
++
++    /* platrevamp: the sheet's pixels are still in memory here and are thrown
++     * away after the upload, so this is where a shell is matched to it. */
++    platrevamp_sprite3d_note(TextureResource_GetUnderlyingResource(v0), param2);
+     ov5_021EE134(param0, param1);
+ 
+     if (param3 == 0) {

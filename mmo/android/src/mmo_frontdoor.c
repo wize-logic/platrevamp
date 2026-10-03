@@ -88,8 +88,9 @@ struct fd_settings {
     int touch_size;    /* 60..140, percent */
     int soundtrack;    /* 0 platinum, 1 heartgold, 2 blackwhite */
     /*
-     * How the 3D layer is lit, and the two things the lit producer draws
-     * newest -- the desktop's `light`, `lamps` and `water` (mmo/docs/SETTINGS.md).
+     * How the 3D layer is lit, and the three things the lit producer draws
+     * newest -- the desktop's `light`, `lamps`, `water` and `grade`
+     * (mmo/docs/SETTINGS.md).
      *
      * A ROW HERE FOR THE REASON THE DESKTOP HAS ONE AND THEN SOME: this is
      * the device that has to pay for it. The RG556 holds 60 at hd3d 2, and
@@ -105,7 +106,7 @@ struct fd_settings {
      * used; it does not mean the readback comes back.
      */
     int light;         /* 0 vanilla, 1 soft, 2 full */
-    int lamps, water;  /* 1 on; nothing at vanilla */
+    int lamps, water, grade;   /* 1 on; nothing at vanilla */
     /*
      * Whether this install walks into Johto and Kanto: the `hgss` world
      * package, named or not named.
@@ -366,6 +367,7 @@ static void fd_settings_defaults(struct fd_settings *s)
     s->light = 2;              /* full, as the desktop's front door defaults */
     s->lamps = 1;
     s->water = 1;
+    s->grade = 1;
     /* THE TWO ROWS THAT ARE THE DEVICE'S TO DEFAULT. hd3d 2 and ui-scale 2
      * above are the RG556's measured answers and stood for every device;
      * now the panel's rows and density and the cores' count and class set
@@ -557,6 +559,8 @@ static void fd_settings_load(struct fd_settings *s)
             s->lamps = fd_clampi(atoi(sp + 1), 0, 1);
         else if (strcmp(line, "water") == 0)
             s->water = fd_clampi(atoi(sp + 1), 0, 1);
+        else if (strcmp(line, "grade") == 0)
+            s->grade = fd_clampi(atoi(sp + 1), 0, 1);
         /* `pace` joins camera-distance and sound as a key read as nothing:
          * the desktop retired the row on 2026-09-14 because a run above the
          * console's rate overruns the audio ring. */
@@ -610,6 +614,7 @@ static void fd_settings_save(const struct fd_settings *s)
     fprintf(f, "light %s\n", fd_lights[fd_clampi(s->light, 0, 2)]);
     fprintf(f, "lamps %d\n", s->lamps ? 1 : 0);
     fprintf(f, "water %d\n", s->water ? 1 : 0);
+    fprintf(f, "grade %d\n", s->grade ? 1 : 0);
     if (s->rom[0] != '\0')
         fprintf(f, "rom %s\n", s->rom);
     if (s->rom_hg[0] != '\0')
@@ -1020,6 +1025,7 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     setenv("PC_GPU3D_LIGHT", fd_lights[fd_clampi(s.light, 0, 2)], 0);
     setenv("PC_GPU3D_LAMPS", s.lamps ? "1" : "0", 0);
     setenv("PC_GPU3D_WATER", s.water ? "1" : "0", 0);
+    setenv("PC_GPU3D_GRADE", s.grade ? "1" : "0", 0);
     snprintf(buf, sizeof buf, "%d", s.music);
     setenv("PLATREVAMP_MUSIC", buf, 0);
     snprintf(buf, sizeof buf, "%d", s.sfx);
@@ -1472,7 +1478,7 @@ struct fd_vrects {
  * output, retired the same way on 2026-09-07: every session mixes at 48,000
  * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */
-#define FD_SROWS 17
+#define FD_SROWS 18
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
@@ -1600,8 +1606,8 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
     case 1: snprintf(out, cap, "%s",
                      s->light == 2 ? "per pixel + shadows"
                      : s->light == 1 ? "per pixel" : "DS"); break;
-    /* Both say what they DRAW, not what they hold: at the DS's lighting the
-     * producer's lit program never runs, so neither is on whatever the file
+    /* All three say what they DRAW, not what they hold: at the DS's lighting
+     * the producer's lit program never runs, so none is on whatever the file
      * remembers -- the desktop's rows read the same way. */
     case 2: snprintf(out, cap, "%s",
                      s->light == 0 ? "off (DS lighting)"
@@ -1609,22 +1615,25 @@ static void fd_srow_value(const struct fd_settings *s, int i, char *out,
     case 3: snprintf(out, cap, "%s",
                      s->light == 0 ? "off (DS lighting)"
                      : s->water ? "on" : "off"); break;
-    case 4: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
-    case 5: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
-    case 6: snprintf(out, cap, "%dx", s->rs); break;
-    case 7: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
-    case 8: snprintf(out, cap, "%dx", s->ui_scale); break;
-    case 9: snprintf(out, cap, "%d", s->music); break;
-    case 10: snprintf(out, cap, "%d", s->sfx); break;
+    case 4: snprintf(out, cap, "%s",
+                     s->light == 0 ? "off (DS lighting)"
+                     : s->grade ? "on" : "off"); break;
+    case 5: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
+    case 6: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
+    case 7: snprintf(out, cap, "%dx", s->rs); break;
+    case 8: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
+    case 9: snprintf(out, cap, "%dx", s->ui_scale); break;
+    case 10: snprintf(out, cap, "%d", s->music); break;
+    case 11: snprintf(out, cap, "%d", s->sfx); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
      * fd_srow_step is the LAST row, so a row added without a case of its own
      * does not sit inert -- it silently edits that one instead. Every row
      * above the last has its own case for exactly that reason. */
-    case 11: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
-    case 12: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
-    case 13: snprintf(out, cap, "%d%%", s->touch_alpha); break;
-    case 14: snprintf(out, cap, "%d%%", s->touch_size); break;
-    case 15: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    case 12: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    case 13: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
+    case 14: snprintf(out, cap, "%d%%", s->touch_alpha); break;
+    case 15: snprintf(out, cap, "%d%%", s->touch_size); break;
+    case 16: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
     default: snprintf(out, cap, "%s",
                       s->world ? "Johto and Kanto" : "Sinnoh only"); break;
     }
@@ -1643,26 +1652,27 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
     case 1: s->light = fd_clampi(s->light + dir, 0, 2); break;
     case 2: s->lamps = !s->lamps; break;
     case 3: s->water = !s->water; break;
-    case 4: s->viewport = !s->viewport; break;
-    case 5: s->filter = (s->filter + dir + 3) % 3; break;
-    case 6: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
-    case 7: s->layout = (s->layout + dir + 4) % 4; break;
-    case 8: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
-    case 9: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
-    case 10: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
-    case 11: s->button = (s->button + dir + 3) % 3; break;
-    case 12: s->touch = (s->touch + dir + 3) % 3; break;
-    case 13: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
+    case 4: s->grade = !s->grade; break;
+    case 5: s->viewport = !s->viewport; break;
+    case 6: s->filter = (s->filter + dir + 3) % 3; break;
+    case 7: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
+    case 8: s->layout = (s->layout + dir + 4) % 4; break;
+    case 9: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
+    case 10: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
+    case 11: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
+    case 12: s->button = (s->button + dir + 3) % 3; break;
+    case 13: s->touch = (s->touch + dir + 3) % 3; break;
+    case 14: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
              break;
-    case 14: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
+    case 15: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
              break;
-    case 15: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    case 16: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
     default: s->world = !s->world; break;
     }
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
-    "3D resolution", "Lighting", "Lamps at night", "Water",
+    "3D resolution", "Lighting", "Lamps at night", "Water", "Seasons",
     "Viewport", "Filter", "Render scale", "Layout",
     "UI scale (next start)", "Music", "SFX", "Button mode",
     "Touch controls", "Pad opacity", "Pad size", "Soundtrack", "World"

@@ -671,15 +671,15 @@
   * shared state that holds still for the frame, and the 3D rows are fetched
   * through the re-entrant spelling into a per-thread scratch. The one order
   * dependency is the render itself, which the first fetch triggers -- so one
-@@ -402,6 +1022,7 @@
-     uint32_t pw, s, hw, margin;
+@@ -403,6 +1023,7 @@
      uint16_t mb;
      int live;
+     int smooth;                 /* PC_VIEW_2D=smooth */
 +    uint32_t *out[2];
  };
  
  static volatile int32_t hd_cursor;
-@@ -427,8 +1048,8 @@
+@@ -495,8 +1116,8 @@
          const uint32_t *n1 = &view_wide_buf[1][y * pw];
  
          for (sy = 0; sy < s; sy++) {
@@ -690,16 +690,16 @@
              const uint32_t *hd = NULL;
              int hdw = 0, hds = 1;
  
-@@ -493,6 +1114,8 @@
+@@ -568,6 +1189,8 @@
      J.hw = pw * s;
      J.margin = (pw - PC_VIEW_W) / 2u;
      J.mb = *(volatile uint16_t *)0x0400006Cu;
 +    J.out[0] = view_hd_out(0);
 +    J.out[1] = view_hd_out(1);
+     J.smooth = view_2d_smooth();
      J.live = (powcnt & 1u) != 0
               && ((dispcnt >> 16) & 3u) == 1u
-              && (dispcnt & (1u << 8)) != 0
-@@ -552,7 +1175,7 @@
+@@ -628,7 +1251,7 @@
              y1 = y0 + VIEW_DIGEST_BAND;
              if (y1 > PC_VIEW_H) y1 = PC_VIEW_H;
              view_band_digest[p][b] =
@@ -708,7 +708,7 @@
                             (size_t)(y1 - y0) * s * hw);
          }
      }
-@@ -823,6 +1446,16 @@
+@@ -899,6 +1522,16 @@
              name[0] == '/' ? name + 1 : name,
              " (run build/pc/pcview to watch)");
  #endif
@@ -725,7 +725,7 @@
      return 0;
  }
  
-@@ -911,17 +1544,30 @@
+@@ -987,17 +1620,30 @@
  
  static void view_publish_frame(uint64_t frame)
  {
@@ -759,7 +759,7 @@
              view_compose_hd(pw, (uint32_t)view_hd_s);
              if (view_digest_on()) {
                  view_digest_compose(pw * (uint32_t)view_hd_s,
-@@ -934,16 +1580,48 @@
+@@ -1010,16 +1656,48 @@
      view_map->seq++;                    /* odd: writer busy */
      __sync_synchronize();
  
@@ -812,7 +812,7 @@
              view_digest_page(frame, pw * (uint32_t)view_hd_s,
                               (uint32_t)view_hd_s);
          }
-@@ -977,6 +1655,25 @@
+@@ -1053,6 +1731,25 @@
      __sync_synchronize();
      view_map->seq++;                    /* even: stable */
      PC_BENCH_END(PC_BENCH_PUBLISH, bench_t);
@@ -838,7 +838,7 @@
  }
  
  /*
-@@ -1052,6 +1749,28 @@
+@@ -1128,6 +1825,28 @@
          return;
      }
  
@@ -867,7 +867,7 @@
      /* Taken every frame, not only when traced: the pacer's skip decides on
       * the publish cost below, and a decision may not depend on whether a
       * diagnostic was asked for. */
-@@ -1102,6 +1821,17 @@
+@@ -1178,6 +1897,17 @@
          /* What dropping a picture would save, from the last frame that drew
           * one -- see where the skip is decided. */
          static unsigned long long picture_ns, render_mark;
@@ -885,7 +885,7 @@
  
          if (pace < 0) {
              const char *env = getenv("PC_PACE");
-@@ -1127,19 +1857,202 @@
+@@ -1203,19 +1933,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -1091,7 +1091,7 @@
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1226,9 +2139,30 @@
+@@ -1302,9 +2215,30 @@
                      }
                  }
  
@@ -1125,7 +1125,7 @@
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1242,8 +2176,8 @@
+@@ -1318,8 +2252,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -1136,7 +1136,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1322,7 +2256,10 @@
+@@ -1398,7 +2332,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -1148,7 +1148,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1330,8 +2267,8 @@
+@@ -1406,8 +2343,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -1159,7 +1159,7 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1341,6 +2278,14 @@
+@@ -1417,6 +2354,14 @@
                      }
                  }
  
@@ -1174,7 +1174,7 @@
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
-@@ -1383,6 +2328,16 @@
+@@ -1459,6 +2404,16 @@
                                              " %u pictures skipped)\n",
                                      dt > 0.0 ? since / dt : 0.0, dt,
                                      late, paced ? paced : since, skipped);
@@ -1191,7 +1191,7 @@
                              fprintf(stderr, "pc-pace:   every frame  work"
                                              " %.2f (max %.2f)  publish %.2f"
                                              " (max %.2f)  slip %.2f (max"
-@@ -1471,7 +2426,8 @@
+@@ -1547,7 +2502,8 @@
                                  view_hd_s, paced, late, skipped,
                                  view_hd_s - 1);
                      }

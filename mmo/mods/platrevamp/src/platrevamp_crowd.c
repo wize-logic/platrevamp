@@ -43,53 +43,57 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <nitro.h>
+
 #include "pc_field_tex.h" /* the field's texture pool, the engine's knobs */
 
 #include "../../../include/endpoint.h"
 #include "../../../include/platform.h"
 
-/* What this build uses. The engine's own numbers are 64, 32 and 80.
+/* What this build uses. The engine's own numbers are 64 objects, 32 texture
+ * slots, 80 animation managers and 160 system tasks.
  *
- * All three are per-map allocations out of the two field heaps -- the object
- * table from HEAP_ID_FIELD2 (0x1C000), and the billboard queues, the texture
- * pool and the animation managers from HEAP_ID_FIELD1 (0x20000) -- so raising
- * one spends the same budget as raising another, and there is only one budget.
- * Measured on the strictest map load found (Jubilife, entered from a save), it
- * is about 7 KB of FIELD1: an object-table slot costs 236 bytes there (a
- * 196-byte Billboard and 40 bytes of queue entries) plus 296 in FIELD2, and an
- * animation manager costs 232. 6.6 KB of raise still loads the map and 7.5 KB
- * does not, and past it the map simply never finishes loading.
+ * MEASURED 2026-10-02 over the forty busiest maps the warp graph reaches
+ * (most authored objects first, Union Room and Fight Area left out because
+ * they end a sweep on their own), one boot a configuration with a synthetic
+ * crowd standing on the player and stepping, counting every engine assertion:
  *
- * 80 and 88 spend 5.6 KB of that on both pools rather than all of it on one,
- * because raising either alone moves the wall instead of removing it: with the
- * object table at 88 and the animation list left at 80 the busiest maps died
- * outright, and with the animation list at 108 and the table left at 64 a crowd
- * pushed the map's own NPCs out of the table. Split, twelve remote players walk
- * a map with nothing running out.
+ *   objects anims tasks | nobody  12   24        48         64
+ *      80     88   160  |   27    95   crash     crash
+ *      80     88   512  |   13     -   172       848
+ *     160    200   160  |   40   crash crash     crash
+ *     128    160   512  |    -     -     -         7
+ *     160    200   256  |    -     -     -        40
+ *     160    200   320  |    -     -     -         0
+ *     160    200   512  |    0     -     0         0          0
  *
- * The texture pool moved to the engine on 2026-09-11 (pc_field_tex.h in the
- * port): PC_FIELD_TEX_SLOTS sizes it and PC_FIELD_TEX_BANKS gives the field's
- * 3D textures VRAM bank D beside A and B. This client asks for 64 slots and
- * three banks at boot (platrevamp_field_tex_apply). Why both: the pool is keyed
- * by graphics id, and until the six-look catalog (include/appearance.h) every
- * remote player wore one of two trainer models, so a crowd cost it two slots.
- * Six players in six looks cost it six, and the count was the smaller half of
- * the problem -- a look's walk sheet is 12,288 bytes of texture VRAM, the
- * city's own textures take ~111 KB of the field's 256 KB, and outside the
- * Jubilife Pokemon Center three of six players stood as shadows with no
- * picture because the fourth sheet found no room. With bank D (384 KB) all six
- * load and ~100 KB stays free. The engine says so now when a sheet does not
- * fit; it used to pass in silence.
+ * THE TASK POOL WAS THE CEILING NOBODY HAD LISTED. Every map object holds a
+ * system task for as long as it exists and every animation manager holds
+ * another, so a bigger table with the engine's 160 tasks was WORSE than a
+ * small one: the asserts 6.7.2 read as the animation list running out were
+ * mostly this, and a move task that failed left a NULL that the next map
+ * change dereferenced. With the tasks sized, 160 objects and 200 managers
+ * hold 64 players on every one of the forty maps, and the base game's own
+ * overflow on its busiest maps (13 to 40 asserts with nobody else there) is
+ * gone too.
+ *
+ * The cost is FIELD1 and FIELD2 per map (a table slot is 236 bytes of the
+ * one and 296 of the other, a manager 232 of the first) and 11 KB of the
+ * arena's tail for the tasks: Jubilife settles at 68,748 bytes of FIELD1
+ * free against 119,904 at the old sizes, and the arena keeps 60,600 bytes
+ * nothing touches after boot. FIELD1 is the budget to watch -- what runs it
+ * out is not anything resident but the sheets loading at once, which
+ * platrevamp_boot.c's body pump paces.
  *
  * Each can be moved for one run with the environment variable beside it, and
  * each accepts values BELOW the engine's own, which is the only way to reach a
  * wall on purpose: tests/crowd_test.sh starves the object table to prove the
  * trap is loud, and a value that low in a real run is loud rather than silent,
  * which is the whole point of the traps. */
-#define PLATREVAMP_MAP_OBJECTS_DEFAULT 80
+#define PLATREVAMP_MAP_OBJECTS_DEFAULT 160
 /* The texture pool is the engine's now (pc_field_tex.h): PC_FIELD_TEX_SLOTS,
  * which platrevamp_field_tex_apply sets to 64 unless a run says otherwise. */
-#define PLATREVAMP_OVERWORLD_ANIMS_DEFAULT 88
+#define PLATREVAMP_OVERWORLD_ANIMS_DEFAULT 200
 
 /* A failed engine assertion is reported and counted; PLATREVAMP_ASSERT=fatal stops
  * on the first one instead.
@@ -191,6 +195,28 @@ int platrevamp_overworld_anim_capacity(void)
     return cached;
 }
 
+/* How many system tasks the main loop may hold: the engine's MAIN_TASK_MAX,
+ * 160, carved once from the arena at boot (patches/src/system.c). Every map
+ * object holds one for as long as it exists (its move task), and every
+ * running movement command and field effect holds another, so this is a
+ * crowd ceiling too -- the fifth, found 2026-10-02 by a sweep of the forty
+ * busiest maps: at 24 remote players MapObjectMan_AddMoveTask's GF_ASSERT
+ * fired, and the object it had just built kept a NULL task that
+ * SysTask_Delete dereferenced at the next map change. A task is 4 bytes of
+ * index and one SysTask, out of the arena's tail. */
+#define PLATREVAMP_MAIN_TASKS_DEFAULT 512
+
+u32 platrevamp_main_task_capacity(void)
+{
+    static int cached;
+
+    if (cached == 0) {
+        cached = env_int("PLATREVAMP_MAIN_TASKS", PLATREVAMP_MAIN_TASKS_DEFAULT, 160, 4096);
+    }
+
+    return (u32)cached;
+}
+
 /* Shared by the traps below. Frame 0 is this function, frame 1 is the trap that
  * called it and frame 2 is the engine function that failed; the frames past that
  * say which screen or task it was reached from. `addr2line -e
@@ -284,10 +310,12 @@ void platrevamp_engine_assert_failed(const void *caller)
  * is reachable only by raising something, which is why it stops the process
  * outright rather than being counted like an assertion. What it looks like
  * without the trap is a map load that simply never finishes. */
-void platrevamp_engine_heap_full(void)
+void platrevamp_engine_heap_full(u32 heapID, u32 size)
 {
     static long count;
 
+    fprintf(stderr, "platrevamp: heap %lu had no room for %lu bytes\n",
+            (unsigned long)heapID, (unsigned long)size);
     report("a heap is full", ++count);
     stop();
 }

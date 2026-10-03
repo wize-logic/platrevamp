@@ -61,25 +61,92 @@ int entity_tests_run(void)
     failures = 0;
     printf("remote-entity model:\n");
 
-    printf("the slot allocator packs, rejects duplicates and culls at the cap:\n");
+    printf("the model tracks everyone, rejects duplicates and draws up to the cap:\n");
     platrevamp_entity_mgr_init(&m, 4);
     CHECK(platrevamp_entity_count(&m) == 0, "an empty manager holds nobody");
-    CHECK(platrevamp_entity_spawn(&m, 100, 5, 5, PLATREVAMP_DIR_SOUTH, kAp) == 0, "first id lands in slot 0");
-    CHECK(platrevamp_entity_spawn(&m, 200, 1, 1, PLATREVAMP_DIR_SOUTH, kAp) == 1, "second id lands in slot 1");
-    CHECK(platrevamp_entity_spawn(&m, 300, 2, 2, PLATREVAMP_DIR_SOUTH, kAp) == 2, "third id lands in slot 2");
+    CHECK(platrevamp_entity_spawn(&m, 100, 5, 5, PLATREVAMP_DIR_SOUTH, kAp) == 0, "first id takes record 0");
+    CHECK(platrevamp_entity_spawn(&m, 200, 1, 1, PLATREVAMP_DIR_SOUTH, kAp) == 1, "second id takes record 1");
+    CHECK(platrevamp_entity_spawn(&m, 300, 2, 2, PLATREVAMP_DIR_SOUTH, kAp) == 2, "third id takes record 2");
     CHECK(platrevamp_entity_spawn(&m, 100, 9, 9, PLATREVAMP_DIR_SOUTH, kAp) == -1, "a duplicate id is rejected");
-    CHECK(platrevamp_entity_slot_of(&m, 200) == 1, "slot_of finds a live id");
+    CHECK(platrevamp_entity_slot_of(&m, 200) == -1, "nobody holds a draw slot before a tick");
+    CHECK(step(&m, out) == 3, "the tick draws all three, one SPAWN each");
+    CHECK(platrevamp_entity_slot_of(&m, 200) == 1, "slot_of finds a drawn id's draw slot");
     CHECK(platrevamp_entity_slot_of(&m, 999) == -1, "slot_of returns -1 for an absent id");
-    CHECK(platrevamp_entity_count(&m) == 3, "three ids are live");
-    CHECK(platrevamp_entity_spawn(&m, 400, 3, 3, PLATREVAMP_DIR_SOUTH, kAp) == 3, "the cap-th id fills the table");
-    CHECK(platrevamp_entity_spawn(&m, 500, 4, 4, PLATREVAMP_DIR_SOUTH, kAp) == -1, "a spawn past the cap is culled");
-    CHECK(platrevamp_entity_count(&m) == 4, "the cull did not grow the table");
+    CHECK(platrevamp_entity_count(&m) == 3, "three ids are tracked");
+    CHECK(platrevamp_entity_spawn(&m, 400, 3, 3, PLATREVAMP_DIR_SOUTH, kAp) == 3, "a fourth is tracked");
+    CHECK(platrevamp_entity_spawn(&m, 500, 4, 4, PLATREVAMP_DIR_SOUTH, kAp) == 4, "a fifth, past the cap, is tracked too");
+    n = step(&m, out);
+    CHECK(n == 1 && out[0].kind == PLATREVAMP_ENTITY_EV_SPAWN && out[0].slot == 3,
+          "the fourth takes the last draw slot");
+    CHECK(platrevamp_entity_slot_of(&m, 500) == -1, "the fifth is tracked but not drawn");
+    CHECK(platrevamp_entity_count(&m) == 5 && platrevamp_entity_drawn(&m) == 4,
+          "five tracked, four drawn");
+    platrevamp_entity_despawn(&m, 300);
+    n = step(&m, out);
+    CHECK(n == 2 && out[0].kind == PLATREVAMP_ENTITY_EV_DESPAWN && out[0].slot == 2
+              && out[1].kind == PLATREVAMP_ENTITY_EV_SPAWN && out[1].slot == 2
+              && platrevamp_entity_slot_of(&m, 500) == 2,
+          "one leaving hands its slot to the one waiting, in the same tick");
+    platrevamp_entity_despawn(&m, 400);
+    platrevamp_entity_despawn(&m, 100);
+    platrevamp_entity_despawn(&m, 200);
+    platrevamp_entity_despawn(&m, 500);
+    step(&m, out);
+    CHECK(platrevamp_entity_count(&m) == 0 && platrevamp_entity_drawn(&m) == 0,
+          "and everyone leaving leaves nobody");
 
-    printf("max_visible is clamped to the engine's 8-slot ceiling:\n");
+    printf("max_visible is clamped to the glue's slot space:\n");
     platrevamp_entity_mgr_init(&m, 100);
-    CHECK(m.cap == PLATREVAMP_ENTITY_NETID_CEIL, "an over-budget request clamps to 8");
+    CHECK(m.cap == PLATREVAMP_ENTITY_NETID_CEIL, "an over-budget request clamps to the slot space");
     platrevamp_entity_mgr_init(&m, 0);
     CHECK(m.cap == 1, "a zero request clamps up to 1");
+
+    printf("past the cap the nearest are drawn, and the edge does not flicker:\n");
+    platrevamp_entity_mgr_init(&m, 2);
+    platrevamp_entity_set_viewer(&m, 0, 0);
+    platrevamp_entity_spawn(&m, 1, 10, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    platrevamp_entity_spawn(&m, 2, 20, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    platrevamp_entity_spawn(&m, 3, 1, 0, PLATREVAMP_DIR_SOUTH, kAp);
+    step(&m, out);
+    CHECK(platrevamp_entity_slot_of(&m, 3) >= 0 && platrevamp_entity_slot_of(&m, 1) >= 0
+              && platrevamp_entity_slot_of(&m, 2) == -1,
+          "the two nearest are drawn and the farthest waits");
+    {
+        int hid = -1, shown = -1, slot3 = platrevamp_entity_slot_of(&m, 3);
+
+        platrevamp_entity_set_viewer(&m, 20, 0);
+        for (int t = 0; t < 40; t++) {
+            n = step(&m, out);
+            for (int i = 0; i < n; i++) {
+                if (out[i].kind == PLATREVAMP_ENTITY_EV_DESPAWN)
+                    hid = out[i].slot;
+                if (out[i].kind == PLATREVAMP_ENTITY_EV_SPAWN)
+                    shown = out[i].slot;
+            }
+        }
+        CHECK(hid == slot3 && shown == slot3 && platrevamp_entity_slot_of(&m, 2) == slot3
+                  && platrevamp_entity_slot_of(&m, 3) == -1 && platrevamp_entity_slot_of(&m, 1) >= 0,
+              "walking to the far one draws it in the slot the farthest gives up");
+        CHECK(platrevamp_entity_count(&m) == 3, "and the one given up is still tracked");
+    }
+    {
+        int changed = 0;
+
+        /* From x 9, id 3 (waiting) is 8 tiles off and id 2 (drawn, the
+         * farthest) is 11: nearer by three, which is not more than the
+         * hysteresis, so nothing trades. */
+        platrevamp_entity_set_viewer(&m, 9, 0);
+        for (int t = 0; t < 70; t++) {
+            n = step(&m, out);
+            for (int i = 0; i < n; i++)
+                changed |= out[i].kind == PLATREVAMP_ENTITY_EV_SPAWN
+                           || out[i].kind == PLATREVAMP_ENTITY_EV_DESPAWN;
+        }
+        CHECK(!changed, "one only a tile or two nearer than the farthest drawn does not trade places");
+    }
+    CHECK(platrevamp_entity_despawn(&m, 3) == 0 && step(&m, out) == 0
+              && platrevamp_entity_count(&m) == 2,
+          "one leaving who was never drawn leaves without an event");
 
     printf("spawn emits one SPAWN event in the 0x100+slot local-id band:\n");
     platrevamp_entity_mgr_init(&m, 2);

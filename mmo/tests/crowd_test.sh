@@ -15,8 +15,10 @@
 #
 # What it defends:
 #
-#   1. twelve remote players stand on a map with no pool running out — the
-#      number 6.7.2 measured, so a change that lowers a capacity fails here;
+#   1. sixty-four remote players -- the glue's whole slot space -- stand on a
+#      map with no pool running out: the 2026-10-02 sweep stood that many on
+#      each of the forty busiest maps (platrevamp_crowd.c), so a change that
+#      lowers a capacity fails here;
 #   2. a crowd past the client's slot ceiling is refused by the client and named,
 #      rather than handed to the engine;
 #   3. the traps are loud: take the cull off, give the map an object table too
@@ -85,13 +87,13 @@ echo "the overworld holds a crowd, and says so when it cannot:"
 
 # 1 and 2 in one boot: ask for more than the client's ceiling and check both the
 # refusal and the number that is actually drawn.
-rc=$(boot 64 "$tmp/cap.log")
+rc=$(boot 72 "$tmp/cap.log")
 if [ "$rc" -ne 0 ]; then
-    bad "a crowd of twelve boots clean (exit $rc)"
-elif grep -q 'crowd of 12 requested at ([0-9-]*,[0-9-]*), 12 live' "$tmp/cap.log"; then
-    ok "twelve remote players stand on the map, all twelve drawn"
+    bad "a crowd of sixty-four boots clean (exit $rc)"
+elif grep -q 'crowd of 64 requested at ([0-9-]*,[0-9-]*), 64 live' "$tmp/cap.log"; then
+    ok "sixty-four remote players stand on the map, all of them drawn"
 else
-    bad "twelve remote players stand on the map, all twelve drawn"
+    bad "sixty-four remote players stand on the map, all of them drawn"
     grep -i crowd "$tmp/cap.log" | sed 's/^/       /'
 fi
 
@@ -102,15 +104,16 @@ else
 fi
 
 if grep -qE 'engine assertion failed|heap is full|texture pool is full' "$tmp/cap.log"; then
-    bad "no engine pool runs out with twelve of them on the map"
+    bad "no engine pool runs out with sixty-four of them on the map"
     grep -E 'assertion failed|heap is full|texture pool' "$tmp/cap.log" | sed 's/^/       /'
 else
-    ok "no engine pool runs out with twelve of them on the map"
+    ok "no engine pool runs out with sixty-four of them on the map"
 fi
 
 # A remote PlayerAvatar can wear an object-event body (hiker, gfx 20) and
-# still stand. Twelve distinct ids are the visibility cap; one swapped
-# sprite is enough to pin the seating path.
+# still stand. One swapped sprite is enough to pin the seating path; the
+# swap is paced (platrevamp_boot.c's body pump), so it lands a frame or two
+# after the spawn.
 rc=$(boot 2 "$tmp/body.log" PLATREVAMP_FAKE_GFX=20)
 if [ "$rc" -eq 0 ] && grep -q 'appearance slot 0 gfx .* -> 20 (live=1)' "$tmp/body.log" \
     && grep -q 'crowd of 2 requested at ([0-9-]*,[0-9-]*), 2 live' "$tmp/body.log" \
@@ -124,8 +127,11 @@ fi
 # 3: the crowd with the cull taken off, on an object table too small to hold it.
 # The engine's answer is a NULL from MapObjectMan_AddMapObject that
 # PlayerAvatar_AddMapObject asserts on and then writes through; before this build
-# started listening to GF_ASSERT, that was a silent corruption.
-rc=$(boot 8 "$tmp/obj.log" PLATREVAMP_MAP_OBJECTS=16 PLATREVAMP_CROWD_NO_CULL=1 PLATREVAMP_ASSERT=fatal)
+# started listening to GF_ASSERT, that was a silent corruption. Twenty-four, not
+# the eight this used to ask for: eight and the bedroom's own objects fit in
+# sixteen slots, and the check had been passing on a different assertion that
+# the old immediate body swap tripped (2026-10-02).
+rc=$(boot 24 "$tmp/obj.log" PLATREVAMP_MAP_OBJECTS=16 PLATREVAMP_CROWD_NO_CULL=1 PLATREVAMP_ASSERT=fatal)
 if [ "$rc" -ne 0 ] && grep -q 'engine assertion failed' "$tmp/obj.log"; then
     ok "a crowd past the object table stops the run on the engine's own assertion"
 else
@@ -137,7 +143,14 @@ fi
 # the pool's users runs out first and that is the map's business, so this asserts
 # only what is ours: the run says something. Before the traps this map load ran
 # short in complete silence.
-rc=$(boot 0 "$tmp/tex.log" PC_FIELD_TEX_SLOTS=4)
+#
+# Eight peers in eight different bodies, because something has to want the
+# slots: the bedroom's own field loads one overworld sheet. Until 2026-10-02
+# this boot asked for nobody and was starved by the boots before it -- they
+# share a save, and the remote avatars a previous boot had saved came back as
+# objects wearing their sheets. Remote players are not saved any more
+# (patches/src/map_object.c), so it asks for its own.
+rc=$(boot 8 "$tmp/tex.log" PC_FIELD_TEX_SLOTS=4 PLATREVAMP_FAKE_GFX=3,4,5,6,7,8,9,10)
 if grep -qE '^platrevamp: (engine assertion failed|a heap is full|the overworld texture pool is full)' "$tmp/tex.log"; then
     ok "a starved texture pool is reported rather than passing unremarked"
 else

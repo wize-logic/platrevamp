@@ -79,11 +79,12 @@ enum { MMO_FIELD_HZ_30 = 0, MMO_FIELD_HZ_60, MMO_FIELD_HZ_N };
 enum { MMO_LIGHT_VANILLA = 0, MMO_LIGHT_SOFT, MMO_LIGHT_FULL, MMO_LIGHT_N };
 
 /*
- * The two things the lit producer draws that a player might want back.
- * Both on by default, both meaningless at vanilla, and both wanted as
- * switches rather than as taste: a lamp's pool and the water's sparkle are
- * the newest things in the picture, so the front door keeps the way to
- * turn one off and compare (PC_GPU3D_LAMPS, PC_GPU3D_WATER).
+ * The three things the lit producer draws that a player might want back.
+ * All on by default, all meaningless at vanilla, and all wanted as
+ * switches rather than as taste: a lamp's pool, the water's sparkle and
+ * the season's colour are the newest things in the picture, so the front
+ * door keeps the way to turn one off and compare (PC_GPU3D_LAMPS,
+ * PC_GPU3D_WATER, PC_GPU3D_GRADE).
  */
 
 /* WHAT THE MIXER PUTS OUT IS NOT A SETTING. Every session mixes at 48,000
@@ -228,6 +229,23 @@ typedef struct {
      */
     int  hd3d_dynamic;
     int  water;                         /* PC_GPU3D_WATER, default 1 */
+    int  grade;                         /* PC_GPU3D_GRADE, default 1: the
+                                         * season and the place over the
+                                         * world's colour */
+    int  view_depth;                    /* PC_VIEW_DEPTH, 8 (default) or 6:
+                                         * fades and blends at eight bits,
+                                         * or the DS's six */
+    int  filter_world;                  /* PC_GPU3D_FILTER world (1, default)
+                                         * or off: the world's textures
+                                         * trilinear, sprites nearest */
+    int  outlines_ds;                   /* PC_GPU3D_OUTLINE 1 (default) or
+                                         * 0: the game's outlines the DS's
+                                         * width at any 3D detail, or one
+                                         * pixel */
+    int  smooth_2d;                     /* PC_VIEW_2D smooth (1, default) or
+                                         * nearest: text and menus at the
+                                         * internal resolution by their own
+                                         * edges */
     int  layout;
     int  filter;
     int  fit;

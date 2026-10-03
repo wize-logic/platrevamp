@@ -267,3 +267,42 @@ int pc_gltex_convert(uint32_t *out, uint32_t texparam, uint32_t texpal)
     }
     return 0;
 }
+
+void pc_gltex_dilate(uint32_t *rgba, unsigned w, unsigned h, int reach)
+{
+    /* 1024 x 1024 is the largest image the DS can describe. */
+    static uint8_t seen[1024u * 1024u];
+    unsigned x, y, n = w * h;
+    int pass;
+
+    if (w == 0u || h == 0u || w > 1024u || h > 1024u) return;
+    for (x = 0; x < n; x++) seen[x] = (uint8_t)((rgba[x] >> 24) != 0u);
+    for (pass = 0; pass < reach; pass++) {
+        int grew = 0;
+
+        for (y = 0; y < h; y++) {
+            for (x = 0; x < w; x++) {
+                unsigned i = y * w + x, j = i, k;
+                static const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+
+                if (seen[i]) continue;
+                for (k = 0; k < 4u; k++) {
+                    int nx = (int)x + dx[k], ny = (int)y + dy[k];
+
+                    if (nx < 0 || ny < 0 || nx >= (int)w || ny >= (int)h) continue;
+                    if (seen[(unsigned)ny * w + (unsigned)nx] == 1u) {
+                        j = (unsigned)ny * w + (unsigned)nx;
+                        break;
+                    }
+                }
+                if (j != i) {
+                    rgba[i] = rgba[j] & 0x00FFFFFFu;
+                    seen[i] = 2u;       /* coloured this pass, spreads next */
+                    grew = 1;
+                }
+            }
+        }
+        if (!grew) break;
+        for (x = 0; x < n; x++) if (seen[x] == 2u) seen[x] = 1u;
+    }
+}

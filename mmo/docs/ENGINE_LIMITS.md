@@ -69,6 +69,7 @@ pool that actually binds.
 | overworld animation managers | 80 | `int v0 = 80`, `src/overlay005/fieldmap.c:806`, passed to `FieldEffectManager_InitAnimManagerList` at `:812` | one per *animating* object, shared with field effects |
 | texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844`; its id table is `int unk_60[32]` in `struct_ov5_021ED0A4.h`, cleared to a literal 32 in `ov5_021ED7D0` | one per distinct appearance: two trainer models if nobody picked a look, one more for each of the six looks on the map |
 | billboard queues | follow the object table | `ov5_021EDDAC`/`ov5_021EE320`, `src/overlay005/ov5_021ECE40.c` | 236 bytes of `HEAP_ID_FIELD1` per object-table slot |
+| main-loop system tasks | 160 | `MAIN_TASK_MAX`, `src/system.c:14`, carved from the main arena once at boot | one per map object for as long as it exists (its move task, `MapObjectMan_AddMoveTask`), one per animation manager, one per running movement command and field effect — found 2026-10-02, see below |
 
 **80 is not the engine's own ceiling on animation managers.** The same block
 raises it to **112** when the map is the Distortion World
@@ -76,8 +77,9 @@ raises it to **112** when the map is the Distortion World
 than 80 is something the base game already does on one of its own maps.
 
 **What this build does about it.** `mmo/mods/platrevamp/src/platrevamp_crowd.c` holds
-all three capacities, each overridable per run: **object table 80, animation
-managers 88, texture pool 64** — the last asked of the port since 2026-09-11
+the capacities, each overridable per run: **object table 160, animation
+managers 200, system tasks 512, texture pool 64** (80 and 88 and the engine's
+160 tasks until 2026-10-02) — the texture pool asked of the port since 2026-09-11
 (`PC_FIELD_TEX_SLOTS`, set in `platrevamp_field_tex_apply`), when six players in
 the six looks cost it six slots on a map that had three to spare. It could not
 be raised in this client at all: the engine's id table behind it is a 32-entry
@@ -88,8 +90,9 @@ the field's 256 KB (banks A and B) held ~111 KB of Jubilife's own textures and
 three sheets, and the fourth found no room in silence. `PC_FIELD_TEX_BANKS=3`,
 also asked for at boot, adds bank D (384 KB; the field's plan never assigned
 it), and the port says so now when a sheet does not fit. **Twelve remote players
-walk a map with no pool running out**, where the old entry published eight for a
-reason that was not true. Both
+walked a map with no pool running out** at 80 and 88 (6.7.2, 2026-08-15), where
+the old entry published eight for a reason that was not true; forty-eight are
+drawn since 2026-10-02 (below). Both
 pools had to move together: at 88 objects with the animation list left alone the
 busiest maps died outright, and at 108 animation managers with the table left
 alone a crowd pushed the map's own NPCs out of it.
@@ -119,9 +122,56 @@ that fitted before may stop fitting. The arena had 178,360 bytes untouched and
 keeps 71,864. Canalave's FIELD1 free goes from 69,424 to 151,344, and 160 map
 objects with 200 animation managers loaded all nine probe maps in the run that
 made the change, where at the engine's own sizes the second probe aborted on an
-exhausted heap. **The twelve above is no longer a heap number; re-deriving it
-against the raised pools is a measurement nobody has made.** It is
-also no longer a slideshow at native or 16:9: see §15.
+exhausted heap. **The twelve above is no longer a heap number, and it was re-derived on
+2026-10-02** (below): forty-eight are drawn, and sixty-four stand on every one
+of the forty busiest maps. It is also no longer a slideshow at native or
+16:9: see §15.
+
+**Re-derived, 2026-10-02: the task pool was the wall nobody had listed.** A
+sweep of the forty busiest maps the warp graph reaches (most authored objects
+first; Union Room and Fight Area left out because each ends a sweep on its
+own), one boot a configuration, a synthetic crowd standing on the player and
+stepping, every engine assertion counted:
+
+| objects | anims | tasks | nobody | 12 | 24 | 48 | 64 |
+|---|---|---|---|---|---|---|---|
+| 80 | 88 | 160 | 27 | 95 | crash | crash | |
+| 80 | 88 | 512 | 13 | | 172 | 848 | |
+| 160 | 200 | 160 | 40 | crash | crash | crash | |
+| 128 | 160 | 512 | | | | 7 | |
+| 160 | 200 | 320 | | | | 0 | |
+| 160 | 200 | 512 | 0 | | 0 | 0 | 0 |
+
+A bigger table with the engine's 160 tasks was **worse** than a small one,
+because every object and every animation manager holds a task; the asserts this
+entry used to read as the animation list running out were mostly the task
+pool, and a move task that failed left a NULL that `SysTask_Delete`
+dereferenced at the next map change (the crashes). With the pool sized
+(`patches/src/system.c`, 11 KB of the arena's tail, which keeps 60,600 bytes
+nothing touches after boot), 160 objects and 200 managers hold sixty-four
+players on all forty maps, and the base game's own overflow on its busiest maps
+is gone too. Jubilife's FIELD1 settles at 68,748 bytes free against 119,904 at
+the old sizes.
+
+**What runs FIELD1 out now is loading, not residency.** A sheet the field does
+not hold yet is read into FIELD1 by a load task and freed when it lands; a join
+burst of forty-eight in sixteen different bodies queued thirty-seven reads at
+once and stopped the run on the heap trap, and eight peer followers seated in
+the frame their peers arrived did the same on their own. Measured resident
+cost of a landed body: nothing (68,748 free with 0, 4 or 8 bodies). So the glue
+paces it (`platrevamp_boot.c`, the body pump): two new sheets a frame, any number
+already landed, followers through the same budget, and at most **twelve
+different catalog bodies** worn at once -- past that a peer wears their look's
+trainer, because each distinct body is a sheet in texture VRAM (forty-eight in
+sixteen bodies with eight followers left 27 KB of the 384). With the pump,
+forty-eight in forty-eight bodies with eight followers stand clean.
+
+**More players than are drawn are tracked, and the nearest are drawn.** The
+client's model (`mmo/src/entity.c`) keeps up to 256 and draws the nearest
+`PLATREVAMP_VISIBLE_PLAYERS` (48 by default, twelve on the handheld) to the local
+player, reconsidered twice a second with a three-tile hysteresis so two people
+level at the edge do not trade places every rank. Retail draws everyone
+(`max_visible_players` -1); this is the field's pools saying how many.
 
 **Nothing this build raised has been shown to be load-bearing, and that is a
 measurement, not an omission.** Revert all four ceilings at once — object table
@@ -140,9 +190,9 @@ heap trap is the outer wall and the engine's own assertion the inner one.
 **The busiest maps are short of object slots before anyone else arrives.** On the
 five with the most authored objects, the base game at the engine's own capacities
 fails to add its own streamed objects — 35 reports over one sweep, with no crowd
-on them at all — and this build's 80 slots cut that to 21 rather than removing
-it. A crowd on those maps costs the map its own NPCs, and no client-side cull can
-fix it, because the table is filled after the crowd is placed.
+on them at all — and 80 slots cut that to 21 rather than removing it. Since
+2026-10-02 (160 objects, 200 managers, 512 tasks) the forty busiest maps report
+nothing with nobody else there and nothing with sixty-four.
 
 **Nothing here fails silently any more.** The texture pool's NULL is trapped
 where the engine used to write through it; a full object table, a full animation
@@ -168,9 +218,9 @@ that will not load. `MapObject_Delete` now frees the avatar its object belongs
 to — the one point every deletion path reaches, since an ordinary map change
 prunes the table rather than rebuilding it.
 
-Checked by `mmo/tests/crowd_test.sh` (twelve drawn, no pool exhausted, and both
-traps reached with the cull off), `mmo/tests/crowd_perf_test.sh` (twelve on
-Twinleaf Town at native still above 60 fps), `mmo/tests/heap_test.sh` (three map
+Checked by `mmo/tests/crowd_test.sh` (sixty-four drawn, no pool exhausted, and
+both traps reached with the cull off), `mmo/tests/crowd_perf_test.sh`
+(forty-eight on Twinleaf Town at native still above 60 fps), `mmo/tests/heap_test.sh` (three map
 changes with twelve on the map leave FIELD2 free space unchanged, and
 APPLICATION is raised by the full amount out of the arena's spare) and
 `mmo/tests/ceiling_test.sh` (the built sizes, and the starvation traps). Full
@@ -966,7 +1016,7 @@ longer 8 players / 1013 named sequences, pan no longer 0–127, a second
 synthesizer in the window or the mod, interpolated 3D position, or
 music/sfx no longer scaling FIELD/BGM/ME apart from SE/PV.
 
-## 15. Twelve remotes at native are not a slideshow — **measured and decided**
+## 15. Forty-eight remotes at native are not a slideshow — **measured and decided**
 
 `PC_BENCH` names four spans (3D rasterize, 2D compose, publish, audio
 mix); the rest of the frame is "elsewhere", which is the guest. The
@@ -1027,16 +1077,36 @@ overworld overlays therefore belong in the window, off the `.hud` page,
 not on the guest surface; `platrevamp_label.c` says the same from the
 other end.
 
-**Decision.** Keep **twelve visible remotes**. Do not lower the ceiling
-to buy HD. Default HD is 1. Do not skip remote billboards. Nothing of
-ours needs HD any more either: the nameplates that used to be lost to
-the HD compose are the window's now.
+**Re-measured 2026-10-02, when the drawn crowd went to forty-eight**
+(entry 1): the same Twinleaf Town save and recipe, the fused build of
+that day, native, 3,000 frames unpaced, on the same host:
+
+| remotes | fps | × 60 | 3D µs/frame |
+|---|---|---|---|
+| 0 | 439.1 | 7.32 | 736 |
+| 12 | 376.4 | 6.27 | 795 |
+| 48 | 284.7 | 4.75 | 904 |
+
+About **0.03 ms a remote a frame** -- most of it the guest walking and
+drawing map objects, not the rasterizer -- so forty-eight is 1.4 ms on
+a desktop. The handheld is the machine that cannot spare it: about
+4.8 ms of slack at hd3d 2 (2026-09-12) on a CPU several times slower,
+so it keeps twelve (`PLATREVAMP_VISIBLE_PLAYERS`, set in
+`mmo_android_main.c`) until a device measurement says otherwise.
+
+**Decision.** Keep **forty-eight visible remotes** on a desktop, twelve
+on the handheld. Do not lower the ceiling to buy HD. Default HD is 1.
+Do not skip remote billboards. Nothing of ours needs HD any more
+either: the nameplates that used to be lost to the HD compose are the
+window's now.
 
 `tests/crowd_perf_test.sh` is the check: it re-reads that decision, and
-times twelve remotes on Twinleaf Town at native against a 60 fps floor.
+times forty-eight remotes on Twinleaf Town at native against a 60 fps
+floor.
 
-**What would reopen it:** twelve remotes at native on Twinleaf Town
-dropping below 60 fps unpaced.
+**What would reopen it:** forty-eight remotes at native on Twinleaf
+Town dropping below 60 fps unpaced, or the handheld measuring what one
+costs there.
 
 ## 16. Presentation is a screenshot pin — **measured**
 

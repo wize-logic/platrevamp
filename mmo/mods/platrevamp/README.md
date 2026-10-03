@@ -580,9 +580,10 @@ and the presence code that spawns remote players needs its own loud cap-and-cull
 in front of the field-object loader before it can safely oversubscribe.
 
 **Raising the ceiling is a lever now, and the field heaps no longer hold it
-down.** The three capacities are constructor arguments and this build owns them
-(`src/platrevamp_crowd.c`): the object table is **80** and the animation list
-**88**. Both had to move together: 88 objects with the animation list left at 80
+down.** The capacities are constructor arguments and this build owns them
+(`src/platrevamp_crowd.c`): the object table is **160**, the animation list
+**200** and the main loop's system tasks **512** (80, 88 and the engine's 160
+until 2026-10-02). The first two had to move together: 88 objects with the animation list left at 80
 killed the busiest maps, and 108 animation managers with the table left at 64 let
 a crowd push the map's own NPCs out of it.
 
@@ -600,15 +601,25 @@ aborted on an exhausted heap. **The twelve below is therefore no longer a heap
 number**; what it costs the map's own objects is measured, and re-deriving it is
 its own sweep.
 
-**Twelve remote players walk a map with nothing running out; sixteen start
-costing the map its own objects.** Twelve is what this client caps at
-(`PLATREVAMP_ENTITY_NETID_CEIL`), and the client culls before the engine can run
-short: a spawn is refused when the object table has fewer than four slots free,
-in `platrevamp_boot.c`, named on the way out. On Twinleaf Town twelve of them at
-native still run faster than realtime (`ENGINE_LIMITS.md` §15). `--hd3d 2`
-is the launcher default. `tests/crowd_test.sh` is the pool check,
-`tests/crowd_perf_test.sh` is the frame-cost check, and `tests/heap_test.sh`
-is the one for the memory they are drawn from.
+**Forty-eight remote players are drawn, and sixty-four stand anywhere with
+nothing running out** (2026-10-02; twelve before). The re-derivation swept the
+forty busiest maps with crowds of 12 to 64 and found the wall nobody had
+listed: the main loop's 160 system tasks, one per map object and one per
+animation manager, so a bigger object table with the engine's task pool
+crashed where a small one asserted. Sized together (the table is in
+`src/platrevamp_crowd.c` and `ENGINE_LIMITS.md` entry 1), sixty-four stand on all
+forty maps with no assertion. The glue's slot space is
+`PLATREVAMP_ENTITY_NETID_CEIL` (64); how many are drawn is the client's
+`PLATREVAMP_VISIBLE_PLAYERS` (48, twelve on the handheld), and past it the client
+tracks everyone and draws the nearest. A spawn is still refused when the
+object table has fewer than four slots free. What a crowd costs past the pools
+is loading: a sheet nobody wears yet is read into FIELD1 and freed when it
+lands, so `platrevamp_boot.c` puts bodies and followers on two new sheets a frame
+and caps the different catalog bodies worn at once at twelve. On Twinleaf Town
+forty-eight of them at native run 284.7 fps unpaced (`ENGINE_LIMITS.md` §15).
+`tests/crowd_test.sh` is the pool check, `tests/crowd_perf_test.sh` the
+frame-cost check, `tests/ceiling_test.sh` the built sizes and
+`tests/heap_test.sh` the memory they are drawn from.
 
 ## The engine already has a presence system — half of it is the client's
 

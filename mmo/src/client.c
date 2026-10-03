@@ -5758,7 +5758,12 @@ static void apply_chat(platrevamp_client *c, u8 opcode, size_t n)
 static void tick_entities(platrevamp_client *c)
 {
     platrevamp_entity_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
-    int m = platrevamp_entity_tick(&c->ent, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+    int m;
+
+    /* The nearest are the ones drawn, nearest to where we stand. */
+    if (c->have_self_tile)
+        platrevamp_entity_set_viewer(&c->ent, c->self_x, c->self_z);
+    m = platrevamp_entity_tick(&c->ent, evs, PLATREVAMP_ENTITY_NETID_CEIL);
     for (int i = 0; i < m; i++) {
         platrevamp_entity_event *me = &evs[i];
         platrevamp_event_kind k;
@@ -5895,9 +5900,27 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
     c->self_mount = MMO_TRANSPORT_NONE;
     c->evq_head = c->evq_tail = 0;
     c->chat_head = c->chat_count = 0;
-    /* The library caps at the engine's 8-slot remote band; the fused build's glue
-     * culls further against the current map's texture headroom (2.5.9). */
-    platrevamp_entity_mgr_init(&c->ent, PLATREVAMP_ENTITY_NETID_CEIL);
+    /* The measured visible crowd (entity.h), or fewer where a device says so:
+     * PLATREVAMP_VISIBLE_PLAYERS is the handheld's to lower (mmo_android_main.c)
+     * and a player's to set. The fused build's glue culls further against
+     * the current map's free object slots. */
+    {
+        const char *v = getenv("PLATREVAMP_VISIBLE_PLAYERS");
+        int visible = PLATREVAMP_ENTITY_VISIBLE_DEFAULT;
+
+        if (v != NULL && v[0] != '\0') {
+            char *end;
+            long n = strtol(v, &end, 10);
+
+            if (*end == '\0' && n >= 1 && n <= PLATREVAMP_ENTITY_NETID_CEIL)
+                visible = (int)n;
+            else
+                fprintf(stderr, "platrevamp: PLATREVAMP_VISIBLE_PLAYERS=%s is not"
+                        " 1..%d; drawing %d\n", v, PLATREVAMP_ENTITY_NETID_CEIL,
+                        visible);
+        }
+        platrevamp_entity_mgr_init(&c->ent, visible);
+    }
     c->have_self = 0;
     c->self_entity_id = 0;
     c->have_self_tile = 0;
@@ -8061,6 +8084,11 @@ int platrevamp_world_flag_bit(const platrevamp_story_store *s, int group, int bi
     if (byte >= s->flag_block_len[group])
         return -1;
     return (s->flag_block[group][byte] >> (bit & 7)) & 1;
+}
+
+int platrevamp_client_peer_count(const platrevamp_client *c)
+{
+    return c != NULL ? platrevamp_entity_count(&c->ent) : 0;
 }
 
 int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event *out, int max_out)

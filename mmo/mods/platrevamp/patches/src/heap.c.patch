@@ -1,14 +1,37 @@
 --- a/src/heap.c
 +++ b/src/heap.c
-@@ -202,6 +202,11 @@
+@@ -200,8 +200,16 @@
+     return ptr;
+ }
  
++/* platrevamp: which heap and how much, for the trap below to name. */
++static u32 sFailHeapID, sFailSize;
++
  static void AllocFail(void)
  {
 +    /* The body below only speaks when the DS comm stack is up, so on a host a
 +     * heap running out returned NULL and said nothing at all. */
-+    extern void platrevamp_engine_heap_full(void);
-+    platrevamp_engine_heap_full();
++    extern void platrevamp_engine_heap_full(u32 heapID, u32 size);
++    platrevamp_engine_heap_full(sFailHeapID, sFailSize);
 +
      if (CommManager_IsInitialized()) {
          ErrorMessageReset_PrintErrorAndReset();
      }
+@@ -219,6 +227,8 @@
+     if (ptr != NULL) {
+         sHeapInfo.numMemBlocks[heapID]++;
+     } else {
++        sFailHeapID = heapID;
++        sFailSize = size;
+         AllocFail();
+     }
+ 
+@@ -237,6 +247,8 @@
+     if (ptr != NULL) {
+         sHeapInfo.numMemBlocks[heapID]++;
+     } else {
++        sFailHeapID = heapID;
++        sFailSize = size;
+         AllocFail();
+     }
+ 

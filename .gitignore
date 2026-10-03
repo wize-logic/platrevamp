@@ -72,6 +72,9 @@ docker-compose.override.yml
 # mmo/mods/looks is written whole by the launcher (lookcompose.c) or
 # tools/portlooks.py out of three cartridges; nothing in it is ours to commit.
 /mmo/mods/looks/
+# mmo/mods/sprite3d is carved out of the player's own sheets by
+# tools/sprite3d.py; like looks, none of it is ours to commit.
+/mmo/mods/sprite3d/
 
 # The composed sound packages: one per soundtrack/soundfont pair
 # (sound_<tracks>_<font>, slugs pt/hg/bw), each tracking only its mod.toml.

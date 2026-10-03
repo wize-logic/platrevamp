@@ -1,0 +1,26 @@
+--- a/src/screen_fade_funcs.c
++++ b/src/screen_fade_funcs.c
+@@ -1566,6 +1566,23 @@
+         SetScreenMasterBrightness(param0->screen, param0->unk_0C / 128);
+     }
+ 
++    /* pc port: the brightness this frame means, in the task's own 1/128ths
++     * and leaned toward the next step across the step's frames, for a host
++     * that draws more than the register's sixteen levels
++     * (pc_gpu2d_fade_hint, PC_VIEW_DEPTH=8). */
++    {
++        extern void pc_gpu2d_fade_hint(int engine, int written, int shown);
++        int next = (param0->unk_00 - 1 > 0) ? param0->unk_0C + param0->unk_14
++                                            : param0->unk_10;
++        int shown = param0->unk_0C;
++
++        if (!v0 && param0->unk_04 > 1) {
++            shown += (next - param0->unk_0C) * param0->unk_08 / param0->unk_04;
++        }
++        pc_gpu2d_fade_hint(param0->screen == DS_SCREEN_MAIN ? 0 : 1,
++                           param0->unk_0C, shown);
++    }
++
+     return v0;
+ }
+ 

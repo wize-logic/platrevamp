@@ -1073,6 +1073,14 @@ static void engine_env(struct android_app *app)
      * boot, the viewer off -- takes this. platrevamp.env beats both
      * (PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c). */
     setenv("PC_GPU3D_LIGHT", "full", 0);
+    /* The twelve this device has always drawn, not the desktop's forty-eight
+     * (entity.h). Forty-eight cost the desktop about 1.4 ms a frame unpaced,
+     * and on a CPU several times slower that is most of this device's ~4.8 ms
+     * of slack at hd3d 2 (2026-09-12); what one costs here is not measured
+     * yet, and until it is the handheld keeps the crowd it was measured
+     * with. platrevamp.env beats it (PLATREVAMP_VISIBLE_PLAYERS,
+     * src/client.c). */
+    setenv("PLATREVAMP_VISIBLE_PLAYERS", "12", 0);
     /* THE CHANNEL IS PART OF THIS OR THE FIX WAS HALF A FIX. The first split
      * moved only the rom and the save here, and a cartridge supplied through
      * the door then booted an engine with PC_VIEW unset: not hung, RUNNING,

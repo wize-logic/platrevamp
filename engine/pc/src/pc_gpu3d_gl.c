@@ -42,11 +42,13 @@
  * Refused: shadow polygons (stencil semantics the DS ties to polygon
  * IDs), a shading mode other than modulation (the survey found none in
  * 6.8 M polygons, so the other three would be dead code nobody measured),
- * a frame whose fog enable is set (never fires in this game), the clear
- * image (slot-2 bitmap clears), mixed depth modes in one frame (one
+ * the clear image (slot-2 bitmap clears), mixed depth modes in one frame (one
  * depth test per frame, the 3DS rule), a texture past the converter's
  * ceiling, and vertex overflow. Each refusal is counted and reported at
- * exit, so a run that quietly fell back to soft says so in numbers.
+ * exit, so a run that quietly fell back to soft says so in numbers. A
+ * fogged frame was refused too, on the belief that this game never fogs;
+ * Snowpoint fogs nearly every frame (2026-10-03), so the final pass draws the
+ * DS's fog now (gl_post_up) and the "fog" count stays at zero.
  *
  * WHAT IS KNOWINGLY NOT DRAWN, so the diff's report reads honestly: the
  * DS's anti-aliasing (a second colour buffer no GL fixed function
@@ -237,6 +239,9 @@ typedef unsigned EGLBoolean, EGLenum;
 #define GL_DEPTH_COMPONENT16          0x81A5
 #define GL_DEPTH_COMPONENT24          0x81A6
 #define GL_LINEAR                     0x2601
+#define GL_LINEAR_MIPMAP_LINEAR       0x2703
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #define GL_LEQUAL                     0x0203
 #define GL_TEXTURE_COMPARE_MODE       0x884C
 #define GL_TEXTURE_COMPARE_FUNC       0x884D
@@ -393,6 +398,7 @@ static void (GLCALL *p_glClearBufferfv)(unsigned, int, const float *);
 static void (GLCALL *p_glUniform1f)(int, float);
 static void (GLCALL *p_glUniform3fv)(int, int, const float *);
 static void (GLCALL *p_glUniform4fv)(int, int, const float *);
+static void (GLCALL *p_glUniform1iv)(int, int, const int *);
 static void (GLCALL *p_glBlitFramebuffer)(int, int, int, int, int, int, int,
                                           int, unsigned, unsigned);
 static void (GLCALL *p_glDisableVertexAttribArray)(unsigned);
@@ -745,6 +751,67 @@ static float WaterZa, WaterZb;
 static int UWZa = -1, UWZb = -1;
 static int WaterSaid;
 /*
+ * THE WORLD'S GRADE (PC_GPU3D_GRADE, pc_gpu3d_grade in pc_gpu3d.h). The
+ * host's four numbers -- temperature, tint, saturation, lift -- laid over
+ * the 3D layer in the final pass, after edge marking, so both landings
+ * carry it: the rows the 2D engine composes over and the kept image the
+ * combine shader blends are the same `final`, and PC_GPU3D_KEEP_CHECK
+ * still compares like with like. A frame the game draws without edge
+ * marking takes the final pass anyway while a grade is up, with the marking
+ * itself off (uMark). The clear is left as it is: the void past a map's edge
+ * stays the game's black under a winter's lift.
+ *
+ * On with lighting; PC_GPU3D_GRADE=0 refuses it, and =T,G,S,L replaces the
+ * host's numbers for the eye wherever the host asked for a grade (with no
+ * host at all, the engine's own build, on every outdoor frame).
+ */
+/*
+ * THE WORLD'S TEXTURES FILTERED (PC_GPU3D_FILTER=world). Every DS texture is
+ * bound GL_NEAREST with no mip chain, so at the field's pitch the ground
+ * shimmers as the camera moves and at hd3d 4 every texel is a 4-to-16 pixel
+ * block. With this on, a textured polygon that is not a sprite -- not one
+ * whose corners share a depth, which in the field is a billboard and on a
+ * title or a 3D menu is a screen-facing quad -- samples trilinearly with the
+ * driver's best anisotropy; a sprite stays nearest, because hd3d is an
+ * integer scale and nearest keeps pixel art exact where bilinear smears it.
+ * One image serves both: the filter is set at each bind. Transparent texels
+ * take their opaque neighbours' colour first (pc_gltex_dilate), or bilinear
+ * reads black into every cutout's edge, and a filtered opaque cutout is
+ * tested at half alpha (uCut) rather than the DS's any-alpha-at-all, or every
+ * leaf grows by half a texel. Off by default; the three GL entry points it
+ * needs are optional, and a host without them says so and stays nearest.
+ */
+static int FilterOn;
+static float FilterAniso;           /* 1 when the extension is absent */
+static unsigned long long FilterBatches, FilterSprites;
+static void (GLCALL *p_glGenerateMipmap)(unsigned);
+static void (GLCALL *p_glTexParameterf)(unsigned, unsigned, float);
+static void (GLCALL *p_glGetFloatv)(unsigned, float *);
+static int UCut = -1, UCutLit = -1;
+/*
+ * OUTLINES AT THE PICTURE'S SCALE (PC_GPU3D_OUTLINE). Edge marking marks one
+ * grid pixel, which is the DS's outline at native and a quarter of it at
+ * hd3d 4. With this on the final pass marks a band OutlineW DS pixels wide
+ * at any scale -- each pixel walks out along the DS's four directions to the
+ * first pixel of another polygon ID and is marked when that one is further,
+ * the band's last pixel by its share of the width. At native it is the DS's
+ * own rule.
+ */
+static float OutlineW;              /* 0: one grid pixel at every scale  */
+static unsigned long long OutlineFrames;
+static int UBand = -1;
+/* The DS's fog in the final pass (gl_post_up). */
+static int UFogOn = -1, UFogT = -1, UFogOff = -1, UFogShift = -1;
+static int UFogCol = -1, UFogAlpha = -1, UClearFog = -1, UClearDs = -1;
+static int UPostWNear = -1;
+static unsigned long long DsFogFrames;
+
+static int GradeOn;
+static int GradeFixed;
+static float GradeFix[4];
+static unsigned long long GradeFrames;
+static int UMark = -1, UGradeOn = -1, UGrade = -1;
+/*
  * The shadow pass draws the geometry engine's CASTERS (pc_gpu3d.h): every
  * polygon the game submitted, before the clipper and the facing test,
  * six floats a vertex -- view position, texel, alpha. The frame's own
@@ -897,12 +964,14 @@ struct gl3d_batch {
     int tex;                        /* cache slot, or -1 untextured      */
     uint32_t texparam;              /* for the wrap bits at bind         */
     uint8_t blend, depthWrite, depthEqual;
+    uint8_t filt;                   /* sampled filtered (PC_GPU3D_FILTER) */
     /* Attr bits 24-29. In the key because edge marking's stencil
      * reference is per draw -- the 3DS measured seven IDs a frame,
      * following objects, so the split lands where the texture already
      * split. Alpha is deliberately NOT here: it rides in the vertex, and
      * every value 1..31 appears in this game. */
     uint8_t polyid;
+    uint8_t fog;                    /* Attr bit 15, into the ID plane's bit 6 */
     /*
      * THE VIEW-SPACE BOX THIS BATCH FILLS, and the lamps that can reach it.
      * A lamp's pool falls off to exactly zero at its radius, so a lamp whose
@@ -944,6 +1013,7 @@ static int BatchN;
 #define GL3D_TEX_SLOTS 128
 static struct {
     uint32_t key, pal;
+    uint32_t sum;                   /* the image's FNV, while filtering */
     unsigned gen;
     unsigned name;                  /* the GL texture object             */
     int w, h;
@@ -1119,6 +1189,7 @@ static int gl_sym_all(void)
         { &p_glUniform1f, "glUniform1f" },
         { &p_glUniform3fv, "glUniform3fv" },
         { &p_glUniform4fv, "glUniform4fv" },
+        { &p_glUniform1iv, "glUniform1iv" },
         { &p_glBlitFramebuffer, "glBlitFramebuffer" },
         { &p_glUniformMatrix4fv, "glUniformMatrix4fv" },
         { &p_glDisableVertexAttribArray, "glDisableVertexAttribArray" },
@@ -1537,6 +1608,7 @@ static int gl_program_up(void)
         "in vec2 vTex;\n"
         "uniform sampler2D uTex;\n"
         "uniform vec2 uId;\n"
+        "uniform float uCut;\n"
         "layout(location = 0) out vec4 oCol;\n"
         "layout(location = 1) out vec4 oId;\n"
         "void main() {\n"
@@ -1549,7 +1621,7 @@ static int gl_program_up(void)
         "  float p5 = floor(vCol.a * 31.0 + 0.5);\n"
         "  float a5 = floor(((t5 + 1.0) * (p5 + 1.0) - 1.0) / 32.0"
         " + 0.001);\n"
-        "  if (a5 < 0.5) discard;\n"
+        "  if (a5 < 0.5 || t.a < uCut) discard;\n"
         "  vec3 rgb = (c6 * 4.0 + floor(c6 / 16.0 + 0.001)) / 255.0;\n"
         "  oCol = vec4(rgb, (a5 + 1.0) / 32.0);\n"
         "  oId = vec4(uId.x, 0.0, 0.0, uId.y);\n"
@@ -1581,6 +1653,8 @@ static int gl_program_up(void)
     p_glUniform1i(p_glGetUniformLocation(Prog, "uTex"), 0);
     UId = p_glGetUniformLocation(Prog, "uId");
     p_glUniform2f(UId, 1.0f, 0.0f);
+    UCut = p_glGetUniformLocation(Prog, "uCut");
+    p_glUniform1f(UCut, 0.0f);
     return 0;
 }
 
@@ -1605,6 +1679,19 @@ static int gl_program_up(void)
  * leaves for the AA pass), flat when it is off. The DS blends against
  * the pixel UNDER the edge, which this producer never has; the diff's
  * blend class carries that.
+ *
+ * THE DS's FOG comes after the marking, as the hardware runs them
+ * (scanline_final_pass_full): each pixel whose fog flag is set leans toward
+ * the fog colour (or only its alpha, DISP3DCNT bit 6) by the density table
+ * at its depth. The flag rides the ID plane in bit 6 -- an ID is six bits --
+ * written by an opaque draw and kept through a blended one; the DS clears a
+ * translucent pixel's flag when the polygon over it has none, which a blend
+ * that keeps the plane cannot do, so a fogless translucent polygon over a
+ * fogged pixel stays fogged here (none such measured in Snowpoint). The
+ * depth is the DS's own value back from the depth plane: depth x 0xFFFFFF
+ * on a Z frame, WNear / depth on a W frame (gl_vertex's two rules). The
+ * clear's pixels take the clear's flag and depth (ClearAttr1 bit 15,
+ * ClearAttr2), so a fogged frame's void is the fog, as on the DS.
  */
 static int gl_post_up(void)
 {
@@ -1624,31 +1711,113 @@ static int gl_post_up(void)
         "uniform float uClearZ;\n"
         "uniform int uReversed;\n"
         "uniform float uMix;\n"
+        "uniform int uMark;\n"
+        "uniform int uGradeOn;\n"
+        "uniform vec4 uGrade;\n"
+        "uniform float uBand;\n"
+        "uniform int uFogOn;\n"
+        "uniform int uFogT[34];\n"
+        "uniform int uFogOff;\n"
+        "uniform int uFogShift;\n"
+        "uniform vec4 uFogCol;\n"
+        "uniform int uFogAlpha;\n"
+        "uniform int uClearFog;\n"
+        "uniform int uClearDs;\n"
+        "uniform float uWNear;\n"
         "out vec4 oCol;\n"
-        "int idAt(ivec2 g) {\n"
+        /* The plane's raw value: an ID in bits 0-5, the fog flag in bit 6,
+         * 255 where only the clear stands. */
+        "int rawAt(ivec2 g) {\n"
         "  return int(texelFetch(uIdT, g, 0).r * 255.0 + 0.5);\n"
+        "}\n"
+        "int idAt(ivec2 g) {\n"
+        "  int r = rawAt(g);\n"
+        "  return r == 255 ? 255 : (r & 63);\n"
+        "}\n"
+        /* The DS's depth value at a depth-plane sample. */
+        "uint dsDepth(float z) {\n"
+        "  if (uReversed != 0)\n"
+        "    return z > 0.0 ? uint(min(uWNear / z, 16777215.0)) : 16777215u;\n"
+        "  return uint(clamp(z, 0.0, 1.0) * 16777215.0 + 0.5);\n"
+        "}\n"
+        /* calculate_fog_density, whole: 0..128. */
+        "float fogDensity(uint z) {\n"
+        "  uint id = 0u, fr = 0u;\n"
+        "  if (z >= uint(uFogOff)) {\n"
+        "    z = ((z - uint(uFogOff)) >> 2) << uint(uFogShift);\n"
+        "    id = z >> 17;\n"
+        "    if (id >= 32u) { id = 32u; fr = 0u; } else fr = z & 0x1FFFFu;\n"
+        "  }\n"
+        "  uint d = (uint(uFogT[int(id)]) * (0x20000u - fr)"
+        " + uint(uFogT[int(id) + 1]) * fr) >> 17;\n"
+        "  return d >= 127u ? 128.0 : float(d);\n"
+        "}\n"
+        /* The blend on the colour (unless alpha-only) and on the five-bit
+         * alpha, in the DS's own integers (six bits a channel, the sum
+         * truncated by 128), leaving the plane as (a + 1) / 32. */
+        "vec4 fogged(vec4 c, uint z) {\n"
+        "  uint d = uint(fogDensity(z));\n"
+        "  if (uFogAlpha == 0) {\n"
+        "    uvec3 s6 = uvec3(c.rgb * 255.0 + 0.5) >> 2;\n"
+        "    uvec3 o6 = (uvec3(uFogCol.rgb) * d + s6 * (128u - d)) >> 7;\n"
+        "    c.rgb = vec3((o6 << 2) | (o6 >> 4)) / 255.0;\n"
+        "  }\n"
+        "  uint a5 = uint(max(floor(c.a * 32.0 + 0.5) - 1.0, 0.0));\n"
+        "  a5 = (uint(uFogCol.a) * d + a5 * (128u - d)) >> 7;\n"
+        "  c.a = float(a5 + 1u) / 32.0;\n"
+        "  return c;\n"
+        "}\n"
+        /* The grade: a white balance whose gains are scaled back to the
+         * pixel's own luma (so warm and cool move hue, not brightness),
+         * saturation about that luma, then the lift toward white. */
+        "vec3 grade(vec3 c) {\n"
+        "  const vec3 Y = vec3(0.299, 0.587, 0.114);\n"
+        "  vec3 w = vec3(1.0 + uGrade.x, 1.0 + uGrade.y, 1.0 - uGrade.x);\n"
+        "  c *= w / dot(w, Y);\n"
+        "  c = mix(vec3(dot(c, Y)), c, uGrade.z);\n"
+        "  c += uGrade.w * (1.0 - c);\n"
+        "  return clamp(c, 0.0, 1.0);\n"
         "}\n"
         "void main() {\n"
         "  ivec2 g = ivec2(gl_FragCoord.xy);\n"
         "  vec4 c = texelFetch(uCol, g, 0);\n"
-        "  int id = idAt(g);\n"
-        "  if (id == 255) { oCol = c; return; }\n"
+        "  int raw = rawAt(g);\n"
+        "  if (raw == 255) {\n"
+        "    if (uFogOn != 0 && uClearFog != 0) c = fogged(c, uint(uClearDs));\n"
+        "    oCol = c;\n"
+        "    return;\n"
+        "  }\n"
+        "  int id = raw & 63;\n"
         "  float z = texelFetch(uDep, g, 0).r;\n"
         "  ivec2 sz = textureSize(uIdT, 0);\n"
-        "  bool mark = false;\n"
-        "  for (int d = 0; d < 4; d++) {\n"
-        "    ivec2 n = g + (d == 0 ? ivec2(-1, 0) : d == 1 ? ivec2(1, 0)"
-        " : d == 2 ? ivec2(0, -1) : ivec2(0, 1));\n"
-        "    int nid; float nz;\n"
-        "    if (n.x < 0 || n.y < 0 || n.x >= sz.x || n.y >= sz.y) {\n"
-        "      nid = uClearId; nz = uClearZ;\n"
-        "    } else {\n"
-        "      nid = idAt(n); if (nid == 255) nid = uClearId;\n"
-        "      nz = texelFetch(uDep, n, 0).r;\n"
+        /* Each direction is walked to the first pixel of another ID, up
+         * to the band; at a band of one that is the four neighbours, the
+         * DS's rule exactly. */
+        "  float cov = 0.0;\n"
+        "  int reach = int(ceil(uBand));\n"
+        "  for (int d = 0; d < 4 && uMark != 0; d++) {\n"
+        "    ivec2 st = d == 0 ? ivec2(-1, 0) : d == 1 ? ivec2(1, 0)"
+        " : d == 2 ? ivec2(0, -1) : ivec2(0, 1);\n"
+        "    for (int k = 1; k <= 8 && k <= reach; k++) {\n"
+        "      ivec2 n = g + st * k;\n"
+        "      int nid; float nz;\n"
+        "      if (n.x < 0 || n.y < 0 || n.x >= sz.x || n.y >= sz.y) {\n"
+        "        nid = uClearId; nz = uClearZ;\n"
+        "      } else {\n"
+        "        nid = idAt(n); if (nid == 255) nid = uClearId;\n"
+        "        nz = texelFetch(uDep, n, 0).r;\n"
+        "      }\n"
+        "      if (id != nid) {\n"
+        "        if (uReversed != 0 ? z > nz : z < nz)\n"
+        "          cov = max(cov, clamp(uBand - float(k - 1), 0.0, 1.0));\n"
+        "        break;\n"
+        "      }\n"
         "    }\n"
-        "    if (id != nid && (uReversed != 0 ? z > nz : z < nz)) mark = true;\n"
         "  }\n"
-        "  if (mark) c.rgb = mix(c.rgb, uEdge[id >> 3], uMix);\n"
+        "  if (cov > 0.0) c.rgb = mix(c.rgb, uEdge[id >> 3],"
+        " cov < 1.0 ? uMix * cov : uMix);\n"
+        "  if (uFogOn != 0 && (raw & 64) != 0) c = fogged(c, dsDepth(z));\n"
+        "  if (uGradeOn != 0) c.rgb = grade(c.rgb);\n"
         "  oCol = c;\n"
         "}\n";
     unsigned vs, fs;
@@ -1681,6 +1850,23 @@ static int gl_post_up(void)
     UClearZ = p_glGetUniformLocation(PostProg, "uClearZ");
     UReversed = p_glGetUniformLocation(PostProg, "uReversed");
     UMix = p_glGetUniformLocation(PostProg, "uMix");
+    UMark = p_glGetUniformLocation(PostProg, "uMark");
+    UGradeOn = p_glGetUniformLocation(PostProg, "uGradeOn");
+    UGrade = p_glGetUniformLocation(PostProg, "uGrade");
+    UBand = p_glGetUniformLocation(PostProg, "uBand");
+    UFogOn = p_glGetUniformLocation(PostProg, "uFogOn");
+    UFogT = p_glGetUniformLocation(PostProg, "uFogT");
+    UFogOff = p_glGetUniformLocation(PostProg, "uFogOff");
+    UFogShift = p_glGetUniformLocation(PostProg, "uFogShift");
+    UFogCol = p_glGetUniformLocation(PostProg, "uFogCol");
+    UFogAlpha = p_glGetUniformLocation(PostProg, "uFogAlpha");
+    UClearFog = p_glGetUniformLocation(PostProg, "uClearFog");
+    UClearDs = p_glGetUniformLocation(PostProg, "uClearDs");
+    UPostWNear = p_glGetUniformLocation(PostProg, "uWNear");
+    p_glUniform1i(UMark, 1);
+    p_glUniform1i(UGradeOn, 0);
+    p_glUniform1f(UBand, 1.0f);
+    p_glUniform1i(UFogOn, 0);
     p_glUseProgram(Prog);
     return 0;
 }
@@ -1932,6 +2118,67 @@ static int gl_fbo_up(void)
         return -1;
     }
     {
+        const char *fv = getenv("PC_GPU3D_FILTER");
+
+        FilterOn = 0;
+        if (fv != NULL && strcmp(fv, "world") == 0) {
+            void *g = gl_sym("glGenerateMipmap");
+            void *t = gl_sym("glTexParameterf");
+            void *f = gl_sym("glGetFloatv");
+
+            if (g == NULL || t == NULL || f == NULL) {
+                fprintf(stderr, "pc-gpu3d: this host's GL has no %s; the"
+                                " world's textures stay nearest\n",
+                        g == NULL ? "glGenerateMipmap"
+                        : t == NULL ? "glTexParameterf" : "glGetFloatv");
+            } else {
+                const unsigned char *exts = p_glGetString(GL_EXTENSIONS);
+
+                memcpy(&p_glGenerateMipmap, &g, sizeof g);
+                memcpy(&p_glTexParameterf, &t, sizeof t);
+                memcpy(&p_glGetFloatv, &f, sizeof f);
+                FilterAniso = 1.0f;
+                if (exts != NULL
+                    && strstr((const char *)exts,
+                              "texture_filter_anisotropic") != NULL) {
+                    p_glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT,
+                                  &FilterAniso);
+                    if (FilterAniso > 16.0f) FilterAniso = 16.0f;
+                    if (FilterAniso < 1.0f) FilterAniso = 1.0f;
+                }
+                FilterOn = 1;
+                fprintf(stderr, "pc-gpu3d: the world's textures are filtered"
+                                " -- trilinear, anisotropy x%.0f; sprites stay"
+                                " nearest (PC_GPU3D_FILTER=world)\n",
+                        FilterAniso);
+            }
+        } else if (fv != NULL && fv[0] != '\0' && strcmp(fv, "off") != 0) {
+            fprintf(stderr, "pc-gpu3d: PC_GPU3D_FILTER=%s is not off or world;"
+                            " the textures stay nearest\n", fv);
+        }
+    }
+    {
+        const char *ov = getenv("PC_GPU3D_OUTLINE");
+        float w = 0.0f;
+
+        OutlineW = 0.0f;
+        if (ov != NULL && strcmp(ov, "1") == 0) {
+            OutlineW = 1.0f;
+        } else if (ov != NULL && sscanf(ov, "%f", &w) == 1 && w >= 0.25f
+                   && w <= 2.0f) {
+            OutlineW = w;
+        } else if (ov != NULL && ov[0] != '\0' && strcmp(ov, "0") != 0) {
+            fprintf(stderr, "pc-gpu3d: PC_GPU3D_OUTLINE=%s is not 0, 1 or a"
+                            " width 0.25..2; the outlines stay one pixel\n",
+                    ov);
+        }
+        if (OutlineW > 0.0f) {
+            fprintf(stderr, "pc-gpu3d: the game's outlines are %.2f of the"
+                            " DS's pixel wide at every scale"
+                            " (PC_GPU3D_OUTLINE)\n", OutlineW);
+        }
+    }
+    {
         const char *lm = getenv("PC_GPU3D_LIGHT");
 
         LightMode = 0;
@@ -2015,6 +2262,30 @@ static int gl_fbo_up(void)
                 fprintf(stderr, "pc-gpu3d: the water is the DS's"
                                 " (PC_GPU3D_WATER=0)\n");
             }
+            {
+                const char *gv = getenv("PC_GPU3D_GRADE");
+                float g[4];
+
+                GradeOn = !(gv != NULL && strcmp(gv, "0") == 0);
+                if (gv != NULL && sscanf(gv, "%f,%f,%f,%f", &g[0], &g[1],
+                                         &g[2], &g[3]) == 4) {
+                    memcpy(GradeFix, g, sizeof GradeFix);
+                    GradeFixed = 1;
+                    fprintf(stderr, "pc-gpu3d: the world's grade is fixed at"
+                                    " temperature %+.3f, tint %+.3f,"
+                                    " saturation %.3f, lift %.3f"
+                                    " (PC_GPU3D_GRADE)\n",
+                            g[0], g[1], g[2], g[3]);
+                } else if (gv != NULL && gv[0] != '\0'
+                           && strcmp(gv, "0") != 0 && strcmp(gv, "1") != 0) {
+                    fprintf(stderr, "pc-gpu3d: PC_GPU3D_GRADE=%s is not 0, 1"
+                                    " or T,G,S,L; the host's grade stands\n",
+                            gv);
+                } else if (!GradeOn) {
+                    fprintf(stderr, "pc-gpu3d: the world is not graded"
+                                    " (PC_GPU3D_GRADE=0)\n");
+                }
+            }
         }
         /* The geometry engine keeps its casters only for a shadow pass. */
         pc_gpu3d_casters(LightMode != 0);   /* the lamps need them too */
@@ -2064,6 +2335,23 @@ static int gl_texture(uint32_t texparam, uint32_t texpal)
     if (pc_gltex_convert(TexScratch, texparam, texpal) != 0) {
         return -1;
     }
+    if (FilterOn) {
+        /* A mip chain is a whole pass over the image, and the cache
+         * converts every image every frame: an image that came out the same
+         * as the one this slot already holds keeps its upload and its mips
+         * (measured: llvmpipe could not finish a 3,200-frame station run in
+         * five minutes regenerating them). */
+        uint32_t h = 2166136261u;
+        unsigned i, nt = pc_gltex_width(texparam) * pc_gltex_height(texparam);
+
+        for (i = 0; i < nt; i++) h = (h ^ TexScratch[i]) * 16777619u;
+        if (TexCache[slot].name != 0 && TexCache[slot].key == key
+            && TexCache[slot].pal == texpal && TexCache[slot].sum == h) {
+            TexCache[slot].gen = TexGen;
+            return slot;
+        }
+        TexCache[slot].sum = h;
+    }
     if (TexCache[slot].name == 0) {
         p_glGenTextures(1, &TexCache[slot].name);
     }
@@ -2072,10 +2360,17 @@ static int gl_texture(uint32_t texparam, uint32_t texpal)
     TexCache[slot].gen = TexGen;
     TexCache[slot].w = (int)pc_gltex_width(texparam);
     TexCache[slot].h = (int)pc_gltex_height(texparam);
+    if (FilterOn) {
+        pc_gltex_dilate(TexScratch, (unsigned)TexCache[slot].w,
+                        (unsigned)TexCache[slot].h, 4);
+    }
     p_glBindTexture(GL_TEXTURE_2D, TexCache[slot].name);
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, TexCache[slot].w,
                    TexCache[slot].h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                    TexScratch);
+    if (FilterOn) {
+        p_glGenerateMipmap(GL_TEXTURE_2D);
+    }
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     return slot;
@@ -2307,6 +2602,7 @@ static int gl_program_lit_up(void)
          * source because the map's size follows hd3d and the level moves
          * under a running game (PC_HD3D_DYNAMIC). */
         "uniform float uShTexel;\n"
+        "uniform float uCut;\n"
         "uniform int uShView;\n"
         "uniform vec3 uAmb;\n"
         "uniform vec3 uSunCol;\n"
@@ -2333,7 +2629,7 @@ static int gl_program_lit_up(void)
         "  float p5 = floor(vCol.a * 31.0 + 0.5);\n"
         "  float a5 = floor(((t5 + 1.0) * (p5 + 1.0) - 1.0) / 32.0"
         " + 0.001);\n"
-        "  if (a5 < 0.5) discard;\n"
+        "  if (a5 < 0.5 || t.a < uCut) discard;\n"
         "  float sh = 1.0;\n"
         "  if (uShOn == 1) {\n"
         "    vec4 sc = uSMat * vec4(vView, 1.0);\n"
@@ -2525,6 +2821,8 @@ static int gl_program_lit_up(void)
                       sv != NULL ? atoi(sv) : 0);
     }
     p_glUniform2f(UIdLit, 1.0f, 0.0f);
+    UCutLit = p_glGetUniformLocation(ProgLit, "uCut");
+    p_glUniform1f(UCutLit, 0.0f);
     return 0;
 }
 
@@ -4036,6 +4334,33 @@ static void gl_edge_colour(const PcGxRenderRegs *r, unsigned polyid,
     out[2] = (float)((blue << 2) | (blue >> 4)) / 255.0f;
 }
 
+/* This frame's grade (GradeOn): the host's, as the list was taken, or the
+ * fixed one for the eye; 0 when there is none or it would change nothing. */
+static int gl_grade_now(float g[4])
+{
+    int spoke = 0, host, i;
+
+    if (!GradeOn) {
+        return 0;
+    }
+    host = pc_gpu3d_render_grade(g, &spoke);
+    if (GradeFixed && (host || (!spoke && pc_gpu3d_scene_sunlit()))) {
+        memcpy(g, GradeFix, sizeof GradeFix);
+        host = 1;
+    }
+    if (!host) {
+        return 0;
+    }
+    for (i = 0; i < 4; i++) {
+        float d = g[i] - (i == 2 ? 1.0f : 0.0f);
+
+        if (d > 0.001f || d < -0.001f) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* The main pass's targets for this frame: the picture straight into
  * `final` when edge marking is off; into the scratch picture with the ID
  * plane beside it when on, gl_post() then writing `final`. The second
@@ -4057,9 +4382,12 @@ static void gl_target(int edge, unsigned final)
     }
 }
 
-/* The final pass (see gl_post_up): the picture, marked, into `final`.
- * Leaves PostFbo bound -- the landing reads whatever is bound. */
-static void gl_post(const PcGxRenderRegs *r, int reversed, unsigned final)
+/* The final pass (see gl_post_up): the picture, marked when the game
+ * marks (in a band `band` grid pixels wide), fogged the DS's way when
+ * `fog`, and graded when `grade` is not NULL, into `final`. Leaves PostFbo bound -- the
+ * landing reads whatever is bound. */
+static void gl_post(const PcGxRenderRegs *r, int reversed, unsigned final,
+                    int mark, const float *grade, int fog, float band)
 {
     static const float quad[] = { -1.f, -1.f, 1.f, -1.f, -1.f, 1.f,
                                   1.f, 1.f };
@@ -4084,6 +4412,35 @@ static void gl_post(const PcGxRenderRegs *r, int reversed, unsigned final)
     p_glUniform1f(UClearZ, reversed ? 0.0f : 1.0f);
     p_glUniform1i(UReversed, reversed);
     p_glUniform1f(UMix, (r->DispCnt & (1u << 4)) ? 17.0f / 32.0f : 1.0f);
+    p_glUniform1i(UMark, mark);
+    p_glUniform1i(UGradeOn, grade != NULL);
+    if (grade != NULL) {
+        p_glUniform4fv(UGrade, 1, grade);
+    }
+    p_glUniform1f(UBand, band);
+    p_glUniform1i(UFogOn, fog);
+    if (fog) {
+        int t[34];
+        unsigned k, c = r->FogColor;
+        unsigned red = (c << 1) & 0x3Eu, green = (c >> 4) & 0x3Eu;
+        unsigned blue = (c >> 9) & 0x3Eu, cz = r->ClearAttr2 & 0x7FFFu;
+
+        for (k = 0; k < 34u; k++) {
+            t[k] = r->FogDensityTable[k];
+        }
+        if (red) red++;
+        if (green) green++;
+        if (blue) blue++;
+        p_glUniform1iv(UFogT, 34, t);
+        p_glUniform1i(UFogOff, (int)r->FogOffset);
+        p_glUniform1i(UFogShift, (int)r->FogShift);
+        p_glUniform4f(UFogCol, (float)red, (float)green, (float)blue,
+                      (float)((c >> 16) & 0x1Fu));
+        p_glUniform1i(UFogAlpha, (r->DispCnt & (1u << 6)) != 0);
+        p_glUniform1i(UClearFog, (r->ClearAttr1 & (1u << 15)) != 0);
+        p_glUniform1i(UClearDs, (int)(cz * 0x200u + 0x1FFu));
+        p_glUniform1f(UPostWNear, (float)WNear);
+    }
     p_glDisable(GL_BLEND);
     /* Client-side: the frame's buffer is not this draw's. */
     p_glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -4612,8 +4969,9 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
 {
     const PcGxRenderRegs *r = pc_gpu3d_render_regs();
     int reversed = 0, haveMode = 0, textured, fill, drawn = 0;
-    int i, edge, lineBase;
+    int i, edge, mark, graded, dsfog, lineBase;
     unsigned final;
+    float grade[4];
     struct gl3d_batch *b;
     PC_BENCH_BEGIN(tdraw);
 
@@ -4651,10 +5009,6 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
                 fflush(stderr);
             }
         }
-    }
-    if (r->DispCnt & (1u << 7)) {
-        GlRefused[REF_FOG]++;
-        return -1;
     }
     if (r->DispCnt & (1u << 14)) {
         GlRefused[REF_CLEARIMG]++;
@@ -4735,7 +5089,7 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     for (i = 0; i < npolys; i++) {
         const PcGxPolygon *p = polys[i];
         int tex = -1, texW = 1, texH = 1;
-        uint8_t blend, depthWrite, depthEqual;
+        uint8_t blend, depthWrite, depthEqual, filt;
         unsigned n, k;
 
         if (p->Degenerate || p->NumVertices < 3) {
@@ -4780,12 +5134,35 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             GlRefused[REF_ROOM]++;
             return -1;
         }
+        filt = 0;
+        if (FilterOn && tex >= 0 && p->Lamp != 7) {
+            /* A sprite is a polygon whose corners share a view depth -- the
+             * same test gl_sprite() makes of a caster. Kind 7 is a body drawn
+             * as a shell instead of a card: its texels are the card's frame,
+             * so it stays exact the way the card would have. */
+            unsigned k;
+            int32_t z0 = p->Vertices[0] != NULL ? p->Vertices[0]->ViewPos[2] : 0;
+
+            filt = 0;
+            for (k = 1; k < n; k++) {
+                int32_t dz;
+
+                if (p->Vertices[k] == NULL) break;
+                dz = p->Vertices[k]->ViewPos[2] - z0;
+                if (dz > 205 || dz < -205) {
+                    filt = 1;           /* 0.05 units in 1/4096ths */
+                    break;
+                }
+            }
+        }
         if (BatchN == 0 || Batch[BatchN - 1].tex != tex
+            || Batch[BatchN - 1].filt != filt
             || Batch[BatchN - 1].texparam != p->TexParam
             || Batch[BatchN - 1].blend != blend
             || Batch[BatchN - 1].depthWrite != depthWrite
             || Batch[BatchN - 1].depthEqual != depthEqual
-            || Batch[BatchN - 1].polyid != (uint8_t)((p->Attr >> 24) & 0x3Fu)) {
+            || Batch[BatchN - 1].polyid != (uint8_t)((p->Attr >> 24) & 0x3Fu)
+            || Batch[BatchN - 1].fog != (uint8_t)((p->Attr >> 15) & 1u)) {
             if (BatchN >= GL3D_MAX_BATCH) {
                 GlRefused[REF_ROOM]++;
                 return -1;
@@ -4794,11 +5171,13 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             b->first = VertN;
             b->count = 0;
             b->tex = tex;
+            b->filt = filt;
             b->texparam = p->TexParam;
             b->blend = blend;
             b->depthWrite = depthWrite;
             b->depthEqual = depthEqual;
             b->polyid = (uint8_t)((p->Attr >> 24) & 0x3Fu);
+            b->fog = (uint8_t)((p->Attr >> 15) & 1u);
             b->ffirst = FillN;
             b->fcount = 0;
             b->bmin[0] = b->bmin[1] = b->bmin[2] = 1e30f;
@@ -4930,8 +5309,12 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     }
     final = KeptThis >= 0 ? KeepTex[KeptThis] : FboTex;
     /* Edge marking is a final pass over the drawn planes; a frame with
-     * nothing drawn marks nothing and is the clear, straight to `final`. */
-    edge = (r->DispCnt & (1u << 5)) != 0 && VertN > 0;
+     * nothing drawn marks nothing and is the clear, straight to `final`.
+     * The world's grade rides the same pass. */
+    mark = (r->DispCnt & (1u << 5)) != 0;
+    graded = gl_grade_now(grade);
+    dsfog = (r->DispCnt & (1u << 7)) != 0;
+    edge = (mark || graded || dsfog) && VertN > 0;
     gl_target(edge, final);
     gl_clear(r, reversed);
     if (edge) {
@@ -5007,7 +5390,8 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             p_glDepthMask(b->depthWrite);
             /* The ID plane: written by an opaque draw, kept through a
              * blended one (alpha 0 against ONE_MINUS_SRC_ALPHA). */
-            p_glUniform2f(uid, b->blend ? 1.0f : (float)b->polyid / 255.0f,
+            p_glUniform2f(uid, b->blend ? 1.0f
+                               : (float)(b->polyid | (b->fog << 6)) / 255.0f,
                           b->blend ? 0.0f : 1.0f);
 
             /* This batch's lamps, not the frame's (the box each one fills
@@ -5034,6 +5418,24 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
                                   (int)gl_wrap(pc_gltex_wrap_s(b->texparam)));
                 p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
                                   (int)gl_wrap(pc_gltex_wrap_t(b->texparam)));
+                if (FilterOn) {
+                    /* Set either way: one image serves a sprite and a wall
+                     * in the same frame. */
+                    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                      b->filt ? GL_LINEAR_MIPMAP_LINEAR
+                                              : GL_NEAREST);
+                    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+                                      b->filt ? GL_LINEAR : GL_NEAREST);
+                    if (FilterAniso > 1.0f) {
+                        p_glTexParameterf(GL_TEXTURE_2D,
+                                          GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                                          b->filt ? FilterAniso : 1.0f);
+                    }
+                    p_glUniform1f(LightMode != 0 ? UCutLit : UCut,
+                                  b->filt && !b->blend ? 0.5f : 0.0f);
+                    FilterBatches += b->filt;
+                    FilterSprites += !b->filt;
+                }
             }
 
             if (b->blend && LightMode != 0 && WaterOn && FrameWater
@@ -5119,7 +5521,17 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     }
     /* Last, the DS's own order: edge marking is a final pass. */
     if (edge) {
-        gl_post(r, reversed, final);
+        /* The band in grid pixels: the grid is 192 rows a DS screen. */
+        float band = OutlineW > 0.0f ? OutlineW * (float)RndH / 192.0f
+                                     : 1.0f;
+
+        if (band > 8.0f) band = 8.0f;
+        if (band < 1.0f) band = 1.0f;
+        gl_post(r, reversed, final, mark, graded ? grade : NULL, dsfog,
+                band);
+        GradeFrames += (unsigned long long)graded;
+        DsFogFrames += (unsigned long long)dsfog;
+        OutlineFrames += (unsigned long long)(mark && band != 1.0f);
     }
 
     {
@@ -5160,6 +5572,24 @@ static void gl_report(void)
         fprintf(stderr, " %s %llu", kRefusedName[i], GlRefused[i]);
     }
     fprintf(stderr, "\n");
+    if (FilterOn) {
+        fprintf(stderr, "pc-gpu3d-gl: textures filtered on %llu batch(es),"
+                        " %llu sprite batch(es) left nearest\n",
+                FilterBatches, FilterSprites);
+    }
+    if (DsFogFrames > 0) {
+        fprintf(stderr, "pc-gpu3d-gl: the game's own fog drawn on %llu of"
+                        " %llu frames\n", DsFogFrames, GlFrames);
+    }
+    if (OutlineW > 0.0f) {
+        fprintf(stderr, "pc-gpu3d-gl: outlines drawn at the scale's width on"
+                        " %llu of %llu frames\n", OutlineFrames, GlFrames);
+    }
+    if (GradeOn) {
+        fprintf(stderr, "pc-gpu3d-gl: the world was graded on %llu of %llu"
+                        " frames%s\n", GradeFrames, GlFrames,
+                GradeFixed ? " (fixed by PC_GPU3D_GRADE)" : "");
+    }
     if (pc_bench_on && GlFrames > 0) {
         fprintf(stderr, "pc-gpu3d-gl: a frame goes draw %.2f, read %.2f,"
                         " pack %.2f ms\n",

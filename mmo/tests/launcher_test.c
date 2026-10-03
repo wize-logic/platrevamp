@@ -171,9 +171,9 @@ static void check_defaults(void)
           "3D detail at HD, a named step and never auto, and viewport auto");
     CHECK(s.camera == MMO_LAUNCH_CAMERA,
           "the camera stands where it is fixed, not where a player put it");
-    CHECK(s.lamps == 1 && s.water == 1,
-          "the map's lamps and the water's sparkle are on, as the producer"
-          " draws them");
+    CHECK(s.lamps == 1 && s.water == 1 && s.grade == 1,
+          "the map's lamps, the water's sparkle and the season's colour are"
+          " on, as the producer draws them");
     CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
           strcmp(mmo_launch_field_hz_name(s.field_hz), "60") == 0 &&
           mmo_launch_field_hz_name(MMO_FIELD_HZ_N) == NULL,
@@ -326,6 +326,8 @@ static void check_config(void)
           "a config still carrying the retired pace row is kept");
     CHECK(mmo_launch_parse("pace fast\n", &b, err, sizeof err) == 0,
           "and its value is not checked either, the way `sound` was left");
+    CHECK(mmo_launch_parse("haze 1\n", &b, err, sizeof err) == 0,
+          "a config still carrying the retired haze row is kept");
     CHECK(mmo_launch_parse("lamps 0\n", &b, err, sizeof err) == 0 &&
           b.lamps == 0,
           "lamps 0 puts the night back the way the DS drew it");
@@ -355,6 +357,9 @@ static void check_config(void)
           " every well-formed number in this format does");
     CHECK(mmo_launch_parse("water sometimes\n", &b, err, sizeof err) == -1,
           "while one that is not a number at all is still a typo");
+    CHECK(mmo_launch_parse("view-depth 7\n", &b, err, sizeof err) == 0 &&
+              b.view_depth == 6,
+          "a view-depth that is not 8 is the DS's six");
     CHECK(mmo_launch_parse("field-hz 30\n", &b, err, sizeof err) == 0 &&
           b.field_hz == MMO_FIELD_HZ_30,
           "field-hz 30 puts the overworld back on the console's two waits");
@@ -773,6 +778,20 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "1") == 0, "the lamps are stated too");
     v = env_of(&p, "PC_GPU3D_WATER");
     CHECK(v != NULL && strcmp(v, "1") == 0, "and the water");
+    v = env_of(&p, "PC_GPU3D_GRADE");
+    CHECK(v != NULL && strcmp(v, "1") == 0, "and the season's colour");
+    v = env_of(&p, "PC_VIEW_DEPTH");
+    CHECK(v != NULL && strcmp(v, "8") == 0,
+          "and the 2D engine's fades and blends at eight bits");
+    v = env_of(&p, "PC_GPU3D_FILTER");
+    CHECK(v != NULL && strcmp(v, "world") == 0,
+          "and the world's textures filtered");
+    v = env_of(&p, "PC_GPU3D_OUTLINE");
+    CHECK(v != NULL && strcmp(v, "1") == 0,
+          "and the game's outlines at the DS's width");
+    v = env_of(&p, "PC_VIEW_2D");
+    CHECK(v != NULL && strcmp(v, "smooth") == 0,
+          "and the 2D layer by its own edges at an internal resolution");
     {
         int light_was = s.light;
 
@@ -1409,9 +1428,12 @@ static void check_menu_keys(void)
                      "OFF (DS LIGHTING)") == 0 &&
               strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_WATER, scratch,
                                            sizeof scratch),
+                     "OFF (DS LIGHTING)") == 0 &&
+              strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_GRADE, scratch,
+                                           sizeof scratch),
                      "OFF (DS LIGHTING)") == 0,
-              "and both read OFF at the DS's lighting, which is what they"
-              " draw there whatever they hold");
+              "and all three read OFF at the DS's lighting, which is what"
+              " they draw there whatever they hold");
         s.light = light_was;
     }
 

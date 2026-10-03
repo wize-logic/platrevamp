@@ -2158,6 +2158,8 @@ unsigned long long pc_gpu3d_render_ns(void)
     return sRenderNs;
 }
 
+static void grade_latch(void);   /* pc_gpu3d_grade, below */
+
 void pc_gpu3d_vblank(void)
 {
     int rendering;
@@ -2210,6 +2212,7 @@ void pc_gpu3d_vblank(void)
         gx.render_anchor[2] = gx.anchor[2];
         gx.render_anchor_set = gx.anchor_set;
         memcpy(gx.render_anchor_mtx, gx.anchor_mtx, sizeof gx.render_anchor_mtx);
+        grade_latch();
     }
     {
         /* HOW OFTEN THE LIST IS NEW. A frame with no flush redraws the old
@@ -2373,6 +2376,32 @@ void pc_gpu3d_scene(int sunlit)
 int pc_gpu3d_scene_sunlit(void)
 {
     return scene_sunlit;
+}
+
+/* Outside gx for the same reason as the scene: the host says it once a
+ * frame and a reset between must not lose it. Taken at the swap. */
+static float grade_now[4], grade_render[4];
+static int grade_now_on, grade_render_on, grade_spoke;
+
+void pc_gpu3d_grade(const float g[4])
+{
+    grade_spoke = 1;
+    grade_now_on = g != NULL;
+    if (g != NULL) memcpy(grade_now, g, sizeof grade_now);
+}
+
+static void grade_latch(void)
+{
+    grade_render_on = grade_now_on;
+    memcpy(grade_render, grade_now, sizeof grade_render);
+}
+
+int pc_gpu3d_render_grade(float out[4], int *spoke)
+{
+    if (spoke != NULL) *spoke = grade_spoke;
+    if (!grade_render_on) return 0;
+    memcpy(out, grade_render, sizeof grade_render);
+    return 1;
 }
 
 uint32_t pc_gpu3d_num_polygons(void) { return gx.num_polygons; }

@@ -19,6 +19,11 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "LIGHTING",     MMO_LAUNCH_ROW_CHOICE },
     { "LAMPS",        MMO_LAUNCH_ROW_CHOICE },
     { "WATER",        MMO_LAUNCH_ROW_CHOICE },
+    { "SEASONS",      MMO_LAUNCH_ROW_CHOICE },
+    { "FADES",        MMO_LAUNCH_ROW_CHOICE },
+    { "TEXT",         MMO_LAUNCH_ROW_CHOICE },
+    { "TEXTURES",     MMO_LAUNCH_ROW_CHOICE },
+    { "OUTLINES",     MMO_LAUNCH_ROW_CHOICE },
     { "SCALE",        MMO_LAUNCH_ROW_CHOICE },
     { "VIEWPORT",     MMO_LAUNCH_ROW_CHOICE },
     { "LAYOUT",       MMO_LAUNCH_ROW_CHOICE },
@@ -114,6 +119,13 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
         break;
     case MMO_LAUNCH_R_LAMPS:      s->lamps = !s->lamps; break;
     case MMO_LAUNCH_R_WATER:      s->water = !s->water; break;
+    case MMO_LAUNCH_R_GRADE:      s->grade = !s->grade; break;
+    case MMO_LAUNCH_R_DEPTH:
+        s->view_depth = s->view_depth == 8 ? 6 : 8;
+        break;
+    case MMO_LAUNCH_R_SMOOTH2D:   s->smooth_2d = !s->smooth_2d; break;
+    case MMO_LAUNCH_R_FILTER3D:   s->filter_world = !s->filter_world; break;
+    case MMO_LAUNCH_R_OUTLINES:   s->outlines_ds = !s->outlines_ds; break;
     case MMO_LAUNCH_R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
     case MMO_LAUNCH_R_AUDIO:      s->audio = !s->audio; break;
     case MMO_LAUNCH_R_DISCORD:    s->discord = !s->discord; break;
@@ -170,8 +182,8 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_LIGHT:
         return s->light == MMO_LIGHT_FULL ? "PER PIXEL + SHADOWS"
              : s->light == MMO_LIGHT_SOFT ? "PER PIXEL" : "DS (VANILLA)";
-    /* Both read OFF at vanilla whatever they hold, because that is what
-     * they draw there: the producer that draws them is not the one the
+    /* All three read OFF at vanilla whatever they hold, because that is
+     * what they draw there: the producer that draws them is not the one the
      * row above asked for. */
     case MMO_LAUNCH_R_LAMPS:
         return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
@@ -179,6 +191,19 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_WATER:
         return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
              : s->water ? "ON" : "OFF";
+    case MMO_LAUNCH_R_GRADE:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->grade ? "ON" : "OFF";
+    case MMO_LAUNCH_R_DEPTH:
+        return s->view_depth == 8 ? "SMOOTH" : "DS (SIXTEEN STEPS)";
+    case MMO_LAUNCH_R_SMOOTH2D:
+        return s->smooth_2d ? "SMOOTH" : "BLOCKS";
+    case MMO_LAUNCH_R_FILTER3D:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->filter_world ? "SMOOTH" : "DS";
+    case MMO_LAUNCH_R_OUTLINES:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->outlines_ds ? "DS WIDTH" : "ONE PIXEL";
     case MMO_LAUNCH_R_SCALE:
         if (s->scale == MMO_LAUNCH_SCALE_AUTO) return "AUTO";
         snprintf(scratch, cap, "%dX", s->scale);

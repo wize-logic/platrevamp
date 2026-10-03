@@ -192,8 +192,8 @@ SERVER_SETTABLE   ?= 1
 SERVER_ROOT_KEY   ?= 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
 
 # DEV_FEATURES is the other seam. A release is a Sinnoh client: the screens
-# that belong to the ported regions -- travel between PCs, HeartGold's
-# Pokegear, the Johto and Kanto card -- are in the working build for the
+# that belong to the ported regions -- HeartGold's Pokegear and the Johto
+# and Kanto card -- are in the working build for the
 # people porting them and in no release. 1 here, 0 under RELEASE=1 (which is
 # what mmo/dist.sh builds), and then the window has no button for them and
 # the guest refuses their command; nothing at run time turns them back on.

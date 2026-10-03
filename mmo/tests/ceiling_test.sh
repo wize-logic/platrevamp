@@ -2,7 +2,7 @@
 # ceiling_test.sh — every ceiling this build raised above the engine's own, and
 # what the build does when one is taken away again.
 #
-# The other fused-build checks defend a behaviour: twelve players stand on a map
+# The other fused-build checks defend a behaviour: a crowd stands on a map
 # (crowd_test.sh), the field's memory holds across map changes (heap_test.sh), a
 # sixteen-glyph name survives a round trip (name_test.sh). This one defends the
 # raises themselves, and it exists because those checks turned out not to.
@@ -19,6 +19,13 @@
 # Whether the raises are needed by a real crowd on the busiest maps is a live
 # session's question — 14.1.
 #
+# SUPERSEDED FOR THE CROWD, 2026-10-02: they are load-bearing past twelve. A
+# sweep of the forty busiest maps with 24 and 48 synthetic players crashed at
+# the engine's 160 system tasks and asserted at 80 objects and 88 animation
+# managers; at 160, 200 and 512 tasks sixty-four stood on all forty clean
+# (mods/platrevamp/src/platrevamp_crowd.c has the table). The paragraph above stays
+# true of a crowd of twelve.
+#
 # What is available is the value the engine was actually built with, said by the
 # code that builds it, plus the wall itself:
 #
@@ -30,7 +37,8 @@
 #      hook is not quietly adding room everywhere;
 #   3. the object table is read back through MapObjectMan_GetMaxObjects, the
 #      engine's own accessor over the table it built — 64 here would mean our
-#      number never reached it;
+#      number never reached it -- and the animation list and the main loop's
+#      system tasks are what the field and the system asked for;
 #   4. a starved field heap stops the process on the heap trap rather than
 #      corrupting: FIELD1 and FIELD2 each shrunk past what a map load needs, and
 #      each must say "a heap is full" and abort. This is the one trap in
@@ -38,7 +46,7 @@
 #      texture check in crowd_test.sh accepts whichever of the three catches it.
 #
 # Not covered here and covered elsewhere: the crowd number itself is
-# crowd_test.sh (twelve requested, twelve live — the cull refuses past
+# crowd_test.sh (sixty-four requested, sixty-four live — the glue refuses past
 # PLATREVAMP_ENTITY_NETID_CEIL, so lowering it fails there), the name width is
 # name_test.sh, and APPLICATION's raise and its clamp are heap_test.sh.
 #
@@ -60,8 +68,9 @@ SETTLE="$ENGINE/pc/replays/lab-settle.txt"
 # without lowering it here is what this check is for.
 FIELD1_EXTRA=$((0x14000))
 FIELD2_EXTRA=$((0x4000))
-MAP_OBJECTS=80
-OVERWORLD_ANIMS=88
+MAP_OBJECTS=160
+OVERWORLD_ANIMS=200
+MAIN_TASKS=512
 
 if [ ! -x "$FUSED" ]; then
     echo "ceiling: SKIP (no fused build: run \`make -C mmo fused\`)"
@@ -150,6 +159,13 @@ if [ "$anims" = "$OVERWORLD_ANIMS" ]; then
     ok "the field asks for $OVERWORLD_ANIMS animation managers, not the engine's 80"
 else
     bad "the field asks for $OVERWORLD_ANIMS animation managers, not the engine's 80 (it asks ${anims:-nothing it said})"
+fi
+
+tasks=$(echo "$pools" | sed -n 's/.*tasks \([0-9]*\) asked.*/\1/p')
+if [ "$tasks" = "$MAIN_TASKS" ]; then
+    ok "the main loop was built for $MAIN_TASKS system tasks, not the engine's 160"
+else
+    bad "the main loop was built for $MAIN_TASKS system tasks, not the engine's 160 (it says ${tasks:-nothing})"
 fi
 
 echo "a field heap with no room stops the run instead of corrupting:"

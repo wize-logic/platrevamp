@@ -14,7 +14,36 @@
      if (MapObjectMan_IsDrawInitialized(mapObjMan) == TRUE) {
          sub_02062B7C(mapObj);
      }
-@@ -1156,13 +1156,36 @@
+@@ -436,10 +441,27 @@
+     MapObject *mapObj;
+ 
+     while (MapObjectMan_FindObjectWithStatus(mapObjMan, &mapObj, &v0, MAP_OBJ_STATUS_0)) {
++        /* PlatRevamp: the save holds 64 objects and a crowd is more than that.
++         * Another player and the Pokemon walking behind them are the server's,
++         * re-sent after every reload (the glue deletes any that come back), so
++         * their local-id bands are not saved; and nothing is written past the
++         * array, which a map's own objects plus a crowd used to run off the end
++         * of. mods/platrevamp/src/platrevamp_boot.c names the bands. */
++        {
++            u32 localID = MapObject_GetLocalID(mapObj);
++
++            if ((localID >= 0x100 && localID < 0x200)
++                || (localID >= 0x400 && localID < 0x500)) {
++                continue;
++            }
++        }
++        if (param3 <= 0) {
++            GF_ASSERT(FALSE);
++            break;
++        }
+         MapObject_Save(fieldSystem, mapObj, mapObjSave);
+         mapObjSave++;
+         param3--;
+-        GF_ASSERT(param3 > 0);
+     }
+ 
+     if (param3) {
+@@ -1157,13 +1179,36 @@
      return mapObj->status;
  }
  
@@ -51,7 +80,7 @@
      mapObj->status &= ~flag;
  }
  
-@@ -2403,6 +2408,27 @@
+@@ -2403,6 +2448,27 @@
          v0++;
      } while (v0->unk_00 != 0xffff);
  
@@ -79,7 +108,7 @@
      /* Cooked billboard person: clone youngster's renderer. The four
       * overlay005 tables are sentinel lists, not sized by the enum. */
      if (pc_modfs_billboard_nsbtx((int)param0) >= 0) {
-@@ -2478,6 +2478,37 @@
+@@ -2493,6 +2559,37 @@
  
  void MapObject_SwitchMovementType(MapObject *mapObj, u32 movementType)
  {

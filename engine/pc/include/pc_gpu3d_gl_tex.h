@@ -85,4 +85,16 @@ uint32_t pc_gltex_texel(uint32_t texparam, uint32_t texpal, int si, int ti);
  */
 int pc_gltex_convert(uint32_t *out, uint32_t texparam, uint32_t texpal);
 
+/*
+ * Give every fully transparent texel of a converted image the colour of the
+ * nearest opaque one, alpha left at zero. Nothing a DS draws changes -- an
+ * alpha-zero texel is never drawn -- but a texture sampled BILINEARLY reads
+ * the transparent texels' colour into the edge of every cutout, and the
+ * converter leaves them black or the palette's key colour: the halo every
+ * emulator that turns on filtering is known for. Spreads up to `reach`
+ * texels from the opaque edge; past that a transparent texel is too far
+ * from anything to be sampled beside it.
+ */
+void pc_gltex_dilate(uint32_t *rgba, unsigned w, unsigned h, int reach);
+
 #endif /* POKEPLATINUM_PC_GPU3D_GL_TEX_H */

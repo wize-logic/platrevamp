@@ -1549,10 +1549,12 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    /* 460, not the 520 this was while it carried a pacing row: the frame
-     * shrank with the content it lost, rather than leaving a hand's width
-     * of nothing between Fullscreen and Back. */
-    float ww = 560.0f, wh = 460.0f;
+    /* 492: the 460 this was after it lost its pacing row (the frame shrank
+     * with the content, rather than leaving a hand's width of nothing
+     * between Fullscreen and Back), one row more for the season's colour
+     * under the lighting's other two switches, and one for the textures
+     * with the outlines beside them. */
+    float ww = 560.0f, wh = 524.0f;
     float wx, wy, y, lx, fx, fw, half;
     int rs, hd;
     Rectangle panel;
@@ -1622,11 +1624,11 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, light_opts, &s->light);
     y += 32;
     /*
-     * The two the lit producer draws, on the row under the one that turns
+     * The three the lit producer draws, on the rows under the one that turns
      * it on, and greyed at vanilla because that is where they draw
-     * nothing. A player comparing a lamp's pool or the water's sparkle
-     * against the DS's own picture does it here rather than with an
-     * environment variable.
+     * nothing. A player comparing a lamp's pool, the water's sparkle or the
+     * season's colour against the DS's own picture does it here rather than
+     * with an environment variable.
      */
     {
         int lit = s->light != MMO_LIGHT_VANILLA;
@@ -1642,20 +1644,48 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
          */
         bool lamps = lit && s->lamps != 0;
         bool water = lit && s->water != 0;
+        bool grade = lit && s->grade != 0;
 
         if (!lit)
             GuiDisable();
         GuiCheckBox((Rectangle){ fx, y + 2, 22, 22 }, "Lamps at night", &lamps);
         GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 },
                     "Water", &water);
+        GuiCheckBox((Rectangle){ fx, y + 34, 22, 22 }, "Seasons", &grade);
+        {
+            bool filt = lit && s->filter_world != 0;
+
+            GuiCheckBox((Rectangle){ fx, y + 66, 22, 22 }, "Smooth textures",
+                        &filt);
+            if (lit)
+                s->filter_world = filt;
+        }
+        {
+            bool ol = lit && s->outlines_ds != 0;
+
+            GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 66, 22, 22 },
+                        "Outlines at the DS's width", &ol);
+            if (lit)
+                s->outlines_ds = ol;
+        }
         if (!lit)
             GuiEnable();
         if (lit) {
             s->lamps = lamps;
             s->water = water;
+            s->grade = grade;
         }
     }
-    y += 32;
+    /* Beside them and never greyed: the 2D engine's fades and blends at
+     * eight bits do not depend on the lighting (PC_VIEW_DEPTH). */
+    {
+        bool smooth = s->view_depth == 8;
+
+        GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 34, 22, 22 },
+                    "Smooth fades", &smooth);
+        s->view_depth = smooth ? 8 : 6;
+    }
+    y += 96;
 
     /*
      * And whether the game may take the level above away again. It can:
@@ -1672,6 +1702,16 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         GuiCheckBox((Rectangle){ fx, y + 2, 22, 22 },
                     "Lower it for a heavy scene", &dyn);
         s->hd3d_dynamic = dyn;
+    }
+    /* Beside it because it is the same question asked of the 2D layer: at
+     * an internal resolution above one, text and menus filled by their own
+     * edges instead of copied in blocks (PC_VIEW_2D). */
+    {
+        bool smooth = s->smooth_2d != 0;
+
+        GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 },
+                    "Smooth text", &smooth);
+        s->smooth_2d = smooth;
     }
     y += 32;
 

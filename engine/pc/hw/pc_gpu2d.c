@@ -423,11 +423,78 @@ static inline void draw_pixel(uint32_t *dst, uint16_t color, uint32_t flag) {
     *dst = rgb15to18(color) | flag;
 }
 
+/*
+ * EIGHT BITS TO THE GLASS (PC_VIEW_DEPTH=8). The DS composes in six bits a
+ * channel and every effect that divides -- an alpha blend, a brightness
+ * effect, the MASTER_BRIGHT fade -- truncates its result back to six, so a
+ * fade is sixteen steps of 4 levels each on the way to an 8-bit screen and a
+ * dimmed gradient bands. With the toggle on, those effects keep two more
+ * bits: the six-bit integer stays in bits 0-5 of the lane, exactly what the
+ * hardware would have produced, and a quarter-step fraction goes in bits 6-7,
+ * which no lane ever used. Everything that masks a lane with 0x3F -- the
+ * capture unit, the next effect's input -- still sees the DS's value, and
+ * only the fade and the expansion at the very end read the fraction. A
+ * pixel no effect touched has no fraction and expands exactly as it always
+ * did. Off by default; with it off nothing here runs and every digest holds.
+ * Keep mode's combine shader (pc_gpu3d_combine.h) draws six bits whatever
+ * this says.
+ */
+static int Depth8;
+
+/* The fade task's hint (pc_gpu2d_fade_hint), and what this frame took of
+ * it: set during the game's frame, latched at the start of the render that
+ * shows it. */
+static int FadeHint[2], FadeHintWritten[2], FadeHintGen[2] = { -1, -1 };
+static int FadeNow[2], FadeNowWritten[2], FadeNowOn[2];
+static int RenderGen;
+
+void pc_gpu2d_fade_hint(int engine, int written, int shown) {
+    if (engine < 0 || engine > 1) return;
+    if (shown > 2048) shown = 2048;
+    if (shown < -2048) shown = -2048;
+    FadeHint[engine] = shown;
+    FadeHintWritten[engine] = written;
+    FadeHintGen[engine] = RenderGen;
+}
+
+/* A quarter-step count (0..255, 252 being 63.0) as a lane: the integer in
+ * bits 0-5, the fraction in 6-7. */
+static inline uint32_t lane_q(uint32_t q) {
+    if (q > 255u) q = 255u;
+    return (q >> 2) | ((q & 3u) << 6);
+}
+
+static inline uint32_t lane_quarters(uint32_t lane) {
+    return ((lane & 0x3Fu) << 2) | ((lane >> 6) & 3u);
+}
+
 /* Six bits per channel out to eight, replicating the top two bits -- the same
  * expansion melonDS's ExpandColor does, so a comparison against it is exact
  * rather than within a rounding step. */
+static inline uint32_t expand6(uint32_t v) {
+    return (v << 2) | (v >> 4);
+}
+
+/* A lane with a fraction lands between its integer's expansion and the
+ * next one's, so the integer steps are exactly the DS's. */
+static inline uint32_t expand_lane(uint32_t lane) {
+    uint32_t v = lane & 0x3Fu, f = (lane >> 6) & 3u, e0;
+
+    e0 = expand6(v);
+    if (f == 0u || v == 63u) return e0;
+    return e0 + (((expand6(v + 1u) - e0) * f + 2u) >> 2);
+}
+
 static inline uint32_t expand(uint32_t c) {
-    uint32_t r = c & 0x3F, g = (c >> 8) & 0x3F, b = (c >> 16) & 0x3F;
+    uint32_t r, g, b;
+
+    if (Depth8) {
+        r = expand_lane(c & 0xFFu);
+        g = expand_lane((c >> 8) & 0xFFu);
+        b = expand_lane((c >> 16) & 0xFFu);
+        return (r << 16) | (g << 8) | b;
+    }
+    r = c & 0x3F, g = (c >> 8) & 0x3F, b = (c >> 16) & 0x3F;
     r = (r << 2) | (r >> 4);
     g = (g << 2) | (g >> 4);
     b = (b << 2) | (b >> 4);
@@ -515,6 +582,51 @@ static void calculate_window_mask(struct engine *e) {
  * Getting one of them wrong is a one-step error on half the inputs, which is
  * exactly what a pixel-for-pixel sweep can see and a screenshot cannot.
  */
+/* The four effects in quarter steps: the same sums, divided four times
+ * less. Inputs are layer pixels, so their lanes are whole six-bit values. */
+static uint32_t color_blend4_wide(uint32_t v1, uint32_t v2, uint32_t eva,
+                                  uint32_t evb) {
+    uint32_t out = 0xFF000000u;
+    int sh;
+
+    if (eva > 16u) eva = 16u;
+    if (evb > 16u) evb = 16u;
+    for (sh = 0; sh < 24; sh += 8) {
+        uint32_t x = ((v1 >> sh) & 0x3Fu) * eva + ((v2 >> sh) & 0x3Fu) * evb;
+
+        out |= lane_q((x + 2u) >> 2) << sh;
+    }
+    return out;
+}
+
+static uint32_t color_bright_wide(uint32_t v, uint32_t factor, int up) {
+    uint32_t out = 0xFF000000u;
+    int sh;
+
+    if (factor > 16u) factor = 16u;
+    for (sh = 0; sh < 24; sh += 8) {
+        uint32_t c = (v >> sh) & 0x3Fu;
+        uint32_t x = up ? c * 16u + (63u - c) * factor : c * 16u - c * factor;
+
+        out |= lane_q((x + 2u) >> 2) << sh;
+    }
+    return out;
+}
+
+static uint32_t color_blend5_wide(uint32_t val1, uint32_t val2) {
+    uint32_t eva = ((val1 >> 24) & 0x1Fu) + 1u, evb = 32u - eva;
+    uint32_t out = 0xFF000000u;
+    int sh;
+
+    if (eva == 32u) return val1;
+    for (sh = 0; sh < 24; sh += 8) {
+        uint32_t x = ((val1 >> sh) & 0x3Fu) * eva + ((val2 >> sh) & 0x3Fu) * evb;
+
+        out |= lane_q((x + 4u) >> 3) << sh;
+    }
+    return out;
+}
+
 static uint32_t color_blend4(uint32_t v1, uint32_t v2, uint32_t eva,
                              uint32_t evb) {
     uint32_t r =  (((v1 & 0x00003Fu) * eva) + ((v2 & 0x00003Fu) * evb)
@@ -628,6 +740,15 @@ static uint32_t color_composite_at(uint32_t blendcnt, uint32_t e_eva,
         }
     }
 
+    if (Depth8) {
+        switch (coloreffect) {
+        case 0: return val1;
+        case 1: return color_blend4_wide(val1, val2, eva, evb);
+        case 2: return color_bright_wide(val1, e_evy, 1);
+        case 3: return color_bright_wide(val1, e_evy, 0);
+        default: return color_blend5_wide(val1, val2);
+        }
+    }
     switch (coloreffect) {
     case 0: return val1;
     case 1: return color_blend4(val1, val2, eva, evb);
@@ -2347,9 +2468,59 @@ static void engine_set_line(struct engine *e, uint32_t line) {
  * to white covers everything. Mode 3 does nothing, which is melonDS's reading
  * and the sweep's `master-bright-mode3` config is what holds it.
  */
+/* With depth 8, MASTER_BRIGHT in 1/128ths: the fade task's own value when
+ * this frame has one that the register agrees with -- the game truncated it
+ * to the integer the register holds -- else the register's. Returns the
+ * signed brightness (-2048..2048), 0 for none or for a mode the fade does
+ * not use. */
+static int fade_q7(int engine, uint16_t reg) {
+    uint32_t mode = (uint32_t)reg >> 14, factor = reg & 0x1Fu;
+    int whole = mode == 1 ? (int)factor : mode == 2 ? -(int)factor : 0;
+
+    if (factor > 16u) whole = whole > 0 ? 16 : -16;
+    if (mode == 3) return 0;
+    if (engine >= 0 && FadeNowOn[engine]
+        && FadeNowWritten[engine] / 128 == whole)
+        return FadeNow[engine];
+    return whole * 128;
+}
+
+/* MASTER_BRIGHT at quarter steps, by a brightness in 1/128ths. */
+static uint32_t master_bright_q7(uint32_t c, int q7) {
+    uint32_t out = c & 0xFF000000u, f;
+    int sh;
+
+    if (q7 == 0) return c;
+    f = (uint32_t)(q7 < 0 ? -q7 : q7);
+    for (sh = 0; sh < 24; sh += 8) {
+        uint32_t q = lane_quarters((c >> sh) & 0xFFu);
+
+        if (q7 > 0) q += ((252u - q) * f + 1024u) >> 11;
+        else        q -= (q * f + 1024u) >> 11;
+        out |= lane_q(q) << sh;
+    }
+    return out;
+}
+
 static uint32_t master_bright(uint32_t c, uint16_t reg) {
     uint32_t mode = (uint32_t)reg >> 14, factor = reg & 0x1Fu;
     uint32_t r = c & 0x3F, g = (c >> 8) & 0x3F, b = (c >> 16) & 0x3F;
+
+    if (Depth8 && (mode == 1 || mode == 2)) {
+        /* In quarter steps, from whatever fraction an effect left. */
+        uint32_t out = c & 0xFF000000u;
+        int sh;
+
+        if (factor > 16) factor = 16;
+        for (sh = 0; sh < 24; sh += 8) {
+            uint32_t q = lane_quarters((c >> sh) & 0xFFu);
+
+            if (mode == 1) q += ((252u - q) * factor + 8u) >> 4;
+            else           q -= (q * factor + 8u) >> 4;
+            out |= lane_q(q) << sh;
+        }
+        return out;
+    }
 
     if (factor > 16) factor = 16;
     if (mode == 1) {
@@ -2377,6 +2548,11 @@ static uint32_t master_bright(uint32_t c, uint16_t reg) {
  * would drift from the panel the first time either rule changed.
  */
 uint32_t pc_gpu2d_present_px(uint32_t bgr6, uint16_t master_bright_reg) {
+    /* Everything that comes through here is engine A's: the 3D layer and its
+     * margins exist only there. */
+    if (Depth8)
+        return expand(master_bright_q7(bgr6 & 0x00FFFFFFu,
+                                       fade_q7(0, master_bright_reg)));
     return expand(master_bright(bgr6 & 0x00FFFFFFu, master_bright_reg));
 }
 
@@ -2694,6 +2870,38 @@ void pc_gpu2d_render(uint64_t frame) {
      */
     armrec_vram_touch();
 
+    /* The fade task's hint for the frame this render shows -- set since the
+     * last render, or the one before: a screen whose game loop ticks at
+     * thirty is rendered twice a tick, and a hint good for one of the two
+     * dropped the other back to the register's step (measured on the
+     * intro's fade, every odd frame). */
+    for (n = 0; n < 2; n++) {
+        FadeNowOn[n] = FadeHintGen[n] >= RenderGen - 1;
+        FadeNow[n] = FadeHint[n];
+        FadeNowWritten[n] = FadeHintWritten[n];
+    }
+    RenderGen++;
+
+    /* PC_VIEW_DEPTH=8, read here where there is one thread. */
+    {
+        static int said = -1;
+
+        if (said < 0) {
+            const char *d = getenv("PC_VIEW_DEPTH");
+
+            Depth8 = d != NULL && atoi(d) == 8;
+            said = Depth8;
+            if (Depth8) {
+                fprintf(stderr, "pc-gpu2d: blends, brightness and fades keep"
+                                " eight bits a channel to the screen"
+                                " (PC_VIEW_DEPTH=8)\n");
+            } else if (d != NULL && d[0] != '\0' && atoi(d) != 6) {
+                fprintf(stderr, "pc-gpu2d: PC_VIEW_DEPTH=%s is not 6 or 8;"
+                                " composing six bits\n", d);
+            }
+        }
+    }
+
     /* The mosaic table builds itself on first use, and a band of scanlines
      * may be composed on another thread -- so it is built here, where there
      * is only one. Idempotent and a few thousand bytes. */
@@ -2773,8 +2981,16 @@ void pc_gpu2d_render(uint64_t frame) {
             }
             {
                 uint16_t mb = io16((n ? IO_B : IO_A) + 0x06Cu);
-                for (i = 0; i < PC_VIDEO_PIXELS; i++)
-                    out[n][i] = master_bright(out[n][i], mb);
+
+                if (Depth8) {
+                    int q7 = fade_q7(n, mb);
+
+                    for (i = 0; i < PC_VIDEO_PIXELS; i++)
+                        out[n][i] = master_bright_q7(out[n][i], q7);
+                } else {
+                    for (i = 0; i < PC_VIDEO_PIXELS; i++)
+                        out[n][i] = master_bright(out[n][i], mb);
+                }
             }
         }
     }

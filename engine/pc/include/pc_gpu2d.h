@@ -84,6 +84,21 @@ void pc_gpu2d_render(uint64_t frame);
 uint32_t pc_gpu2d_present_px(uint32_t bgr6, uint16_t master_bright_reg);
 
 /*
+ * The brightness a screen fade means this frame, finer than the register can
+ * say. The game's fade task (src/screen_fade_funcs.c) keeps its brightness in
+ * 1/128ths and writes only the integer to MASTER_BRIGHT, holding each step
+ * for framesPerStep frames; the port's patch there calls this every frame
+ * with that value leaned toward the next step's, so each written value lands
+ * on exactly the frame the game writes it and the fade lasts as long as it
+ * did. `engine` is 0 for the main engine (GX_), 1 for the sub (GXS_);
+ * brightness is the register's -16..16 times 128: `written` the value the
+ * task last truncated into the register, `shown` the one to draw. Used only
+ * with PC_VIEW_DEPTH=8, and only on a frame whose register still holds
+ * `written`'s integer -- anything else that writes the register wins.
+ */
+void pc_gpu2d_fade_hint(int engine, int written, int shown);
+
+/*
  * The high-resolution 3D path's way in -- pc/src/pc_view.c's compose.
  *
  * pc_gpu2d_set_hd() arms the recording: at a scale above 1 this engine writes

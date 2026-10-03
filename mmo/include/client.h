@@ -2728,6 +2728,11 @@ void platrevamp_client_reset_entities(platrevamp_client *c);
  * map change) still gets an avatar and a nameplate. */
 int platrevamp_client_live_entities(const platrevamp_client *c, platrevamp_event *out, int max_out);
 
+/* How many other players the client is tracking on this map, drawn or not:
+ * past the visible number only the nearest are drawn, and this still counts
+ * the rest. */
+int platrevamp_client_peer_count(const platrevamp_client *c);
+
 #define PLATREVAMP_CHAT_LOG 16
 
 /* The last lines the server delivered, oldest first. Returns the count

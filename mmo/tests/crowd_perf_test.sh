@@ -1,7 +1,7 @@
 #!/bin/sh
-# crowd_perf_test.sh — twelve remotes at native are not a slideshow.
+# crowd_perf_test.sh — forty-eight remotes at native are not a slideshow.
 #
-# The overworld holds twelve other players (crowd_test.sh). This is the
+# The overworld draws forty-eight other players (entity.h). This is the
 # check that that ceiling still leaves the field faster than realtime:
 # Twinleaf Town, native, unpaced, PC_BENCH. --hd3d 2 is the launcher
 # default; the 2026-08-19 outdoor cost is filed on ENGINE_LIMITS.md
@@ -9,8 +9,8 @@
 #
 # The static half re-reads the decision and the instrument out of
 # ENGINE_LIMITS.md and the engine bench. The live half mints a Twinleaf
-# Town save, continues it with PLATREVAMP_FAKE_CROWD=12, and requires the
-# unpaced rate at or above 60 fps with all twelve live.
+# Town save, continues it with PLATREVAMP_FAKE_CROWD=48, and requires the
+# unpaced rate at or above 60 fps with all forty-eight live.
 #
 # SKIPs the engine-source half without a checkout, the live half without
 # a fused build, a ROM, or the lab settle script. The page half never
@@ -36,7 +36,7 @@ fail=0
 ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; echo "       $2"; fail=1; }
 
-echo "twelve remotes at native are not a slideshow:"
+echo "forty-eight remotes at native are not a slideshow:"
 
 flat=$(tr '\n' ' ' < "$LIMITS" | tr -s ' ')
 says() {
@@ -47,9 +47,9 @@ says() {
     fi
 }
 
-says "the page still files twelve remotes as not a slideshow" "not a slideshow"
+says "the page still files forty-eight remotes as not a slideshow" "not a slideshow"
 says "the page still names PC_BENCH as the instrument" "PC_BENCH"
-says "the page still keeps twelve visible remotes" "Keep **twelve visible remotes**"
+says "the page still keeps forty-eight visible remotes" "Keep **forty-eight visible remotes**"
 says "the page still names HD 1 as the default" "Default HD is 1"
 says "the page still files HD outdoor as under 60 empty" \
      "drops below 60 fps with nobody else"
@@ -122,7 +122,7 @@ trap 'rm -rf "$tmp"' EXIT
 printf 'name CROWD\nmap %s 116 886 1\n' "$hdr" > "$tmp/mint.lab"
 printf 'name STAY\n' > "$tmp/stay.lab"
 
-echo "twelve remotes on Twinleaf Town at native stay above 60 fps:"
+echo "forty-eight remotes on Twinleaf Town at native stay above 60 fps:"
 
 env -u ENGINE_DIR PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 \
     PC_ROM="$ROM" PC_SAVE="$tmp/town.sav" PC_PACE=0 \
@@ -139,29 +139,29 @@ fi
 
 cp -f "$tmp/town.sav" "$tmp/bench.sav"
 env -u ENGINE_DIR PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 \
-    PLATREVAMP_FAKE_CROWD=12 \
+    PLATREVAMP_FAKE_CROWD=48 \
     PC_ROM="$ROM" PC_SAVE="$tmp/bench.sav" PC_PACE=0 PC_BENCH=1 \
     PC_FRAMES=3000 PC_LAB="$tmp/stay.lab" PC_LAB_AT=99999 \
     "$FUSED" >"$tmp/bench.log" 2>&1 && brc=0 || brc=$?
 
 if [ "$brc" -ne 0 ]; then
-    bad "a native crowd of twelve still returns (exit $brc)" \
+    bad "a native crowd of forty-eight still returns (exit $brc)" \
         "$(tail -n 1 "$tmp/bench.log")"
-elif ! grep -q 'crowd of 12 requested at (116,886), 12 live' "$tmp/bench.log"; then
-    bad "twelve remotes still stand on Twinleaf Town" \
+elif ! grep -q 'crowd of 48 requested at (116,886), 48 live' "$tmp/bench.log"; then
+    bad "forty-eight remotes still stand on Twinleaf Town" \
         "$(grep -E 'crowd of' "$tmp/bench.log" || echo none)"
 elif grep -qE 'engine assertion failed|heap is full|texture pool is full' \
         "$tmp/bench.log"; then
-    bad "no engine pool runs out with twelve of them on Twinleaf Town" \
+    bad "no engine pool runs out with forty-eight of them on Twinleaf Town" \
         "$(grep -E 'assertion failed|heap is full|texture pool' "$tmp/bench.log")"
 else
-    ok "twelve remotes still stand on Twinleaf Town, all twelve live"
+    ok "forty-eight remotes still stand on Twinleaf Town, all of them live"
     line=$(grep '^pc-bench: [0-9]' "$tmp/bench.log" || true)
     fps=$(printf '%s\n' "$line" | sed -n 's/.*-- \([0-9.][0-9.]*\) fps.*/\1/p')
     if [ -n "$fps" ] && awk -v f="$fps" 'BEGIN { exit !(f + 0 >= 60) }'; then
-        ok "twelve remotes at native still run at ${fps} fps unpaced"
+        ok "forty-eight remotes at native still run at ${fps} fps unpaced"
     else
-        bad "twelve remotes at native still run at or above 60 fps" \
+        bad "forty-eight remotes at native still run at or above 60 fps" \
             "${line:-no pc-bench line}"
     fi
 fi

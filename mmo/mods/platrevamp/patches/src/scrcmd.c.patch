@@ -307,51 +307,6 @@
      s32 offset = ScriptContext_ReadWord(ctx);
      ScriptContext_Call(ctx, ctx->scriptPtr + offset);
      return FALSE;
-@@ -1850,16 +1831,22 @@
- static BOOL ScrCmd_AddMenuEntryImm(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
-     FieldMenuManager **fieldMenuMan = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_FIELD_MENU_MANAGER);
- 
-     u8 entryStringID = ScriptContext_ReadByte(ctx);
-     u8 entryIndex = ScriptContext_ReadByte(ctx);
- 
-+    /* platrevamp: the PC menu's TRAVEL row goes in ahead of SWITCH OFF
-+     * (mods/platrevamp/src/platrevamp_travel.c). */
-+    {
-+        extern void platrevamp_travel_menu_entry(void *menuManager, unsigned entryStringID);
-+        platrevamp_travel_menu_entry(*fieldMenuMan, entryStringID);
-+    }
-     FieldMenuManager_AddMenuEntry(*fieldMenuMan, entryStringID, entryIndex);
-     return FALSE;
- }
- 
- static BOOL ScrCmd_AddMenuEntry(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
-     FieldMenuManager **fieldMenuMan = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_FIELD_MENU_MANAGER);
-@@ -1886,16 +1873,21 @@
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
-     u16 *selectedOptionPtr = FieldSystem_GetVarPointer(fieldSystem, ctx->data[0]);
- 
-     if (*selectedOptionPtr == LIST_MENU_NO_SELECTION_YET) {
-         return FALSE;
-     }
- 
-+    /* platrevamp: a TRAVEL pick is noted here and acted on once the PC is off. */
-+    {
-+        extern void platrevamp_travel_menu_selected(unsigned selected);
-+        platrevamp_travel_menu_selected(*selectedOptionPtr);
-+    }
-     return TRUE;
- }
- 
- static BOOL ScrCmd_ShowUnionRoomMenu(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
-     FieldMenuManager **fieldMenuMan = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_FIELD_MENU_MANAGER);
- 
 @@ -2188,16 +2180,27 @@
      MapObject **objectPtr = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_TARGET_OBJECT);
  

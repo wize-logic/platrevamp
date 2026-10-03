@@ -17,9 +17,8 @@
  * the cursor on a town and press A, and the fly map's "Fly / Quit" comes up
  * (HeartGold's own list, its own strings), and Fly lands where HeartGold
  * lands a Fly -- its spawn table, below. The party's Fly move is not asked
- * for: the MMO's travel is a service of the world, not of a move slot, the
- * way the PC's TRAVEL row already is (platrevamp_travel.c), and every fly
- * point is open, because the cleared story is the default world
+ * for: the MMO's travel is a service of the world, not of a move slot, and
+ * every fly point is open, because the cleared story is the default world
  * (mmo/data/STORYEND). The landing is a warp this client takes and reports
  * (platrevamp_boot.c, ScriptWarpArrived); the server moves its record.
  *

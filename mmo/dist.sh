@@ -321,8 +321,8 @@ check_dev_features() {  # check_dev_features <host>
            "$pin" | head -1)"
     if [[ "$dev" != 0 ]]; then
         bad "the $1 build compiled DEV_FEATURES=${dev:-<unset>}: this release"
-        bad "would carry the working build's screens -- the Pokegear button,"
-        bad "the Johto & Kanto trainer card and the PC menu's TRAVEL row."
+        bad "would carry the working build's screens -- the Pokegear button"
+        bad "and the Johto & Kanto trainer card."
         bad "Its make was not given RELEASE=1 (mmo/dist.sh, build_host)."
         return 1
     fi
@@ -398,8 +398,8 @@ build_host() {  # build_host <host>
         # missing here. Without it Makefile.android falls back to RELEASE=0
         # and so to DEV_FEATURES=1, and every published APK carried the
         # screens a release is supposed to have none of -- the Pokegear
-        # button on the HUD bar, the Johto & Kanto trainer card, and the
-        # TRAVEL row on the PC menu (mmo/Makefile, DEV_FEATURES). It also
+        # button on the HUD bar and the Johto & Kanto trainer card
+        # (mmo/Makefile, DEV_FEATURES). It also
         # compiled the client at the working build's -O1 -g.
         android) make -C "$ROOT" -f Makefile.android -j"$JOBS" \
                       RELEASE=$RELEASE "${pin[@]}" \

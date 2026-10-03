@@ -271,8 +271,6 @@ extern int platrevamp_player_try_open(FieldSystem *fs, const char *name);
 extern void platrevamp_widget_attach(platrevamp_client *c);
 extern void platrevamp_widget_mark_pending(void);
 extern int platrevamp_widget_try_open(FieldSystem *fs);
-extern void platrevamp_travel_attach(platrevamp_client *c);
-extern void platrevamp_travel_tick(FieldSystem *fs, int seated);
 extern void platrevamp_cries_debug_tick(int settled);
 extern void platrevamp_poly_overflow_tick(void); /* platrevamp_debug.c */
 
@@ -316,6 +314,7 @@ extern int platrevamp_import_tick(platrevamp_client *c);
 /* platrevamp_playtime.c: the play-time clock, wound from the host's clock
  * because the port fires no timer for the engine's own counter. */
 extern void platrevamp_playtime_tick(void);
+extern void platrevamp_grade_frame(FieldSystem *fs); /* platrevamp_grade.c */
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
  * client's copy of that arithmetic to be checked against. Off unless asked for,
@@ -897,7 +896,6 @@ void platrevamp_mod_boot(void)
     platrevamp_gtl_attach(g_client);
     platrevamp_player_attach(g_client);
     platrevamp_widget_attach(g_client);
-    platrevamp_travel_attach(g_client);
     platrevamp_debug_attach(g_client);
     platrevamp_underground_attach(g_client);
     platrevamp_fishing_attach(g_client);
@@ -4196,6 +4194,33 @@ static void drive_testbattle(void)
  * *current* table, and forgotten (not deleted) when it is not. */
 static PlayerAvatar *g_avatars[PLATREVAMP_ENTITY_NETID_CEIL];
 
+/* THE BODY A PEER IS STILL TO PUT ON, and why it waits.
+ *
+ * A peer is built wearing a sheet the field already holds and then swapped
+ * into their own (sub_02061AD4). A sheet the field does not hold yet is read
+ * out of the model archive into FIELD1 by a load task of its own, and the
+ * read is freed only once the task has landed it -- so a join burst of
+ * forty-eight peers in sixteen bodies queued thirty-seven reads at once
+ * (each duplicate loads too, until the first copy lands) and ran FIELD1 out,
+ * which this build stops on (measured 2026-10-02, Jubilife). So a swap to a
+ * sheet nobody is wearing yet costs one of PLATREVAMP_BODY_LOADS_PER_FRAME, and
+ * a swap to one another peer has worn for a couple of frames is free.
+ *
+ * And at most PLATREVAMP_BODIES_DISTINCT_MAX different catalog bodies are worn
+ * at once: every one is a sheet resident in texture VRAM, beside the map's
+ * own and the peers' followers. Past that a peer wears their look's trainer,
+ * which the field holds anyway, rather than standing as a shadow. */
+#define PLATREVAMP_BODY_LOADS_PER_FRAME 2
+#define PLATREVAMP_BODIES_DISTINCT_MAX  12
+static int      g_body_queued[PLATREVAMP_ENTITY_NETID_CEIL];  /* gfx + 1, 0 none */
+/* A peer's follower waits the same way: its sheet is a bigger read than a
+ * trainer's, and eight of them seated in the frame their peers arrived ran
+ * FIELD1 out on their own. */
+static int      g_follow_queued[PLATREVAMP_ENTITY_NETID_CEIL]; /* gfx + 1, 0 none */
+static int      g_body_catalog[PLATREVAMP_ENTITY_NETID_CEIL]; /* wears a catalog body */
+static unsigned g_body_worn_at[PLATREVAMP_ENTITY_NETID_CEIL];
+static unsigned g_body_frame;
+
 /* The map the tracked remote entities belong to. When the local player crosses to
  * a different map the interest set changes wholesale: the server stops sending the
  * old map's players and re-streams the new map's from scratch, so the model must
@@ -4344,12 +4369,9 @@ static int avatar_live(FieldSystem *fs, int slot)
  * Underground scales what it buries by it (platrevamp_underground.c). */
 int platrevamp_live_peer_count(void)
 {
-    platrevamp_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
-
     if (g_client == NULL || !g_seated)
         return 0;
-    return platrevamp_client_live_entities(g_client, evs,
-                                        PLATREVAMP_ENTITY_NETID_CEIL);
+    return platrevamp_client_peer_count(g_client);
 }
 
 static int platrevamp_remote_at(FieldSystem *fs, int x, int z, char *name, int cap)
@@ -5887,13 +5909,15 @@ static void pool_report(const FieldSystem *fs)
 {
     extern int platrevamp_overworld_anim_capacity(void);
     extern int platrevamp_texture_slot_capacity(void);
+    extern u32 platrevamp_main_task_capacity(void);
 
     fprintf(stderr,
             "platrevamp: pools -- map objects %d built, anims %d asked,"
-            " textures %d asked\n",
+            " textures %d asked, tasks %u asked\n",
             MapObjectMan_GetMaxObjects(fs->mapObjMan),
             platrevamp_overworld_anim_capacity(),
-            platrevamp_texture_slot_capacity());
+            platrevamp_texture_slot_capacity(),
+            (unsigned)platrevamp_main_task_capacity());
     fflush(stderr);
 }
 
@@ -6061,15 +6085,12 @@ static void peer_follower_drop(FieldSystem *fs, int slot)
  * step it takes is onto the tile the peer has just left, so a follower that
  * starts under them is one that starts correctly rather than one placed behind
  * a facing we would have to guess. */
-static void peer_follower_seat(FieldSystem *fs, const platrevamp_event *ev,
-                               enum MapHeaderID header)
+static void peer_follower_seat(FieldSystem *fs, int slot, int x, int z,
+                               int dir, int gfx, enum MapHeaderID header)
 {
-    int slot = ev->entity.slot;
     MapObject *obj;
 
     peer_follower_drop(fs, slot);
-    if (!ev->entity.has_follower)
-        return;
 
     if (platrevamp_dev_env("PLATREVAMP_FOLLOWER_NO_CULL") == NULL) {
         if (peer_followers_drawn(fs) >= PLATREVAMP_PEER_FOLLOWERS_DRAWN) {
@@ -6103,16 +6124,13 @@ static void peer_follower_seat(FieldSystem *fs, const platrevamp_event *ev,
      * (MapObjectMan_GetPlayerMapObject), so a peer's follower given that type
      * walks behind the wrong trainer. Its rule is the same rule with the
      * target swapped, and the swap lives in peer_follower_step below. */
-    obj = MapObjectMan_AddMapObject(fs->mapObjMan, ev->entity.x, ev->entity.z,
-                                    ev->entity.dir,
-                                    (u32)ev->entity.follower_gfx,
+    obj = MapObjectMan_AddMapObject(fs->mapObjMan, x, z, dir, (u32)gfx,
                                     MOVEMENT_TYPE_NONE, header);
     if (obj == NULL)
         return;
     MapObject_SetLocalID(obj, (u32)(PLATREVAMP_PEER_FOLLOW_LOCALID_BASE + slot));
-    g_peer_follow_gfx[slot] = ev->entity.follower_gfx;
-    printf("platrevamp: peer slot %d walks with gfx %d\n", slot,
-           ev->entity.follower_gfx);
+    g_peer_follow_gfx[slot] = gfx;
+    printf("platrevamp: peer slot %d walks with gfx %d\n", slot, gfx);
     fflush(stdout);
 }
 
@@ -6179,6 +6197,8 @@ static void peer_followers_forget(void)
     memset(g_peer_follow_gfx, 0, sizeof g_peer_follow_gfx);
 }
 
+static int body_admit(FieldSystem *fs, int slot, int gfx);
+
 /* Apply one render event to the avatar in its slot. fs must already be settled. */
 static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
 {
@@ -6227,6 +6247,9 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
             break;
         }
 
+        g_body_queued[slot] = 0;
+        g_body_catalog[slot] = 0;
+        g_follow_queued[slot] = 0;
         av = PlayerAvatar_New(fs->mapObjMan, ev->entity.x, ev->entity.z,
                               ev->entity.dir, 0x0, ev->entity.gender,
                               ev->entity.version, NULL);
@@ -6238,9 +6261,9 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         printf("platrevamp: named slot %d \"%s\"\n", slot,
                ev->entity.name[0] != '\0' ? ev->entity.name : "?");
         fflush(stdout);
-        peer_follower_seat(fs, ev, fs->location != NULL
-                                   ? fs->location->mapHeaderID
-                                   : (enum MapHeaderID)0);
+        peer_follower_drop(fs, slot);
+        g_follow_queued[slot] = ev->entity.has_follower
+                                    ? ev->entity.follower_gfx + 1 : 0;
         {
             MapObject *obj = PlayerAvatar_GetMapObject(av);
             u32 before = MapObject_GetGraphicsID(obj);
@@ -6297,12 +6320,19 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
                     }
                 }
             }
+            g_body_catalog[slot] = 0;
+            if (want >= 0 && want != mmo_appearance_gender_gfx(ev->entity.gender)) {
+                if (!body_admit(fs, slot, want)) {
+                    printf("platrevamp: slot %d wears its trainer, not body gfx %d"
+                           " -- %d different bodies are worn already\n",
+                           slot, want, PLATREVAMP_BODIES_DISTINCT_MAX);
+                    want = mmo_appearance_gender_gfx(ev->entity.gender);
+                } else {
+                    g_body_catalog[slot] = 1;
+                }
+            }
             if (want >= 0 && (u32)want != before) {
-                sub_02061AD4(obj, want);
-                printf("platrevamp: appearance slot %d gfx %u -> %u (live=%d)\n",
-                       slot, before, MapObject_GetGraphicsID(obj),
-                       avatar_live(fs, slot));
-                fflush(stdout);
+                g_body_queued[slot] = want + 1;
             } else {
                 printf("platrevamp: appearance slot %d gfx %u (gender %d version %d)\n",
                        slot, before, ev->entity.gender, ev->entity.version);
@@ -6371,10 +6401,121 @@ static void apply_entity_event(FieldSystem *fs, const platrevamp_event *ev)
         }
         peer_follower_drop(fs, slot);
         platrevamp_label_clear(slot);
+        g_body_queued[slot] = 0;
+        g_body_catalog[slot] = 0;
+        g_follow_queued[slot] = 0;
         break;
     }
     default:
         break;
+    }
+}
+
+/* Whether another live peer wears `gfx`, and has for long enough that its
+ * sheet has landed (settled) or at all. */
+static int body_worn_elsewhere(FieldSystem *fs, int slot, int gfx, int settled)
+{
+    int i;
+
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        if (i == slot || g_body_queued[i] != 0 || !avatar_live(fs, i))
+            continue;
+        if ((int)MapObject_GetGraphicsID(PlayerAvatar_GetMapObject(g_avatars[i]))
+            != gfx)
+            continue;
+        if (!settled || g_body_frame - g_body_worn_at[i] >= 2u)
+            return 1;
+    }
+    return 0;
+}
+
+/* Whether `slot` may put on catalog body `gfx`: one already worn or waiting
+ * elsewhere costs nothing, a new one only while fewer than the cap are. */
+static int body_admit(FieldSystem *fs, int slot, int gfx)
+{
+    int seen[PLATREVAMP_BODIES_DISTINCT_MAX];
+    int n = 0, i, j;
+
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        int g;
+
+        if (i == slot || !g_body_catalog[i] || !avatar_live(fs, i))
+            continue;
+        g = g_body_queued[i] != 0
+                ? g_body_queued[i] - 1
+                : (int)MapObject_GetGraphicsID(PlayerAvatar_GetMapObject(g_avatars[i]));
+        if (g == gfx)
+            return 1;
+        for (j = 0; j < n && seen[j] != g; j++)
+            ;
+        if (j == n && n < PLATREVAMP_BODIES_DISTINCT_MAX)
+            seen[n++] = g;
+    }
+    return n < PLATREVAMP_BODIES_DISTINCT_MAX;
+}
+
+/* Put on the bodies that are waiting, PLATREVAMP_BODY_LOADS_PER_FRAME new
+ * sheets a frame and any number already landed. */
+static void body_swap_pump(FieldSystem *fs)
+{
+    int i, loads = 0;
+
+    g_body_frame++;
+    if (fs == NULL || !field_settled(fs) || fs->task != NULL
+        || FieldSystem_HasChildProcess(fs))
+        return;
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        MapObject *obj;
+        int gfx;
+        u32 before;
+
+        if (g_body_queued[i] == 0)
+            continue;
+        if (!avatar_live(fs, i)) {
+            g_body_queued[i] = 0;
+            continue;
+        }
+        gfx = g_body_queued[i] - 1;
+        if (!body_worn_elsewhere(fs, i, gfx, 1)) {
+            if (loads >= PLATREVAMP_BODY_LOADS_PER_FRAME)
+                continue;
+            loads++;
+        }
+        obj = PlayerAvatar_GetMapObject(g_avatars[i]);
+        before = MapObject_GetGraphicsID(obj);
+        g_body_queued[i] = 0;
+        sub_02061AD4(obj, gfx);
+        g_body_worn_at[i] = g_body_frame;
+        printf("platrevamp: appearance slot %d gfx %u -> %u (live=%d)\n",
+               i, before, MapObject_GetGraphicsID(obj), avatar_live(fs, i));
+        fflush(stdout);
+    }
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        PlayerAvatar *av;
+        int gfx, j, landed = 0;
+
+        if (g_follow_queued[i] == 0)
+            continue;
+        if (!avatar_live(fs, i)) {
+            g_follow_queued[i] = 0;
+            continue;
+        }
+        gfx = g_follow_queued[i] - 1;
+        for (j = 0; j < PLATREVAMP_ENTITY_NETID_CEIL && !landed; j++)
+            landed = j != i && g_peer_follow_gfx[j] == gfx
+                     && peer_follower(fs, j) != NULL;
+        if (!landed) {
+            if (loads >= PLATREVAMP_BODY_LOADS_PER_FRAME)
+                continue;
+            loads++;
+        }
+        g_follow_queued[i] = 0;
+        av = g_avatars[i];
+        peer_follower_seat(fs, i, PlayerAvatar_GetXPos(av),
+                           PlayerAvatar_GetZPos(av), PlayerAvatar_GetFacingDir(av),
+                           gfx, fs->location != NULL
+                                    ? fs->location->mapHeaderID
+                                    : (enum MapHeaderID)0);
     }
 }
 
@@ -6943,6 +7084,9 @@ static void mod_frame_body(void)
         platrevamp_playtime_tick();
         mod_span_add(MOD_SPAN_LOOKS, t0);
     }
+    /* The season and the place over the world's colour: online, offline and
+     * before a session alike, so it sits above the gate below. */
+    platrevamp_grade_frame(pc_lab_field_system());
     if (platrevamp_import_tick(g_client))
         leave_session("your save is this character now; back to the launcher,"
                       " and Play carries on as it", LEAVE_SUPERSEDED);
@@ -8007,11 +8151,11 @@ static void mod_frame_body(void)
         platrevamp_widget_try_open(fs);
         platrevamp_debug_try_open(fs);
     }
-    platrevamp_travel_tick(fs, g_seated);
     platrevamp_cries_debug_tick(settled);
     platrevamp_poly_overflow_tick();
     play_script_move(fs);
     catch_up_peers(fs);
+    body_swap_pump(fs);
 
     if (g_fake_entity)
         drive_fake_entity(fs);

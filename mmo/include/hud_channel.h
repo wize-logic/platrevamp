@@ -41,7 +41,7 @@ extern "C" {
 #endif
 
 #define PLATREVAMP_HUD_MAGIC   0x4F4D4855u /* 'OMHU' */
-#define PLATREVAMP_HUD_VERSION 14u
+#define PLATREVAMP_HUD_VERSION 15u
 #define PLATREVAMP_HUD_SUFFIX  ".hud"
 
 #define PLATREVAMP_HUD_LOWER_POKETCH 0u
@@ -87,10 +87,12 @@ extern "C" {
 #define PLATREVAMP_HUD_MEMBER_N 64
 #define PLATREVAMP_HUD_PEER_N  16
 #define PLATREVAMP_HUD_PARTY_N 6
-/* Nameplates the window paints over the world. Twelve is the visible-crowd
- * ceiling (ENGINE_LIMITS 15) with a little room; a plate past this many is not
- * drawn rather than drawn somewhere wrong. */
-#define PLATREVAMP_HUD_PLATE_N 16
+/* Nameplates the window paints over the world: one a draw slot
+ * (PLATREVAMP_ENTITY_NETID_CEIL, entity.h), so every player drawn can carry a
+ * name. A plate past this many is not drawn rather than drawn somewhere
+ * wrong. 16 until 2026-10-02, when the drawn crowd went from twelve to
+ * forty-eight. */
+#define PLATREVAMP_HUD_PLATE_N 64
 /* Objective rows for the instance window (s2c 0xD3/0xD4). Retail's own
  * tracker is a table of a handful of rows; sixteen is past anything the
  * store has been seen to hold, and a row past this many is dropped rather

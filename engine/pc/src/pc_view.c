@@ -402,11 +402,79 @@ struct hd_job {
     uint32_t pw, s, hw, margin;
     uint16_t mb;
     int live;
+    int smooth;                 /* PC_VIEW_2D=smooth */
 };
 
 static volatile int32_t hd_cursor;
 static uint32_t HdScratch[PC_WORKERS_MAX]
                          [PC_VIEW_WIDE_MAX * PC_VIEW_HD_MAX];
+
+/*
+ * THE 2D LAYER BY ITS OWN EDGES (PC_VIEW_2D=smooth). At a scale above one the
+ * 3D layer is drawn at the internal resolution and the 2D beside it is each
+ * native pixel copied s by s -- so the text a player reads sits in blocks four
+ * times coarser than the world behind it. This fills each block by scale2x's
+ * rule instead, generalised to any scale: a corner of the block takes the
+ * colour of the two neighbours that meet there when they agree with each other
+ * and not with the pixels across, and the corner is a triangle of the block
+ * rather than a quadrant, so at 4x a stroke's diagonal steps join into a line.
+ * At 2x it is scale2x exactly. Only the game's own pixels decide anything --
+ * no new colour is ever made -- and the pixels the 3D layer shows are
+ * re-drawn after this by pc_gpu2d_hd3d_row as before. Keep mode's combine
+ * shader replicates whatever this says.
+ */
+static int view_2d_smooth(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = getenv("PC_VIEW_2D");
+
+        on = v != NULL && strcmp(v, "smooth") == 0;
+        if (on) {
+            fprintf(stderr, "pc-view: the 2D layer is drawn at the internal"
+                            " resolution by its own edges (PC_VIEW_2D=smooth)"
+                            "\n");
+        } else if (v != NULL && v[0] != '\0' && strcmp(v, "nearest") != 0) {
+            fprintf(stderr, "pc-view: PC_VIEW_2D=%s is not nearest or smooth;"
+                            " the 2D layer is replicated\n", v);
+        }
+    }
+    return on;
+}
+
+/* One sub-row `sy` of the s-by-s blocks of a native row: `mid` the row, `up`
+ * and `dn` the rows either side (NULL at the screen's edge). */
+static void smooth_2d_row(uint32_t *d, const uint32_t *up, const uint32_t *mid,
+                          const uint32_t *dn, uint32_t pw, uint32_t s,
+                          uint32_t sy)
+{
+    const uint32_t v2 = 2u * sy + 1u, s2 = 2u * s;
+    uint32_t x, sx;
+
+    for (x = 0; x < pw; x++) {
+        const uint32_t c = mid[x];
+        const uint32_t n = up != NULL ? up[x] : c;
+        const uint32_t so = dn != NULL ? dn[x] : c;
+        const uint32_t w = x > 0 ? mid[x - 1] : c;
+        const uint32_t e = x + 1 < pw ? mid[x + 1] : c;
+        const int tl = w == n && n != e && w != so;
+        const int tr = n == e && n != w && e != so;
+        const int bl = w == so && w != n && so != e;
+        const int br = so == e && so != w && e != n;
+
+        for (sx = 0; sx < s; sx++) {
+            const uint32_t u2 = 2u * sx + 1u;
+            uint32_t out = c;
+
+            if      (tl && u2 + v2 <= s)                    out = n;
+            else if (tr && (s2 - u2) + v2 <= s)             out = n;
+            else if (bl && u2 + (s2 - v2) <= s)             out = so;
+            else if (br && (s2 - u2) + (s2 - v2) <= s)      out = so;
+            d[x * s + sx] = out;
+        }
+    }
+}
 
 static void hd_band(void *ctx, int slice, int nslices)
 {
@@ -441,10 +509,17 @@ static void hd_band(void *ctx, int slice, int nslices)
             /* Replicate first, both screens -- that is the whole answer
              * for the sub screen, which has no 3D layer, and it is the
              * answer for every panel pixel the 3D layer is not showing at. */
-            for (x = 0; x < pw; x++) {
-                for (sx = 0; sx < s; sx++) {
-                    d0[x * s + sx] = n0[x];
-                    d1[x * s + sx] = n1[x];
+            if (J->smooth) {
+                smooth_2d_row(d0, y > 0 ? n0 - pw : NULL, n0,
+                              y + 1 < PC_VIEW_H ? n0 + pw : NULL, pw, s, sy);
+                smooth_2d_row(d1, y > 0 ? n1 - pw : NULL, n1,
+                              y + 1 < PC_VIEW_H ? n1 + pw : NULL, pw, s, sy);
+            } else {
+                for (x = 0; x < pw; x++) {
+                    for (sx = 0; sx < s; sx++) {
+                        d0[x * s + sx] = n0[x];
+                        d1[x * s + sx] = n1[x];
+                    }
                 }
             }
             if (hd == NULL) {
@@ -493,6 +568,7 @@ static void view_compose_hd(uint32_t pw, uint32_t s)
     J.hw = pw * s;
     J.margin = (pw - PC_VIEW_W) / 2u;
     J.mb = *(volatile uint16_t *)0x0400006Cu;
+    J.smooth = view_2d_smooth();
     J.live = (powcnt & 1u) != 0
              && ((dispcnt >> 16) & 3u) == 1u
              && (dispcnt & (1u << 8)) != 0

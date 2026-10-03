@@ -360,7 +360,10 @@ int pc_gpu3d_render_fresh(void);
  * names as a model draws (pc/src/pc_map_lamps.c, an NNS G3D material
  * callback set on every map and prop render object) and says here which
  * kind the polygons that follow belong to: 0 none, 1 a lamp lit by night,
- * 2 a light lit at every hour, 3 a lit window. Every polygon submitted while a kind is set
+ * 2 a light lit at every hour, 3 a lit window, 4 water, and 7 a body
+ * drawn as a 3D shell in its card's place, whose texels are the card's
+ * frame and so are never filtered. Every polygon
+ * submitted while a kind is set
  * carries it on its caster (PcGxCaster.Lamp); a material bind of any kind
  * clears it, so a model drawn without the watch never inherits one. The
  * rasterizer never reads it and the vanilla frame is unchanged.
@@ -382,6 +385,26 @@ void pc_gpu3d_lamp_hold(int kind);
  */
 void pc_gpu3d_scene(int sunlit);
 int pc_gpu3d_scene_sunlit(void);
+
+/*
+ * The world's colour grade: what the host asks a producer to lay over the
+ * 3D layer, before the 2D engine composes the screen over it -- so the
+ * field takes it and the text and menus never do. Four numbers: g[0]
+ * temperature (+ warm, - cool), g[1] tint (+ green, - magenta), both
+ * holding the pixel's brightness; g[2] saturation (1 as drawn); g[3] lift
+ * toward white (0 as drawn). NULL is none.
+ *
+ * The host says it every frame it wants one (PlatRevamp: the season and the
+ * place, mods/platrevamp/src/platrevamp_grade.c), and the value is taken with
+ * the polygon list at the swap, so a grade never lands on the frame before
+ * the scene it was chosen for. The game itself never grades: with no host
+ * this is none for ever. Only the gl producer draws it, with lighting on
+ * (pc/src/pc_gpu3d_gl.c, PC_GPU3D_GRADE).
+ */
+void pc_gpu3d_grade(const float g[4]);
+/* The grade the rendered list was taken with: 1 and the four numbers, or 0
+ * for none. *spoke says whether any host has ever set one. */
+int pc_gpu3d_render_grade(float out[4], int *spoke);
 
 /* Live geometry-side counts, i.e. what RAM_COUNT reports. */
 uint32_t pc_gpu3d_num_polygons(void);

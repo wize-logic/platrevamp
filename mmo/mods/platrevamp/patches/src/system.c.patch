@@ -20,3 +20,21 @@
  }
  
  void InitSystem(void)
+@@ -154,7 +165,16 @@
+     OS_InitTick();
+     InitHeapSystem();
+ 
+-    gSystem.mainTaskMgr = SysTaskManager_Init(MAIN_TASK_MAX, OS_AllocFromMainArenaLo(SysTaskManager_GetRequiredSize(MAIN_TASK_MAX), 4));
++    /* One system task per map object (its move task), one per running
++     * animation command and field effect: 160 is a cartridge's crowd. The
++     * pool is carved from the arena once, here, so its size is the client's
++     * to choose (mods/platrevamp/src/platrevamp_crowd.c). */
++    {
++        extern u32 platrevamp_main_task_capacity(void);
++        u32 mainTasks = platrevamp_main_task_capacity();
++
++        gSystem.mainTaskMgr = SysTaskManager_Init(mainTasks, OS_AllocFromMainArenaLo(SysTaskManager_GetRequiredSize(mainTasks), 4));
++    }
+     gSystem.vBlankTaskMgr = SysTaskManager_Init(VBLANK_TASK_MAX, OS_AllocFromMainArenaLo(SysTaskManager_GetRequiredSize(VBLANK_TASK_MAX), 4));
+     gSystem.postVBlankTaskMgr = SysTaskManager_Init(POST_VBLANK_TASK_MAX, OS_AllocFromMainArenaLo(SysTaskManager_GetRequiredSize(POST_VBLANK_TASK_MAX), 4));
+     gSystem.printTaskMgr = SysTaskManager_Init(PRINT_TASK_MAX, OS_AllocFromMainArenaLo(SysTaskManager_GetRequiredSize(PRINT_TASK_MAX), 4));

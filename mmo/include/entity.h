@@ -61,21 +61,36 @@ enum {
 
 /* Ceilings measured in the engine tree (SETTLED §8/§9).
  *
+ * TWO NUMBERS, since 2026-10-02. PLATREVAMP_ENTITY_NETID_CEIL is the slot space:
+ * how many remote players the glue can hold a drawn avatar for at once, which
+ * sizes its arrays and the 0x100 local-id band (0x100..0x13F, clear of the
+ * npcs at 0x200). PLATREVAMP_ENTITY_VISIBLE_DEFAULT is how many of them are
+ * drawn, and it is the measured number -- the one below.
+ *
  * The slot ceiling used to cite MAX_CONNECTED_PLAYERS (communication_system.h:6)
  * and that was wrong: nothing on this path goes near the DS comm layer -- the
  * glue draws through PlayerAvatar_New and the map object table, and
  * MAX_CONNECTED_PLAYERS is referenced only by comm_player_manager.c, the
  * underground and the communication_* files.
  *
- * Twelve is measured, not inherited. It is the largest crowd that walks a map
- * with none of the overworld's pools running out, with those pools at the sizes
- * this build gives them (mods/platrevamp/src/platrevamp_crowd.c: 80 map objects, 88
- * animation managers, the most the field heaps will pay for). At sixteen the
- * map's own streamed objects start losing their places in the table. The five
- * busiest maps in the game are worse than that at any crowd size -- they are
- * short of object slots with nobody else on them at all -- and fixing that needs
- * the field heaps raised, which is Phase 6.7.3's. */
-#define PLATREVAMP_ENTITY_NETID_CEIL 12
+ * Forty-eight is measured, not inherited (2026-10-02; twelve before it, from
+ * 6.7.2). Sixty-four synthetic players stood on each of the forty busiest maps
+ * with no pool running out once the engine's system-task pool was sized
+ * beside the object table and the animation list (platrevamp_crowd.c has the
+ * table); forty-eight is the number drawn by default because what each one
+ * costs past the pools is time and texture memory -- forty-eight took
+ * Twinleaf at native from 439 to 285 fps unpaced on the desktop that measured
+ * it (about 0.03 ms a player a frame), and a distinct body is a sheet in VRAM
+ * (capped in the glue). A handheld asks for fewer
+ * (PLATREVAMP_VISIBLE_PLAYERS). More players than that on a map are tracked and
+ * the nearest are drawn. */
+#define PLATREVAMP_ENTITY_NETID_CEIL 64
+#define PLATREVAMP_ENTITY_VISIBLE_DEFAULT 48
+/* How many players on the map the model keeps track of, drawn or not. A hub
+ * with more than the drawn number in it draws the nearest of them
+ * (platrevamp_entity_set_viewer); past this many a newcomer is not tracked at all
+ * and says so. */
+#define PLATREVAMP_ENTITY_TRACK_MAX 256
 #define PLATREVAMP_ENTITY_LOCALID_BASE 0x100 /* 0xff + slot + 1, the remote-avatar local-id band */
 
 /* Bytes kept for a peer's display name, terminator included: the server's cap
@@ -150,22 +165,31 @@ typedef struct {
     int speed;        /* 0..4, index into the cadence table */
     int move_timer;   /* frames until the next step is allowed */
     int pending_place; /* the target was set down at, not walked to */
+    int dslot;         /* the draw slot it holds, -1 while not drawn */
+    int pending_hide;  /* drawn, and giving its slot to someone nearer */
     platrevamp_entity_appearance appearance;
 } platrevamp_entity_slot;
 
 typedef struct {
-    int cap; /* live slot ceiling: min(max_visible, PLATREVAMP_ENTITY_NETID_CEIL) */
-    platrevamp_entity_slot slots[PLATREVAMP_ENTITY_NETID_CEIL];
+    int cap; /* drawn ceiling: min(max_visible, PLATREVAMP_ENTITY_NETID_CEIL) */
+    int have_viewer, vx, vz; /* the local player's tile, when known */
+    int rank_timer;          /* frames until the drawn set is reconsidered */
+    uint8_t dslot_used[PLATREVAMP_ENTITY_NETID_CEIL];
+    platrevamp_entity_slot slots[PLATREVAMP_ENTITY_TRACK_MAX];
 } platrevamp_entity_mgr;
 
-/* Reset the manager. max_visible is the caller's texture budget (2.5.9); it is
- * clamped to [1, PLATREVAMP_ENTITY_NETID_CEIL]. */
+/* Reset the manager. max_visible is how many are drawn at once; it is clamped
+ * to [1, PLATREVAMP_ENTITY_NETID_CEIL]. */
 void platrevamp_entity_mgr_init(platrevamp_entity_mgr *m, int max_visible);
 
-/* Register a newly-seen entity at (x,z) facing dir. Returns its slot, or -1 if
- * the id is already present or the table is full (a full table is culled loudly
- * to stderr). The rendered and target tiles both start at (x,z,dir); a SPAWN
- * event is emitted on the next _tick(). */
+/* Where the local player stands. With it, the drawn set is the nearest
+ * max_visible of everyone tracked; without it, the first that arrived. */
+void platrevamp_entity_set_viewer(platrevamp_entity_mgr *m, int x, int z);
+
+/* Register a newly-seen entity at (x,z) facing dir. Returns its record, or -1
+ * if the id is already present or PLATREVAMP_ENTITY_TRACK_MAX are tracked (said
+ * to stderr). Whether it is drawn is decided on the next _tick(), which emits
+ * its SPAWN (in a draw slot, 0..cap-1) if it is among the nearest. */
 int platrevamp_entity_spawn(platrevamp_entity_mgr *m, uint32_t id, int x, int z, int dir,
                          platrevamp_entity_appearance ap);
 
@@ -205,9 +229,12 @@ int platrevamp_entity_despawn(platrevamp_entity_mgr *m, uint32_t id);
  * an already-present id is rejected). The cap is preserved. */
 void platrevamp_entity_reset(platrevamp_entity_mgr *m);
 
-/* Advance every live entity one frame: emit pending spawns and despawns, then
- * step each rendered tile toward its target. Writes up to max_out events into
- * out (at most one per slot) and returns the count. */
+/* Advance every live entity one frame: emit pending spawns and despawns,
+ * reconsider who is drawn, then step each drawn tile toward its target.
+ * Writes up to max_out events into out (at most one per draw slot, plus the
+ * DESPAWN of one that gave its slot up) and returns the count. Events carry
+ * draw slots; an entity that stops being drawn gets a DESPAWN and stays
+ * tracked, and one that starts gets a SPAWN at its current target. */
 int platrevamp_entity_tick(platrevamp_entity_mgr *m, platrevamp_entity_event *out, int max_out);
 
 /* The live table as SPAWN-shaped events at each slot's current rendered tile
@@ -217,10 +244,13 @@ int platrevamp_entity_tick(platrevamp_entity_mgr *m, platrevamp_entity_event *ou
 int platrevamp_entity_snapshot(const platrevamp_entity_mgr *m, platrevamp_entity_event *out,
                             int max_out);
 
-/* Number of live slots. */
+/* Number of entities tracked, drawn or not. */
 int platrevamp_entity_count(const platrevamp_entity_mgr *m);
 
-/* Slot holding id, or -1. */
+/* Number of them drawn. */
+int platrevamp_entity_drawn(const platrevamp_entity_mgr *m);
+
+/* Draw slot holding id, or -1 (absent, or tracked but not drawn). */
 int platrevamp_entity_slot_of(const platrevamp_entity_mgr *m, uint32_t id);
 
 #endif /* PLATREVAMP_ENTITY_H */
