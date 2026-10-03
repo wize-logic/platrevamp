@@ -60,6 +60,7 @@ void pcw_switch_fiber(void *to) {
 #include "pc_div0.h"
 
 extern int armrec_is_guest_addr(unsigned int addr);   /* armrec_rt.c */
+extern int armrec_vram_fault(unsigned int addr);      /* armrec_rt.c */
 
 static LONG CALLBACK pcw_report_exception(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *r = ep->ExceptionRecord;
@@ -82,6 +83,14 @@ static LONG CALLBACK pcw_report_exception(EXCEPTION_POINTERS *ep) {
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
+
+    /* A VRAM mirror block the memory model left shut until something
+     * touched it (armrec_rt.c, LAZY MIRRORS): filled and opened, so the
+     * access simply runs again. Not a fault, and never reported as one. */
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        r->NumberParameters > 1 &&
+        armrec_vram_fault((unsigned int)r->ExceptionInformation[1]))
+        return EXCEPTION_CONTINUE_EXECUTION;
 
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
         r->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION ||

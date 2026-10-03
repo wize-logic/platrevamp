@@ -182,6 +182,10 @@ SDL2_CONFIG := $(ARM)-sdl2-config
 ENGINE_MAKEFILE = $(ENGINE)/pc/Makefile.arm
 FUSED          := $(BUILD)/fused
 
+# The bare game: this toolchain's front door is its own, not the desktop's
+# one program (mmo/Makefile, ONEBIN).
+ONEBIN := 0
+
 include $(AROOT)/Makefile
 
 # THE DIVIDE-BY-ZERO WRAPPER USED TO BE NAMED HERE, and it no longer has to

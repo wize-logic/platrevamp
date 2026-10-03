@@ -8165,6 +8165,10 @@ int platrevamp_client_create_character(platrevamp_client *c,
                                           << MMO_SKIN_COLOR_SHIFT));
     }
     c->create_error[0] = '\0';
+    /* What handle_characters_list compares the answer against: a refusal is
+     * the same list coming back. Left at its -1, every refusal read as a
+     * create, and the lobby went back to its list without saying why. */
+    c->char_count_before = c->have_chars ? c->chars.count : 0;
     send_create_character(c);
     return (c->ph == P_GAME_CREATE) ? 0 : -1;
 }

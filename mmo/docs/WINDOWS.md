@@ -17,22 +17,14 @@ make -C mmo -f Makefile.win fused       # the game (needs the engine checkout)
 make -C mmo -f Makefile.win package     # all four as one zip -- see below
 ```
 
-And to run what you just built, from this WSL shell:
+And to run what you just built, from this WSL shell (see
+[Driving it from WSL](#driving-it-from-wsl) below):
 
 ```bash
-./play-windows.sh                       # build check, stage, and Play
-./play-windows.sh --menu                # the front door instead
-./play-windows.sh --plan                # the two command lines, then stop
+mmo/windows/dev.sh setup                # once: gdb, gdbserver, PresentMon
+mmo/windows/dev.sh push                 # stage the program on NTFS
+mmo/windows/dev.sh run                  # the front door, in a window
 ```
-
-It exists because three things have to be right at once and each fails
-silently: from Windows `127.0.0.1` is the *Windows* machine, so the client has
-to dial the address WSL is reachable on; a Windows process reading this repo
-reads it over `\\wsl.localhost`, where one cartridge read costs 20-57 ms
-against 0.08 ms from NTFS, so the exes and the ROM are staged on the Windows
-TEMP; and the front door reads `%APPDATA%\platrevamp`, so nothing configured on
-this side reaches it unless `APPDATA` is pointed somewhere this side wrote.
-The script's own header is the long version.
 
 `mmo/Makefile.win` is `mmo/Makefile` retargeted at `i686-w64-mingw32`: one
 pipeline, two toolchains. Everything in the ELF makefile is `?=`, so this
@@ -112,9 +104,10 @@ dependency off). Everything lands in `build/win/deps`, inside the gitignored
 build directory: no third-party bytes are ever committed. Delete
 `build/win/deps/.ok` to make it look again.
 
-`SDL2.dll` is copied beside `platrevamp-view.exe`, because it is the one library
-a `-static` exe cannot absorb and the one thing a Windows machine does not
-already have. Everything else is linked in.
+All three are linked into the one program a release ships (`PlatRevamp.exe`,
+below): SDL2 from its static `libSDL2.a`, so no `SDL2.dll` travels beside it
+and nothing has to be installed. The working tree's own `platrevamp-view.exe`
+still takes `SDL2.dll`, copied beside it, as it always did.
 
 ## What is checked, and what is not
 
@@ -124,9 +117,61 @@ decides what host it is on), and — where the cross toolchain is installed —
 links `platrevamp-client.exe` for real.
 
 Past the link there is nothing a Linux machine can say: it cannot run a PE
-binary, so `mmo/ci.sh windows` gates on the link and says so plainly. A
-Windows session is a person's job, and its result belongs in the playtest
-log.
+binary, so `mmo/ci.sh windows` gates on the link and says so plainly. A WSL
+host can run one -- that is what `windows/dev.sh` is for -- but the suite does
+not, because most machines that run it have no Windows side. Whether the game
+plays right is a person's job, and its result belongs in the playtest log.
+
+## Driving it from WSL
+
+`mmo/windows/dev.sh` is to the Windows build what `adb` is to the handheld:
+push, run, log, ps, stop, shot, plus a debugger and the two Windows profilers.
+WSL interop is the transport -- any `.exe` starts from bash -- and the script
+exists for the traps between the two sides:
+
+- **It runs from NTFS.** Over `\\wsl.localhost` one cartridge read costs
+  20-57 ms against 0.08 ms native, and the 120 MB exe is paged in over the same
+  share, so a timing taken from the repo is a timing of 9P. `push` puts the
+  package's layout under `%USERPROFILE%\platrevamp-dev\platrevamp` (`package.sh`
+  builds it and refuses a stale binary; `push` only copies) and stages the
+  cartridges this side plays into its `rom/`.
+- **Its output stays on NTFS.** Each run has a folder under `runs\`, its logs go
+  there (`PLATREVAMP_LOGS`), and `log` reads the files. Piping a Windows program's
+  stdout back across interop puts a cross-VM write under every `printf`.
+- **Only the logs are inherited.** `Start-Process` with its output redirected
+  hands the program every inheritable handle PowerShell holds, interop's pipe
+  among them, and the caller then waits for the program to exit. `start.ps1`
+  passes the two log files alone (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
+- **No environment crosses**, so `run KEY=VALUE` sets each pair inside the
+  PowerShell that starts the program. The stage has its own `APPDATA`, seeded
+  once from yours, so a run never writes your config (`--own-config` when the
+  measurement must be of your real setup).
+- **A measurement carries its environment.** Every run folder holds `env.txt`:
+  tree, exe hash, Windows build, CPU, GPU and driver, power plan, whether VBS
+  is on, the active AV, and the load on the WSL VM. `bench` refuses to start
+  while WSL is busy, because a parallel build here starves the game's CPU
+  rasterizer there.
+- **Somebody else's game is not ours to drive.** `run` refuses while an PlatRevamp
+  is running outside the stage (`--force` overrides), and nothing in the script
+  sends a key or a click. `present`, `trace`, `stack` and `dump` take any
+  PlatRevamp pid, the owner's own copy included: capturing a session someone is
+  playing is the point of them.
+
+| verb | what it does |
+|---|---|
+| `stack [PID]` | every thread's backtrace. gdbserver attaches on Windows; gdb runs here and reaches it through a stdio relay, so no port is opened to the network. The game stops for the two or three seconds this takes. |
+| `gdb [PID]` | the same session, interactive |
+| `dump [PID]` | a full minidump through `cdb -pv` (non-invasive) |
+| `present [SECS] [PID]` | PresentMon: what actually reached the screen, frame by frame, summarized into percentiles and hitches |
+| `trace start` / `stop` / `hot` | `wpr` in memory mode (a ring: start, let it happen, stop), then `hot` resolves the CPU samples for one pid and lists each thread's longest waits with the reason Windows gave |
+| `bench` | a timed `run` with `env.txt`, optionally under `--present` and `--trace` |
+
+The symbols are DWARF, which gdb reads and no Windows tool does: the image
+base is fixed (no ASLR), so a sampled address is a link address, and `hot`
+resolves the program's own frames with `addr2line`. `cdb` is used only for the
+minidump. `present` and `trace` need an administrator: from a terminal started
+as administrator they simply run (WSL and what it starts inherit the elevation);
+otherwise each is a UAC prompt, through Windows' own `sudo` when it is on.
 
 ## The console's addresses, and a host that takes them
 
@@ -184,27 +229,35 @@ DLL or a thread stack, and it is worth reaching for first on a new machine.
 ## The zip
 
 ```bash
-make -C mmo -f Makefile.win package    # after programs + fused
+make -C mmo -f Makefile.win package    # after fused
 make -C mmo dist                       # or: both hosts, built, zipped, checked
 ```
 
 `package.sh` builds both hosts' releases; `Makefile.win` sets
 `PACKAGE_HOST := windows` and that is the whole of the difference at this
 level. What comes out is `build/win/dist/platrevamp-<version>-windows-x86.zip`,
-about 37 MB, holding one folder a person unzips anywhere they can write:
+holding one folder a person unzips anywhere they can write:
 
 ```
-platrevamp-<version>/
-  PlatRevamp.cmd          double-click this
-  bin/                 the three programs, and SDL2.dll beside the window
-  res/launcher/        the two pictures the launcher draws
+platrevamp/
+  PlatRevamp.exe          double-click this -- the one program
+  res/launcher/        the two pictures the front door draws
   rom/                 EMPTY -- the player's three cartridge images go here
   mods/                EMPTY -- content packages go here
-  revision.txt         the install revision, which the launcher reads
+  revision.txt         the install revision, which the front door reads
 ```
 
-Eight files, and every one of them is a program or something a program in the
-folder opens: no README, no manifest, no credits, no licence text, no headless
+ONE PROGRAM, ONE PROCESS. `PlatRevamp.exe` is the fused game with the front door
+and the window linked into it (`include/inproc.h`): it opens as the front
+door, and Play runs the game and the window on threads of the same process --
+no second program, no child process, no `.cmd` or shortcut in front of it.
+The console's fixed addresses, which the launcher used to reserve inside a
+suspended child, are part of the program's own image instead: the link bases
+it at `0x01FF0000` and puts an uninitialised section over ITCM through the GBA
+slot (`launcher/onebin.c`, `tools/onebin_lds.py`), and the loader maps an image
+before anything else in the process can take those addresses.
+
+Four files, and every one of them is the program or something it opens: no README, no manifest, no credits, no licence text, no headless
 client. The hashes are the `.sha256` beside the zip, not a file inside it.
 What a player has to supply, and what the folder is licensed under, is
 `PACKAGE.md`'s and this page's.
@@ -216,9 +269,9 @@ Defender scans a 90 MB exe once. The player meets both before they meet the
 game, so whoever hands the zip over says so with it.
 
 `PACKAGE.md` is the allowlist and it governs both artifacts: the host decides
-the `.exe` suffix, the DLL, the front door and the archive format, and decides
-nothing about whose bytes may be in the folder. `tests/package_test.sh` holds
+the program's name and the archive format, and decides nothing about whose
+bytes may be in the folder. `tests/package_test.sh` holds
 the exact file list for each, from stubs, so no toolchain is needed to check a
-layout. Building the zip for real still wants `programs` and `fused`, and
+layout. Building the zip for real still wants `fused`, and
 whether the thing inside it runs is a person on a Windows machine — the
 playtest log, as ever.

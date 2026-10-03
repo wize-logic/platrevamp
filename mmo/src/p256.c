@@ -2,9 +2,9 @@
  *
  * Plain big-integer arithmetic: a field/group element is eight little-endian
  * 32-bit limbs (bn[8], limb[0] least significant). Multiplication is schoolbook
- * to a 512-bit product; reduction modulo a 256-bit prime is bit-by-bit
- * shift-and-subtract. No fast Solinas reduction and no lookup tables — the
- * primitives are deliberately obvious and their correctness is pinned to
+ * to a 512-bit product. Reduction modulo the field prime is NIST's word-wise
+ * one for this prime's shape (bn_mod_p256); modulo the group order it is
+ * bit-by-bit shift-and-subtract. No lookup tables. Correctness is pinned to
  * independent reference vectors in mmo/tests/p256_test.c. Points are held in
  * Jacobian coordinates (identity == Z zero) and converted to affine only when a
  * coordinate is read out. Curve is y^2 = x^3 - 3x + b. */
@@ -149,11 +149,58 @@ static void bn_mod_wide(bn r, const u32 t[16], const bn m)
     for (int k = 0; k < 8; k++) r[k] = rem[k];
 }
 
+static bn P, N, B;   /* filled by curve_init() */
+
+/*
+ * r = t mod p for p the P-256 prime, by its shape rather than bit by bit:
+ * NIST's word-wise reduction (FIPS 186-4, D.2.3) writes a 512-bit value as
+ * s1 + 2s2 + 2s3 + s4 + s5 - s6 - s7 - s8 - s9, nine 256-bit numbers made of
+ * its own 32-bit words, and a few additions or subtractions of p finish it.
+ * The generic loop above costs 512 shift-compare-subtract passes a multiply,
+ * and a key exchange is thousands of multiplies: 19 ms for one ECDH here and
+ * 45-68 ms a stalled frame on the owner's Windows (2026-10-02, the client's
+ * "pump" span while connecting). The group order has no such shape and keeps
+ * the generic path; it is a few hundred multiplies, not thousands.
+ */
+static void bn_mod_p256(bn r, const u32 c[16])
+{
+    long long w[8];
+    long long acc = 0;
+    int i;
+
+    /* Each output word's share of the nine terms, least significant first. */
+    w[0] = (long long)c[0] + c[8] + c[9] - c[11] - c[12] - c[13] - c[14];
+    w[1] = (long long)c[1] + c[9] + c[10] - c[12] - c[13] - c[14] - c[15];
+    w[2] = (long long)c[2] + c[10] + c[11] - c[13] - c[14] - c[15];
+    w[3] = (long long)c[3] + 2LL * c[11] + 2LL * c[12] + c[13]
+           - c[15] - c[8] - c[9];
+    w[4] = (long long)c[4] + 2LL * c[12] + 2LL * c[13] + c[14] - c[9] - c[10];
+    w[5] = (long long)c[5] + 2LL * c[13] + 2LL * c[14] + c[15] - c[10] - c[11];
+    w[6] = (long long)c[6] + 3LL * c[14] + 2LL * c[15] + c[13] - c[8] - c[9];
+    w[7] = (long long)c[7] + 3LL * c[15] + c[8] - c[10] - c[11] - c[12] - c[13];
+
+    for (i = 0; i < 8; i++) {
+        acc += w[i];
+        r[i] = (u32)acc;
+        /* Exact: the low 32 bits are gone, so this is a division, signed. */
+        acc = (acc - (long long)r[i]) / 4294967296LL;
+    }
+    /* The value is acc * 2^256 + r, a small multiple of p either side of the
+     * answer; walk it into [0, p). */
+    while (acc < 0)
+        acc += bn_add(r, r, P);
+    while (acc > 0 || bn_cmp(r, P) >= 0)
+        acc -= bn_sub(r, r, P);
+}
+
 static void bn_mulmod(bn r, const bn a, const bn b, const bn m)
 {
     u32 t[16];
     bn_mul_wide(t, a, b);
-    bn_mod_wide(r, t, m);
+    if (m == P)
+        bn_mod_p256(r, t);
+    else
+        bn_mod_wide(r, t, m);
 }
 
 /* r = a + b mod m, with a,b < m. */
@@ -190,7 +237,6 @@ static void bn_invmod(bn r, const bn a, const bn m)
 
 typedef struct { bn x, y, z; } jpt;
 
-static bn P, N, B;   /* filled by curve_init() */
 static jpt G;
 static int inited;
 

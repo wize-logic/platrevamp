@@ -771,7 +771,29 @@ static const struct guest_region guest_regions[] = {
 
 static void *guest_held[GUEST_N];
 static int guest_entry_held = -1;
+static int guest_in_image_n;
 static char guest_status[256] = "the entry point did not run";
+
+/*
+ * Whether region i lies inside a writable section of this program's own image.
+ * The one program carries the console's addresses that way (launcher/onebin.c)
+ * -- the loader maps the image before anything else in the process exists, so
+ * nothing can be sitting there first -- and then there is nothing to reserve,
+ * nothing to hand over and nothing that could have been lost. kernel32 only:
+ * this runs from the entry point, before the C runtime.
+ */
+static int guest_in_image(int i)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned long base = guest_regions[i].base;
+
+    if (VirtualQuery((LPCVOID)(uintptr_t)base, &mbi, sizeof mbi) == 0)
+        return 0;
+    return mbi.Type == MEM_IMAGE && mbi.State == MEM_COMMIT &&
+           (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) != 0 &&
+           (unsigned long)(uintptr_t)mbi.BaseAddress + mbi.RegionSize >=
+               base + guest_regions[i].size;
+}
 
 void __attribute__((noreturn)) platrevamp_pe_start(void);
 extern void mainCRTStartup(void);
@@ -795,6 +817,12 @@ void __attribute__((noreturn)) platrevamp_pe_start(void)
          * ITCM at 0x01FF8000 is half of one. Round both ends out and ask for
          * what will actually be taken, rather than being handed it. */
         unsigned long lo = guest_regions[i].base & ~(gran - 1);
+
+        if (guest_in_image(i)) {
+            guest_in_image_n++;
+            held++;
+            continue;
+        }
         unsigned long hi = (guest_regions[i].base + guest_regions[i].size
                             + gran - 1) & ~(gran - 1);
 
@@ -815,7 +843,10 @@ void __attribute__((noreturn)) platrevamp_pe_start(void)
     }
 
     guest_entry_held = held;
-    if (held == GUEST_N)
+    if (guest_in_image_n == GUEST_N)
+        wsprintfA(guest_status, "this program's image holds all %d guest"
+                  " regions", GUEST_N);
+    else if (held == GUEST_N)
         wsprintfA(guest_status, "held all %d guest regions", GUEST_N);
     else
         wsprintfA(guest_status,
@@ -840,6 +871,11 @@ int mmo_plat_guest_release(void)
         gran = 0x10000UL;
 
     for (i = 0; i < GUEST_N; i++) {
+        /* Nothing to hand over: the image is the claim (guest_in_image). */
+        if (guest_in_image(i)) {
+            freed++;
+            continue;
+        }
         /* Whoever reserved it. The entry point above may have, or the parent
          * may have done it through VirtualAllocEx while this process was still
          * suspended -- in which case there is no pointer here to free, only an
@@ -869,7 +905,10 @@ int mmo_plat_guest_release(void)
      * take and this release could free was held FOR us, by the process that
      * started us, which is the whole design working.
      */
-    if (freed == GUEST_N) {
+    if (freed == GUEST_N && guest_in_image_n == GUEST_N) {
+        wsprintfA(guest_status,
+                  "this program's image holds all %d guest regions", GUEST_N);
+    } else if (freed == GUEST_N) {
         if (guest_entry_held == GUEST_N)
             wsprintfA(guest_status,
                       "the entry point held all %d regions and handed them over",
@@ -1660,22 +1699,65 @@ void mmo_plat_unsetenv(const char *name)
     _putenv(buf);
 }
 
+/*
+ * There is no exec on Windows: start the fresh copy and leave. The named
+ * sections live for as long as anything holds their handles, so the new
+ * process opens the same pages by name.
+ *
+ * CreateProcess with a command line built here rather than _spawnv, which
+ * passes its arguments unquoted -- an install under "C:\Users\Some Name"
+ * reached the new copy as two arguments, and the first of them is a path the
+ * program then took for an option. And not into the children's job object:
+ * that one is closed with this process and takes its members with it.
+ *
+ * Left with ExitProcess when this process is the one program (inproc.h):
+ * exit() there belongs to whichever thread asked, and on the game's thread it
+ * stops only that thread (launcher/onebin.c).
+ */
+void mmo_plat_exec_self_args(const char *const *args)
+{
+    char exe[512], cmd[2048];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    size_t n;
+    int i, w;
+    const char *e;
+
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0) {
+        snprintf(plat_err, sizeof plat_err, "cannot tell where this program is");
+        return;
+    }
+    w = snprintf(cmd, sizeof cmd, "\"%s\"", exe);
+    if (w < 0 || (size_t)w >= sizeof cmd)
+        return;
+    n = (size_t)w;
+    for (i = 0; args != NULL && args[i] != NULL; i++) {
+        w = snprintf(cmd + n, sizeof cmd - n, " \"%s\"", args[i]);
+        if (w < 0 || (size_t)w >= sizeof cmd - n)
+            return;
+        n += (size_t)w;
+    }
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    fflush(NULL);
+    if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        fail("CreateProcess");
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    e = getenv("PLATREVAMP_INPROC");
+    if (e != NULL && e[0] == '1')
+        ExitProcess(0);
+    exit(0);
+}
+
 void mmo_plat_exec_self(void)
 {
-    char exe[512];
-    const char *argv2[2];
+    static const char *const resume[] = { "--resume-session", NULL };
+    const char *e = getenv("PLATREVAMP_INPROC");
 
-    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
-        return;
-    argv2[0] = exe;
-    argv2[1] = NULL;
-    /* There is no exec on Windows: spawn the fresh copy and leave. The
-     * named sections live for as long as the window holds its handles, so
-     * the new process opens the same pages by name and the window rides
-     * through, the same arrangement the POSIX half gets from shm_open
-     * without O_EXCL. */
-    if (_spawnv(_P_NOWAIT, exe, argv2) != -1)
-        exit(0);
+    mmo_plat_exec_self_args(e != NULL && e[0] == '1' ? resume : NULL);
 }
 
 
@@ -2423,6 +2505,7 @@ long long mmo_plat_mono_ns(void)
  * addresses in it is a report nobody can act on. The same argument put
  * -funwind-tables in the ARM builds; here it is a dozen lines of unwinder.
  */
+#include <android/log.h>
 #include <unwind.h>
 
 struct bt_state {
@@ -2602,20 +2685,40 @@ void mmo_plat_unsetenv(const char *name)
         unsetenv(name);
 }
 
-void mmo_plat_exec_self(void)
+void mmo_plat_exec_self_args(const char *const *args)
 {
     char exe[512];
-    char *argv2[2];
+    char *argv2[16];
+    int n = 0;
 
-    if (mmo_plat_exe_path(exe, sizeof exe) != 0)
+    if (mmo_plat_exe_path(exe, sizeof exe) != 0) {
+        snprintf(plat_err, sizeof plat_err, "cannot tell where this program is");
         return;
-    argv2[0] = exe;
-    argv2[1] = NULL;
+    }
+    argv2[n++] = exe;
+    while (args != NULL && args[n - 1] != NULL && n < 15) {
+        argv2[n] = (char *)args[n - 1];
+        n++;
+    }
+    argv2[n] = NULL;
     /* exec keeps the environment and skips atexit, so the shm pages are
      * neither unlinked nor recreated — shm_open(O_CREAT) without O_EXCL
      * reuses the same objects and an attached window rides through into
-     * the fresh boot's frames. */
+     * the fresh boot's frames. What stdio is holding is not kept, so it is
+     * written out first. */
+    fflush(NULL);
     execv(exe, argv2);
+    fail("execv");
+}
+
+void mmo_plat_exec_self(void)
+{
+    static const char *const resume[] = { "--resume-session", NULL };
+    const char *e = getenv("PLATREVAMP_INPROC");
+
+    /* The one program (inproc.h) boots as the front door unless told
+     * otherwise, and a logout wants the game back, not the menu. */
+    mmo_plat_exec_self_args(e != NULL && e[0] == '1' ? resume : NULL);
 }
 
 
@@ -2717,6 +2820,57 @@ static void crash_signal(int sig, siginfo_t *si, void *ctx)
     inside = 1;
 
     depth = mmo_plat_backtrace(frames, (int)(sizeof frames / sizeof frames[0]));
+#if defined(__ANDROID__) && defined(__arm__)
+    /* ARM32 bionic's unwinder stops at the signal frame, so the report had no
+     * frames at all. The faulting pc and its return address come out of the
+     * context instead, ahead of whatever the unwinder found. */
+    if (ctx != NULL) {
+        const struct sigcontext *r = &((const ucontext_t *)ctx)->uc_mcontext;
+        int keep = depth < 22 ? depth : 22;
+
+        memmove(frames + 2, frames, (size_t)keep * sizeof frames[0]);
+        frames[0] = (void *)(uintptr_t)r->arm_pc;
+        frames[1] = (void *)(uintptr_t)r->arm_lr;
+        depth = keep + 2;
+        /* The registers go straight to logcat as well: stderr is a pipe a
+         * thread drains, and the process is gone before it gets the chance. */
+        __android_log_print(ANDROID_LOG_FATAL, "platrevamp",
+            "crash: sig %d at %p pc %08lx lr %08lx sp %08lx fp %08lx ip %08lx",
+            sig, si != NULL ? si->si_addr : NULL, r->arm_pc, r->arm_lr,
+            r->arm_sp, r->arm_fp, r->arm_ip);
+        __android_log_print(ANDROID_LOG_FATAL, "platrevamp",
+            "crash: r0 %08lx r1 %08lx r2 %08lx r3 %08lx r4 %08lx r5 %08lx",
+            r->arm_r0, r->arm_r1, r->arm_r2, r->arm_r3, r->arm_r4, r->arm_r5);
+        __android_log_print(ANDROID_LOG_FATAL, "platrevamp",
+            "crash: r6 %08lx r7 %08lx r8 %08lx r9 %08lx r10 %08lx",
+            r->arm_r6, r->arm_r7, r->arm_r8, r->arm_r9, r->arm_r10);
+        /* The stack either side of sp, which is where a clobbered register
+         * was last saved. Only sp's own page: the one above it may be past
+         * the top of the stack and the one below it a guard, and a fault in
+         * here would lose the report. Not at all if sp's page is the fault. */
+        {
+            uintptr_t sp = (uintptr_t)r->arm_sp;
+            uintptr_t lo = sp & ~(uintptr_t)4095, hi = lo + 4096, a;
+
+            if (si == NULL || ((uintptr_t)si->si_addr & ~(uintptr_t)4095) != lo) {
+                lo = sp - 128 > lo && sp - 128 < sp ? sp - 128 : lo;
+                hi = sp + 128 < hi && sp + 128 > sp ? sp + 128 : hi;
+                for (a = lo & ~(uintptr_t)3; a + 16 <= hi; a += 16) {
+                    const unsigned long *w = (const unsigned long *)a;
+
+                    __android_log_print(ANDROID_LOG_FATAL, "platrevamp",
+                        "crash: sp%+4d %08lx %08lx %08lx %08lx",
+                        (int)(a - sp), w[0], w[1], w[2], w[3]);
+                }
+            }
+        }
+        /* And the lines the engine has said get a moment to reach the log:
+         * the last of them is usually the best clue. Its stdio is fully
+         * buffered (pc_main.c), so they are pushed into the pipe first. */
+        fflush(NULL);
+        usleep(500 * 1000);
+    }
+#endif
     crash_report(crash_signal_name(sig), (unsigned long)sig,
                  (unsigned long)(uintptr_t)(si != NULL ? si->si_addr : NULL),
                  frames, depth);

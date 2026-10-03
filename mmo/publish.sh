@@ -411,7 +411,7 @@ say "revision $rev is live in $DEST"
 # moment the operator can still act.
 checker=""
 if [[ " ${HOSTS[*]} " == *" linux "* ]]; then
-    staged=("$WORK"/platrevamp-dist-*/pkg-linux/platrevamp/bin/platrevamp-launch)
+    staged=("$WORK"/platrevamp-dist-*/pkg-linux/platrevamp/platrevamp)
     [[ -x "${staged[0]}" ]] && checker="${staged[0]}"
 fi
 if [[ -z "$checker" && -x "$ROOT/build-release/platrevamp-launch" ]]; then

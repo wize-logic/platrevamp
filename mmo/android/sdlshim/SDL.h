@@ -386,6 +386,7 @@ typedef union SDL_Event {
 } SDL_Event;
 
 int SDL_PollEvent(SDL_Event *ev);
+int SDL_PushEvent(SDL_Event *ev);
 
 /* ------------------------------------------------------------------ */
 /* Audio                                                               */

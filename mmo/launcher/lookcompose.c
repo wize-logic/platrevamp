@@ -994,12 +994,16 @@ static void text_add(char *buf, size_t cap, const char *line)
     memcpy(buf + at, line, strlen(line) + 1);
 }
 
-/* portlooks.others_bank: the last other package's claim on bank 619. */
+/* portlooks.others_bank: the last other package's claim on bank 619.
+ * `others` is DIR:pkg,pkg, and on Windows DIR starts with a drive letter, so
+ * the split is the LAST colon -- a package name never holds one. Split at the
+ * first, every Windows fill read no other package, grew Platinum's own 105
+ * names, refused, and so ran again on the next launch. */
 static blob others_bank(const char *others, blob base)
 {
     const char *colon, *at;
 
-    if (others == NULL || (colon = strchr(others, ':')) == NULL)
+    if (others == NULL || (colon = strrchr(others, ':')) == NULL)
         return base;
     at = colon + 1;
     while (*at != '\0') {

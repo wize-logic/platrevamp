@@ -1335,6 +1335,7 @@ static int probe(char *out, size_t cap, const char *dir, const char *rest,
     return access(out, mode) == 0;
 }
 
+#ifndef MMO_ONE_EXE
 /* The same, for one of the three programs: the host's own name for it, and the
  * host's own idea of what it means for a file to be runnable. */
 static int probe_exe(char *out, size_t cap, const char *dir, const char *rest)
@@ -1342,6 +1343,7 @@ static int probe_exe(char *out, size_t cap, const char *dir, const char *rest)
     snprintf(out, cap, "%s/%s%s", dir, rest, mmo_plat_exe_suffix());
     return mmo_plat_is_executable(out);
 }
+#endif
 
 void mmo_launch_roms_dir(const char *argv0, char *roms, size_t rcap)
 {
@@ -1368,6 +1370,15 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
 
     exe_dir(argv0, dir, sizeof dir);
 
+#ifdef MMO_ONE_EXE
+    /* The one program (include/inproc.h): the game and the window are this
+     * program, so there is nothing to look for. Its own absolute path rather
+     * than argv[0], which is whatever the player typed or clicked. */
+    if (mmo_plat_exe_path(port, pcap) != 0)
+        snprintf(port, pcap, "%s", argv0);
+    snprintf(view, vcap, "%s", port);
+    (void)e;
+#else
     e = getenv("PLATREVAMP_PORT");
     if (e != NULL && e[0] != '\0') {
         snprintf(port, pcap, "%s", e);
@@ -1384,6 +1395,7 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
         snprintf(view, vcap, "%s", e);
     else
         probe_exe(view, vcap, dir, "platrevamp-view");
+#endif
 
     /* The cartridge lives where the GAME looks for it, not where the
      * launcher happens to sit: `../rom` from the game program, which is the
@@ -1399,7 +1411,11 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
          * told to fill and not a walk through `fused/..`. */
         exe_dir(port, gdir, sizeof gdir);
         exe_dir(gdir, up, sizeof up);
-        if (!probe(rom, rcap, up, "rom/" MMO_LAUNCH_ROM_NAME, R_OK)) {
+        /* `rom/` beside the game program first, which is the one program's
+         * release: the program sits at the top of the folder it was unpacked
+         * as, with rom/ next to it. */
+        if (!probe(rom, rcap, gdir, "rom/" MMO_LAUNCH_ROM_NAME, R_OK) &&
+            !probe(rom, rcap, up, "rom/" MMO_LAUNCH_ROM_NAME, R_OK)) {
             exe_dir(dir, up, sizeof up);
             if (!probe(rom, rcap, up, "rom/" MMO_LAUNCH_ROM_NAME, R_OK))
                 rom[0] = '\0';
@@ -2044,9 +2060,16 @@ void mmo_launch_mods_root(const mmo_launch_settings *s, const char *port_exe,
                      (int)(slash - port_exe), port_exe);
             slash2 = mmo_plat_last_sep(bindir);
         }
-        if (slash2 != NULL)
+        /* One up from `bin/` (a release from before the one program) and from
+         * `fused/` (a built tree); beside the program anywhere else, which is
+         * the one program at the top of its own folder. The same walk as
+         * mmo_launch_install_root below, so mods/ and save/ stay together. */
+        if (slash2 != NULL && (strcmp(slash2 + 1, "bin") == 0 ||
+                               strcmp(slash2 + 1, "fused") == 0))
             snprintf(out, cap, "%.*s%smods",
                      (int)(slash2 - bindir), bindir, mmo_plat_sep());
+        else if (slash != NULL)
+            snprintf(out, cap, "%s%smods", bindir, mmo_plat_sep());
         else
             snprintf(out, cap, "mods");
     }

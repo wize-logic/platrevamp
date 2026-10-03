@@ -1088,6 +1088,160 @@ $(LAUNCHER): $(LAUNCHSRC) $(LAUNCHHDR) $(PIN) $(FEEDPIN) $(ROOTSGEN) $(MBEDTLS_L
 	   fi; \
 	 fi
 
+# ------------------------------------------------------------ the one program
+#
+# A desktop release is ONE program in ONE process (include/inproc.h): the
+# fused game with the front door and the window linked into it. Started under
+# its release name it is the front door, and Play runs the game and the window
+# on threads of the same process; started as `pokeplatinum`, which is what this
+# tree calls it and every check runs, it is the bare game exactly as before.
+#
+# THE FRONT DOOR AND THE WINDOW GO IN AS RELOCATABLE OBJECTS, one each: every
+# source the program is made of and the library it draws with, linked into a
+# single relocatable object whose every symbol is then made local but its entry
+# points. That is what lets them keep their own copies
+# of platform.c and the rest -- compiled the way the two programs have always
+# been compiled, which on Windows is NOT the game's struct ABI and must not be,
+# because SDL's and raylib's headers describe libraries built without it --
+# and what keeps a name in raylib or SDL from ever meeting one of the engine's
+# thousands.
+#
+# On this host that object is 32-bit, because the game is: SDL2, raylib and
+# freetype as 32-bit static archives (tools/linux32_deps.sh builds them), each
+# loading the window system and the sound server at run time, so the one
+# program needs nothing but the 32-bit C library to start -- and a 32-bit X11,
+# GL and sound stack to open its windows.
+#
+# ONEBIN=0 links the bare game only (Makefile.android and Makefile.arm, whose
+# front doors are their own).
+ONEBIN            ?= 1
+ONEBIN_DEPS       ?= $(ROOT)/build/linux32/deps
+ONEBIN_DEPSTAMP   ?= $(ONEBIN_DEPS)/.ok
+ONEBIN_CC         ?= $(CC)
+ONEBIN_OBJCOPY    ?= objcopy
+# The front door's own flags, not the guest's: on this host that is the same
+# -m32 the game has; Makefile.win empties it.
+ONEBIN_ABI        ?= $(ABI)
+ONEBIN_SYMPFX     ?=
+ONEBIN_SDL_CFLAGS ?= -I$(ONEBIN_DEPS)/sdl2/include/SDL2 -D_REENTRANT
+ONEBIN_SDL_LIBS   ?= $(ONEBIN_DEPS)/sdl2/lib/libSDL2.a
+ONEBIN_FT_CFLAGS  ?= -I$(ONEBIN_DEPS)/freetype/include/freetype2
+ONEBIN_FT_LIBS    ?= $(ONEBIN_DEPS)/freetype/lib/libfreetype.a
+ONEBIN_RL_CFLAGS  ?= -I$(ONEBIN_DEPS)/raylib/include
+ONEBIN_RL_LIBS    ?= $(ONEBIN_DEPS)/raylib/lib/libraylib.a
+# In this binary `time` is the DS network stack's and answers 0 (platform.h),
+# so the front door's and the window's calls are renamed to onebin.c's own.
+# On Windows the C library's time is _time32 by the time it is compiled, and
+# nothing needs renaming.
+ONEBIN_REDEF      ?= --redefine-sym time=mmo_front_time
+# What the final link adds: the libraries the window system is reached
+# through, main and exit taken over by onebin.c, and exports.map.
+ONEBIN_SYSLIBS    ?= -ldl -lpthread -lrt -lm
+ONEBIN_VS         := $(BUILD)/onebin/exports.map
+ONEBIN_LINK       ?= -Wl,--wrap=main -Wl,--wrap=exit -Wl,--version-script=$(ONEBIN_VS)
+
+ONEBIN_SRC   := $(sort $(LAUNCHSRC) $(VIEWSRC))
+ONEBIN_OBJ   := $(patsubst $(ROOT)/%.c,$(BUILD)/obj/onebin/%.o,$(ONEBIN_SRC))
+ONEBIN_DOOR_OBJ := $(patsubst $(ROOT)/%.c,$(BUILD)/obj/onebin/%.o,$(LAUNCHSRC))
+ONEBIN_VIEW_OBJ := $(patsubst $(ROOT)/%.c,$(BUILD)/obj/onebin/%.o,$(VIEWSRC))
+ONEBIN_DOOR  := $(BUILD)/onebin/front-door.o
+ONEBIN_VIEW  := $(BUILD)/onebin/front-window.o
+ONEBIN_FRONT := $(ONEBIN_DOOR) $(ONEBIN_VIEW)
+ONEBIN_GLUE  := $(BUILD)/onebin/onebin.o
+ONEBIN_MBEDTLS := $(BUILD)/onebin/libmbedtls.a
+ONEBIN_MBEDTLS_OBJ := $(patsubst $(MBEDTLS)/library/%.c,$(BUILD)/obj/onebin-mbedtls/%.o,\
+                        $(wildcard $(MBEDTLS)/library/*.c))
+ONEBIN_CFLAGS = $(ONEBIN_ABI) $(VIEWOPT) -std=gnu99 -Wall -Wextra \
+                -Wno-unused-parameter -MMD -MP \
+                -I$(ROOT)/include -I$(ROOT)/viewer -I$(ROOT)/src \
+                -I$(ROOT)/launcher -I$(ROOT)/third_party -I$(dir $(FEEDPIN)) \
+                -I$(BUILD)/gen -I$(ROOT)/mods/platrevamp/include \
+                -I$(ROOT)/android/src \
+                $(ONEBIN_SDL_CFLAGS) $(ONEBIN_FT_CFLAGS) $(ONEBIN_RL_CFLAGS) \
+                $(MBEDTLS_CFLAGS) -DMMO_ONE_EXE -DSDL_MAIN_HANDLED
+ONEBIN_FUSED_OBJS := $(if $(filter 1,$(ONEBIN)),$(ONEBIN_FRONT) $(ONEBIN_GLUE))
+
+.PHONY: onebin
+onebin: $(ONEBIN_FRONT) $(ONEBIN_GLUE) $(ONEBIN_VS)
+
+$(ONEBIN_DEPSTAMP):
+	@$(ROOT)/tools/linux32_deps.sh $(ONEBIN_DEPS)
+	@touch $@
+
+# The two mains become functions onebin.c calls.
+$(BUILD)/obj/onebin/launcher/launcher.o: ONEBIN_MAIN := -Dmain=platrevamp_launcher_main
+$(BUILD)/obj/onebin/viewer/viewer.o: ONEBIN_MAIN := -Dmain=platrevamp_viewer_main
+
+$(BUILD)/obj/onebin/%.o: $(ROOT)/%.c $(PIN) $(FEEDPIN) $(ROOTSGEN) | $(ONEBIN_DEPSTAMP)
+	@mkdir -p $(dir $@)
+	$(ONEBIN_CC) $(ONEBIN_CFLAGS) $(ONEBIN_MAIN) -c -o $@ $<
+
+$(BUILD)/obj/onebin-mbedtls/%.o: $(MBEDTLS)/library/%.c $(MBEDTLS_CONF)
+	@mkdir -p $(dir $@)
+	@$(ONEBIN_CC) $(ONEBIN_ABI) $(VIEWOPT) -std=gnu99 -w $(MBEDTLS_CFLAGS) \
+	    -I$(MBEDTLS)/library -c -o $@ $<
+
+$(ONEBIN_MBEDTLS): $(ONEBIN_MBEDTLS_OBJ)
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	@$(AR) rcs $@ $^
+
+# TWO objects, the front door's and the window's, each linked with its own
+# library and each made local but its entry points, because raylib and SDL
+# both define MatrixIdentity and MatrixMultiply (raymath and SDL's Direct3D
+# renderer) and one relocatable link holding both refuses the pair. Each keeps
+# its own copy of the handful of src/ files the two programs share, as the two
+# programs always did.
+#
+# The i386 PIC thunks stay global: each sits in a COMDAT group the final link
+# folds into one copy, and a local one is a reference into the copy that was
+# thrown away.
+ONEBIN_KEEP = --wildcard --keep-global-symbol='__x86.get_pc_thunk.*'
+
+$(ONEBIN_DOOR): $(ONEBIN_DOOR_OBJ) $(ONEBIN_MBEDTLS) | $(ONEBIN_DEPSTAMP)
+	@mkdir -p $(dir $@)
+	$(ONEBIN_CC) $(ONEBIN_ABI) -r -nostdlib -o $@.r $(ONEBIN_DOOR_OBJ) \
+	    -Wl,--start-group $(ONEBIN_MBEDTLS) $(ONEBIN_RL_LIBS) \
+	    $(ONEBIN_FT_LIBS) -Wl,--end-group
+	$(ONEBIN_OBJCOPY) $(ONEBIN_KEEP) \
+	    --keep-global-symbol=$(ONEBIN_SYMPFX)platrevamp_launcher_main \
+	    $(ONEBIN_REDEF) $@.r $@
+	@rm -f $@.r
+	@echo "onebin: the front door, one object ($@)"
+
+$(ONEBIN_VIEW): $(ONEBIN_VIEW_OBJ) | $(ONEBIN_DEPSTAMP)
+	@mkdir -p $(dir $@)
+	$(ONEBIN_CC) $(ONEBIN_ABI) -r -nostdlib -o $@.r $(ONEBIN_VIEW_OBJ) \
+	    -Wl,--start-group $(ONEBIN_SDL_LIBS) $(ONEBIN_FT_LIBS) -Wl,--end-group
+	$(ONEBIN_OBJCOPY) $(ONEBIN_KEEP) \
+	    --keep-global-symbol=$(ONEBIN_SYMPFX)platrevamp_viewer_main \
+	    --keep-global-symbol=$(ONEBIN_SYMPFX)platrevamp_viewer_request_quit \
+	    $(ONEBIN_REDEF) $@.r $@
+	@rm -f $@.r
+	@echo "onebin: the window, one object ($@)"
+
+# Compiled like the rest of the game, because it calls straight into it.
+$(ONEBIN_GLUE): $(ROOT)/launcher/onebin.c $(ROOT)/include/inproc.h \
+                $(ROOT)/include/platform.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+# THE DS NETWORK STACK'S LIBC NAMES STAY INSIDE THE PROGRAM. GameSpy's
+# nonport.c defines socket, connect, send, recv, time and the rest under the C
+# library's own names, and an executable that defines a name a shared library
+# also defines exports it -- so every library loaded at run time, X11 and the
+# sound server among them, would dial out through the console's network stack.
+# They are local here: the game's own calls still meet them, and nothing else
+# can.
+$(ONEBIN_VS):
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '{ local:' \
+	    '  accept; bind; closesocket; connect; getsockname; getsockopt;' \
+	    '  inet_addr; listen; recv; recvfrom; send; sendto; setsockopt;' \
+	    '  shutdown; socket; time;' '};' > $@
+
+-include $(ONEBIN_OBJ:.o=.d)
+
 # The other end of the window, for viewer_test.sh: a synthetic publisher, a
 # counter for the picture it produced, and the player — SDL's own key state, a
 # virtual game controller and a warped pointer, through view_input.c unmodified.
@@ -1156,13 +1310,14 @@ EXTRA_FUSED_OBJS ?=
 # Deferred, not immediate: a toolchain file includes this one and then adds to
 # EXTRA_FUSED_OBJS, which a := would have expanded away before it got there.
 FUSEDVARS = MODS_DIR=$(ROOT)/mods MODS=platrevamp \
-             EXTRA_OBJS='$(LIB) $(EXTRA_FUSED_OBJS)' \
+             EXTRA_OBJS='$(LIB) $(EXTRA_FUSED_OBJS) $(ONEBIN_FUSED_OBJS)' \
              PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS)) \
+             $(if $(ONEBIN_FUSED_OBJS),LDLIBS='-lm $(ONEBIN_SYSLIBS) $(ONEBIN_LINK)') \
              $(if $(ENGINE_OPT),OPT=$(ENGINE_OPT))
 # Not a prerequisite of the window: a machine with no SDL2 can still build and
 # run the port headless (play.sh --dump-frames), and `make viewer` is what
 # play.sh names when the window is missing.
-fused: $(LIB)
+fused: $(LIB) $(if $(filter 1,$(ONEBIN)),onebin)
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) enginecheck
 	@$(MAKE) -s -f $(firstword $(MAKEFILE_LIST)) patchcheck
 	$(MAKE) -f $(ENGINE_MAKEFILE) -j$$(nproc) BUILD=$(FUSED) $(FUSEDVARS)

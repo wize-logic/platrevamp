@@ -37,6 +37,18 @@ the page, the CPU prescale, the texture upload, and the present with its
 vsync wait. The engine's `PC_TRACE_PACE` answers for the game; this answers
 for the window, which is the half no engine trace can see.
 
+In the one program the window takes the S-times frames straight out of the
+slot the game composed them into (the `pc_view.c` patch's handoff inside one
+process; the game logs `pc-view: a window in this process takes the S-times
+frames` once when it goes live), so `copy` reads 0.00 there whenever HD is
+on, and PC_BENCH's `publish` is the page's header alone. Measured 2026-10-02
+on this box: the 6,000-frame new-game at `--hd3d 4` and 16:9 went from 189 to
+234 fps unpaced, and the window's copy from 1.55 ms a present to 0.00.
+`PC_VIEW_INPROC_CHECK=1` on the bare game stands a reader thread up where the
+window would be and checks that no frame changed while it was held
+(`tests/inproc_view_test.sh`); `PC_VIEW_INPROC_CHECK=take` is the same reader
+checking nothing, for a `PC_BENCH` run set against one without it.
+
 `PORT_TESTS=`, `BENCH_FRAMES=`, `REACH_FRAMES=`, `DIFF_ARGS=`,
 `PORT_SAN_TESTS=`, `BATTLE=`, `BATTLE_AT=`, `BATTLE_FRAMES=` and `USE_ITEM=`
 narrow or redirect a run. No default any of those scripts owns is repeated

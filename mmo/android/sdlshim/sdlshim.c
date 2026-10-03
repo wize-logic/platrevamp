@@ -3152,6 +3152,17 @@ void mmo_sdlshim_background(int paused)
     pthread_mutex_unlock(&g_audio_lock);
 }
 
+/* Any thread may queue an event, as SDL allows; the viewer's
+ * platrevamp_viewer_request_quit is the caller. */
+int SDL_PushEvent(SDL_Event *ev)
+{
+    pthread_mutex_lock(&g_lock);
+    push_event(ev);
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
 /* A QUIT, from outside the event feeders: the app's exit hook uses it to ask
  * the viewer to leave before the process is torn down under its GL calls. */
 void mmo_sdlshim_push_quit(void)
@@ -3160,8 +3171,5 @@ void mmo_sdlshim_push_quit(void)
 
     memset(&ev, 0, sizeof ev);
     ev.type = SDL_QUIT;
-    pthread_mutex_lock(&g_lock);
-    push_event(&ev);
-    pthread_cond_broadcast(&g_cond);
-    pthread_mutex_unlock(&g_lock);
+    SDL_PushEvent(&ev);
 }

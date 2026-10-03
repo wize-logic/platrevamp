@@ -172,6 +172,11 @@ fi
 #                            carry it: that header declares the same surface on
 #                            every host, checked above, because the Windows
 #                            game never sees _WIN32
+#      launcher/onebin.c     the one program's threads and its image: the
+#                            game and the window as threads (_beginthreadex /
+#                            pthread), the console's addresses carried in the
+#                            PE image, and glibc's environment made safe to
+#                            write -- all three exist on one host each
 #      launcher/update.c     chmod +x, which Windows does not have at all
 #      launcher/xp_stat_compat.c  a whole file that exists only on Windows
 #      viewer/view_ui_gtl.c  localtime_r, which msvcrt spells differently
@@ -185,6 +190,7 @@ branch=$(cd "$ROOT" && { grep -rlE "^[[:space:]]*#.*_WIN32" --include=*.c \
            src launcher viewer 2>/dev/null || true; } | sort -u)
 expected="launcher/fetch.c
 launcher/launch_gui.c
+launcher/onebin.c
 launcher/update.c
 launcher/xp_stat_compat.c
 src/handoff.c
@@ -239,12 +245,12 @@ grep -q "i686-w64-mingw32" "$DOC" \
 for lib in SDL2 raylib freetype; do
     grep -qi "$lib" "$DOC" || bad "WINDOWS.md does not say where $lib comes from"
 done
-grep -qi "SDL2.dll" "$DOC" \
-    && ok "and says which library ships beside the window" \
-    || bad "WINDOWS.md does not mention SDL2.dll, the one file that must travel"
+grep -q "PlatRevamp.exe" "$DOC" \
+    && ok "and names the one program a release ships" \
+    || bad "WINDOWS.md does not name PlatRevamp.exe, the one program a release ships"
 
 # ------------------------------------------------------------- the release
-# The zip carries SDL2.dll, and the tree's notice for it names a version. The
+# The program links SDL2, and the tree's notice for it names a version. The
 # notice does not travel in the folder any more, but it is still what this
 # project says it ships: a bumped pin with a stale CREDITS describes a library
 # nobody built with -- cheap to catch here, invisible otherwise.
@@ -254,7 +260,7 @@ if [ -z "$sdlver" ]; then
 elif grep -qF "SDL2 $sdlver" "$ROOT/res/launcher/CREDITS"; then
     ok "CREDITS names the SDL2 the build fetches ($sdlver)"
 else
-    bad "CREDITS does not name SDL2 $sdlver -- the shipped DLL and the tree's notice disagree"
+    bad "CREDITS does not name SDL2 $sdlver -- the linked SDL2 and the tree's notice disagree"
 fi
 
 # And the doc has to still describe a Windows release that exists.

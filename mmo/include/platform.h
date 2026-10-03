@@ -226,6 +226,14 @@ void mmo_plat_unsetenv(const char *name);
  * Returns only on failure. */
 void mmo_plat_exec_self(void);
 
+/* The same, with these arguments after the program's own path (a NULL-ended
+ * list, NULL for none). The one program's front door starts itself again this
+ * way for a second session (include/inproc.h), and mmo_plat_exec_self comes
+ * back as a session with "--resume-session" when the environment says this is
+ * the one program (PLATREVAMP_INPROC=1). Returns only on failure, with the reason
+ * in mmo_plat_error(). */
+void mmo_plat_exec_self_args(const char *const *args);
+
 /* The player's home directory: $HOME, or the profile directory on Windows. */
 int mmo_plat_home(char *out, size_t cap);
 

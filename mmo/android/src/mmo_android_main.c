@@ -29,6 +29,7 @@
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <jni.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <android/native_window.h>
 #include <android/window.h>   /* AWINDOW_FLAG_FULLSCREEN */
@@ -383,6 +384,61 @@ static void log_capture_stdio(void)
     if (pthread_create(&t, NULL, log_pump, (void *)(intptr_t)fds[0]) == 0) {
         pthread_detach(t);
     }
+}
+
+/*
+ * EVERY exit() IN THIS LIBRARY LANDS HERE (-Wl,--wrap=exit, Makefile.android).
+ *
+ * A plain exit() runs the exit handlers of every library in the process, the
+ * system's included, and an app process is never meant to: Android ends one by
+ * killing it. Run that way, libinput.so's own teardown trips its UBSan check
+ * under the input events still arriving (SIGABRT, "ubsan: type-mismatch", on
+ * every exit from the door or the game, measured on the RG556), and before it
+ * was a SIGSEGV in a system library 13 ms into the shim's exit hook.
+ *
+ * What the exits have to do is ours: the card flush, the offline report, the
+ * shim parking the viewer -- all atexit()s in this one library, which bionic
+ * files under this library's __dso_handle. So those run, by __cxa_finalize
+ * on that handle; then what they print is given a moment to reach the log;
+ * then the process ends with _exit and no other library's handlers at all.
+ */
+extern void *__dso_handle;
+extern void __cxa_finalize(void *dso);
+
+void __wrap_exit(int status) __attribute__((noreturn));
+void __wrap_exit(int status)
+{
+    static pthread_t owner;
+    static int taken;
+    int i;
+
+    if (__atomic_exchange_n(&taken, 1, __ATOMIC_ACQ_REL)) {
+        /* One exit at a time. The same thread again is a handler exiting
+         * from inside the first; anybody else waits for the first to end
+         * the process, which is never long. */
+        if (pthread_equal(owner, pthread_self())) {
+            _exit(status);
+        }
+        for (;;) {
+            pause();
+        }
+    }
+    owner = pthread_self();
+    LOGI("exit(%d): this library's exit handlers, then out", status);
+    mmo_calibrate_flush();
+    __cxa_finalize(&__dso_handle);
+    fflush(NULL);
+    /* The pump is a thread reading a pipe; the last lines are still in it. */
+    for (i = 0; i < 50; i++) {
+        int queued = 0;
+
+        if (ioctl(STDERR_FILENO, FIONREAD, &queued) != 0 || queued <= 0) {
+            break;
+        }
+        usleep(10 * 1000);
+    }
+    LOGI("exit(%d): done", status);
+    _exit(status);
 }
 
 /* The engine, when this library has one. Weak so an APK without it still

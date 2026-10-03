@@ -1505,6 +1505,28 @@ elif python3 "$ROOT/tools/portlooks.py" --hg "$SRC4" --bw "$SRC5" --pt "$ROM" \
             bad "a refill at new bases replaces the package rather than adding a band"
             tail -2 "$tmp/clooks2.log" | sed 's/^/       /'
         fi
+        # The packages loaded beside this one come as DIR:pkg,pkg, and on a
+        # player's Windows machine DIR is C:\..., so the split is the LAST
+        # colon. Split at the first, the world package's longer class-name
+        # bank was never read and every launch refilled and refused (the
+        # owner's log, 2026-10-02). A world whose bank already holds 109
+        # names, under a folder with a colon in its name, has to line up.
+        mkdir -p "$tmp/c:mods/world/.cooked/narc/msgdata/pl_msg.narc"
+        cp "$tmp/clooks/.cooked/narc/msgdata/pl_msg.narc/619" \
+           "$tmp/c:mods/world/.cooked/narc/msgdata/pl_msg.narc/619"
+        if "$BUILD/platrevamp-launch" --compose-looks "$SRC4" "$SRC5" "$ROM" \
+                "$tmp/clooks3" 470 109 15 "$tmp/c:mods:world" \
+                > "$tmp/clooks3.log" 2>&1 \
+           && grep -q '^v1 470 109 15$' "$tmp/clooks3/composed.txt" \
+           && python3 "$ROOT/tools/portlooks.py" --hg "$SRC4" --bw "$SRC5" \
+                --pt "$ROM" --pkg "$tmp/looks3" --class-base 109 --back-base 15 \
+                --others "$tmp/c:mods:world" > "$tmp/looks3.log" 2>&1 \
+           && diff -r "$tmp/looks3/.cooked" "$tmp/clooks3/.cooked" > /dev/null 2>&1; then
+            ok "a world package's names are read under a folder with a colon in it, by both fills alike"
+        else
+            bad "a world package's names are read under a folder with a colon in it, by both fills alike"
+            tail -1 "$tmp/clooks3.log" "$tmp/looks3.log" 2>/dev/null | sed 's/^/       /'
+        fi
     else
         bad "the launcher's own look fill runs"
         tail -2 "$tmp/clooks.log" | sed 's/^/       /'

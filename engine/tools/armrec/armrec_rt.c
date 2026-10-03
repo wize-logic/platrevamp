@@ -8,9 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <emmintrin.h>  /* vram_blk_merge, which enables SSE2 for itself */
 #else
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -28,6 +30,45 @@
 
 int armrec_mem_ready = 0;
 int armrec_trace = 0;
+
+#if defined(_WIN32)
+/*
+ * A fixed address, the way every region below is claimed on Windows: the
+ * address or nothing.
+ *
+ * OR THE PROGRAM'S OWN IMAGE. A program can carry the console's addresses in a
+ * section of its own -- PlatRevamp's one program does (mmo/launcher/onebin.c),
+ * because the loader maps an image before anything else in the process exists
+ * and nothing can then take those addresses from it -- and VirtualAlloc
+ * refuses an address inside an image. A range that lies wholly inside a
+ * committed, writable section of an image is therefore already this
+ * process's, and is handed back zeroed, which is what a fresh VirtualAlloc
+ * would have handed back. Releasing it is a no-op (VirtualFree refuses an
+ * image too, and changes nothing).
+ */
+static void *win_fixed(uint32_t base, uint32_t size)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    void *want = (void *)(uintptr_t)base;
+    void *p = VirtualAlloc(want, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+    if (p != NULL)
+        return p;
+    if (VirtualQuery(want, &mbi, sizeof mbi) == 0)
+        return NULL;
+    if (mbi.Type != MEM_IMAGE || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) == 0 ||
+        (uintptr_t)mbi.BaseAddress + mbi.RegionSize < (uintptr_t)base + size) {
+        SetLastError(ERROR_INVALID_ADDRESS);
+        return NULL;
+    }
+    /* Never written is already zero; touching it would only commit 50 MB of
+     * pages nobody has asked for yet. */
+    if (mbi.Protect & PAGE_READWRITE)
+        memset(want, 0, size);
+    return want;
+}
+#endif
 uint32_t armrec_sp = ARM_STACK_TOP;
 
 static char mem_err[512] = "";
@@ -174,6 +215,68 @@ static void *vram_store;                         /* the nine banks, 0xA4000 */
 static unsigned long vram_remap_count;
 
 unsigned long armrec_vram_remaps(void) { return vram_remap_count; }
+
+/*
+ * PC_TRACE_VRAM=1: what keeping VRAM coherent costs, frame by frame. On
+ * Windows the windows and the store are separate memory reconciled by copy
+ * (vram_copy, below), and the game remaps -- sometimes many times a frame
+ * while it streams textures -- so a frame can spend its budget here and the
+ * pacer files it under "game", which is where the guest code that wrote
+ * VRAMCNT was running. A frame over a millisecond is said with its remap
+ * count and the split; every 600 frames, the run so far.
+ */
+static int vram_trace = -1;
+static double vt_remap_ms, vt_back_ms, vt_out_ms;   /* this frame */
+/* Inside the remaps: saving the moving banks back, and the push split by
+ * whether it landed in a window's first mirror or one of the others. */
+static double vt_save_ms;
+static unsigned long vt_push_first, vt_push_mirror;  /* 16 KB blocks */
+static unsigned long vram_lazy_fills;  /* Windows' lazy mirrors, touched */
+static unsigned long vt_remaps, vt_frames;
+static double vt_total_ms;
+
+static double vt_now_ms(void) {
+#if defined(_WIN32)
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER t;
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+#endif
+}
+
+static int vt_on(void) {
+    if (vram_trace < 0) {
+        const char *e = getenv("PC_TRACE_VRAM");
+        vram_trace = e != NULL && e[0] != '\0' && e[0] != '0';
+    }
+    return vram_trace;
+}
+
+static void vt_frame(void) {
+    double ms = vt_remap_ms + vt_back_ms + vt_out_ms;
+
+    vt_frames++;
+    vt_total_ms += ms;
+    if (ms > 1.0)
+        fprintf(stderr, "armrec-vram: frame %lu: %.2f ms -- %lu remap(s) %.2f "
+                "(save back %.2f; pushed %lu blocks to first mirrors, left %lu in "
+                "the others to fill on touch), render copy back %.2f, out %.2f\n", vt_frames, ms,
+                vt_remaps, vt_remap_ms, vt_save_ms, vt_push_first,
+                vt_push_mirror, vt_back_ms, vt_out_ms);
+    if (vt_frames % 600 == 0)
+        fprintf(stderr, "armrec-vram: %lu frames, %.3f ms a frame keeping VRAM "
+                "coherent, %lu remaps in all, %lu lazy mirror block(s) touched\n",
+                vt_frames, vt_total_ms / (double)vt_frames, vram_remap_count,
+                vram_lazy_fills);
+    vt_remap_ms = vt_back_ms = vt_out_ms = vt_save_ms = 0.0;
+    vt_remaps = 0;
+    vt_push_first = vt_push_mirror = 0;
+}
 
 void *armrec_vram_bank_ptr(int b) {
     if (!vram_store || b < 0 || b >= ARM_VRAM_BANKS) return NULL;
@@ -626,14 +729,112 @@ static int vram_backing(void) {
  * with its true aliasing is the oracle that would catch a game relying on
  * either.
  */
-static void vram_copy(int to_windows, int all_mirrors) {
+/*
+ * One window block into its store block: the 64-byte runs that differ are
+ * copied, and the answer is whether any did. The store ends equal to the
+ * window either way, which is what memcmp-then-memcpy left, so the claim
+ * rule below is unchanged.
+ *
+ * NOT msvcrt's memcmp, which is the one a 32-bit mingw build calls: on the
+ * owner's machine it is a four-bytes-a-turn scalar loop (disassembled from
+ * SysWOW64\msvcrt.dll, 2026-10-02), and a frame streaming textures sends
+ * ~1,800 blocks through here -- 2.5 ms of the worst frame's 4.1 ms of VRAM
+ * upkeep (PC_TRACE_VRAM over the new-game replay). Both sides are 16 KB
+ * aligned (the windows by address, the store by VirtualAlloc), so the loads
+ * and stores are aligned. The function carries its own SSE2: this file is
+ * built at the plain -m32 floor, which has none.
+ */
+__attribute__((target("sse2")))
+static int vram_blk_merge(char *sto, const char *win) {
+    int changed = 0;
+    uint32_t o;
+
+    for (o = 0; o < ARM_VRAM_BLK; o += 64) {
+        const __m128i w0 = _mm_load_si128((const __m128i *)(win + o));
+        const __m128i w1 = _mm_load_si128((const __m128i *)(win + o + 16));
+        const __m128i w2 = _mm_load_si128((const __m128i *)(win + o + 32));
+        const __m128i w3 = _mm_load_si128((const __m128i *)(win + o + 48));
+        __m128i *s = (__m128i *)(sto + o);
+        const __m128i eq = _mm_and_si128(
+            _mm_and_si128(_mm_cmpeq_epi8(w0, _mm_load_si128(s)),
+                          _mm_cmpeq_epi8(w1, _mm_load_si128(s + 1))),
+            _mm_and_si128(_mm_cmpeq_epi8(w2, _mm_load_si128(s + 2)),
+                          _mm_cmpeq_epi8(w3, _mm_load_si128(s + 3))));
+
+        if (_mm_movemask_epi8(eq) != 0xFFFF) {
+            _mm_store_si128(s, w0);
+            _mm_store_si128(s + 1, w1);
+            _mm_store_si128(s + 2, w2);
+            _mm_store_si128(s + 3, w3);
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+/* Windows -> store under MAP/OFF, the first mirror of each window, for the
+ * banks BANKS marks (every bank when BANKS is NULL). */
+static void vram_copy_back(const uint8_t (*map)[VW_MAXBLK],
+                           const uint32_t (*off)[VW_MAXBLK],
+                           const uint8_t *banks) {
     int w, i;
-    /* One flag per 16 KB store block, for the windows->store direction: the
-     * first alias that differs claims the block, and the later aliases --
-     * which now differ only because the store moved under them -- must not
-     * write it back. Cleared per pass; the store is 41 blocks. */
+    /* One flag per 16 KB store block: the first alias that differs claims the
+     * block, and the later aliases -- which now differ only because the store
+     * moved under them -- must not write it back. Cleared per pass; the store
+     * is 41 blocks. */
     uint8_t claimed[ARM_VRAM_STORE / ARM_VRAM_BLK] = { 0 };
 
+    for (w = 0; w < VW_COUNT; w++) {
+        uint32_t at = vram_win[w].base;
+
+        for (i = 0; i < vram_win[w].blocks; i++) {
+            int bank = map[w][i] - 1;
+            size_t blk;
+            char *win, *sto;
+
+            if (!map[w][i]) continue;
+            if (banks != NULL && !banks[bank]) continue;
+            blk = ((size_t)vram_lcdc_blk[bank] * ARM_VRAM_BLK + off[w][i])
+                  / ARM_VRAM_BLK;
+            win = (char *)(uintptr_t)(at + (uint32_t)i * ARM_VRAM_BLK);
+            sto = (char *)vram_store + blk * ARM_VRAM_BLK;
+            if (!claimed[blk] && vram_blk_merge(sto, win)) {
+                /*
+                 * ONLY A BLOCK THAT CHANGED, AND THE REASON IS A BANK
+                 * SMALLER THAN ITS WINDOW. Bank I is 16 KB and mst 2
+                 * lays it over eight window blocks by wrapping, so on
+                 * POSIX all eight are one page and here they are eight
+                 * pages aliasing one store block. Copying all eight
+                 * unconditionally let the seven the guest never wrote
+                 * clobber the one it did -- the sub screen's OBJ tiles,
+                 * uploaded through block 0 at boot, erased by block 1's
+                 * zeros a line of this loop later, which is why every
+                 * battle's bottom screen on Windows was the backdrop
+                 * color. Every store->windows push (vram_copy at every
+                 * render end, and the remap's own push) leaves all
+                 * aliases equal to the store, so at reconcile time a
+                 * block that differs is a block the guest wrote since,
+                 * and one that matches carries nothing. Two aliases both
+                 * written, differently, in one slice is the one shape
+                 * this cannot arbitrate -- the first one this loop meets
+                 * wins -- and it is a narrower cousin of the two caveats
+                 * already recorded above. The merge has already copied
+                 * it; what is left is the claim.
+                 */
+                claimed[blk] = 1;
+            }
+        }
+    }
+}
+
+static void vram_copy(int to_windows, int all_mirrors) {
+    int w, i;
+
+    if (!to_windows) {
+        vram_copy_back((const uint8_t (*)[VW_MAXBLK])vram_map,
+                       (const uint32_t (*)[VW_MAXBLK])vram_off, NULL);
+        return;
+    }
     for (w = 0; w < VW_COUNT; w++) {
         uint32_t mirrors =
             all_mirrors ? vram_win[w].span / vram_win[w].period : 1u;
@@ -644,43 +845,13 @@ static void vram_copy(int to_windows, int all_mirrors) {
 
             for (i = 0; i < vram_win[w].blocks; i++) {
                 int bank = vram_map[w][i] - 1;
-                char *win, *sto;
 
                 if (!vram_map[w][i]) continue;
-                win = (char *)(uintptr_t)(at + (uint32_t)i * ARM_VRAM_BLK);
-                sto = (char *)vram_store +
-                      (size_t)vram_lcdc_blk[bank] * ARM_VRAM_BLK +
-                      vram_off[w][i];
-                if (to_windows) {
-                    memcpy(win, sto, ARM_VRAM_BLK);
-                } else if (!claimed[((size_t)vram_lcdc_blk[bank] * ARM_VRAM_BLK +
-                                     vram_off[w][i]) / ARM_VRAM_BLK] &&
-                           memcmp(sto, win, ARM_VRAM_BLK) != 0) {
-                    /*
-                     * ONLY A BLOCK THAT CHANGED, AND THE REASON IS A BANK
-                     * SMALLER THAN ITS WINDOW. Bank I is 16 KB and mst 2
-                     * lays it over eight window blocks by wrapping, so on
-                     * POSIX all eight are one page and here they are eight
-                     * pages aliasing one store block. Copying all eight
-                     * unconditionally let the seven the guest never wrote
-                     * clobber the one it did -- the sub screen's OBJ tiles,
-                     * uploaded through block 0 at boot, erased by block 1's
-                     * zeros a line of this loop later, which is why every
-                     * battle's bottom screen on Windows was the backdrop
-                     * color. Every store->windows push (the other branch,
-                     * and it runs at every render end and remap) leaves all
-                     * aliases equal to the store, so at reconcile time a
-                     * block that differs is a block the guest wrote since,
-                     * and one that matches carries nothing. Two aliases both
-                     * written, differently, in one slice is the one shape
-                     * this cannot arbitrate -- the first one this loop meets
-                     * wins -- and it is a narrower cousin of the two caveats
-                     * already recorded above.
-                     */
-                    memcpy(sto, win, ARM_VRAM_BLK);
-                    claimed[((size_t)vram_lcdc_blk[bank] * ARM_VRAM_BLK +
-                             vram_off[w][i]) / ARM_VRAM_BLK] = 1;
-                }
+                memcpy((char *)(uintptr_t)(at + (uint32_t)i * ARM_VRAM_BLK),
+                       (char *)vram_store +
+                           (size_t)vram_lcdc_blk[bank] * ARM_VRAM_BLK +
+                           vram_off[w][i],
+                       ARM_VRAM_BLK);
             }
         }
     }
@@ -689,24 +860,127 @@ static void vram_copy(int to_windows, int all_mirrors) {
 
 /* The frame's render, bracketed -- no-ops where the views alias for real. */
 void armrec_vram_render_begin(void) {
+    if (vt_on()) vt_frame();
 #if defined(_WIN32)
-    if (vram_mapped) vram_copy(0, 0);
+    if (vram_mapped) {
+        double t0 = vram_trace ? vt_now_ms() : 0.0;
+        vram_copy(0, 0);
+        if (vram_trace) vt_back_ms += vt_now_ms() - t0;
+    }
 #endif
 }
 
 void armrec_vram_render_end(void) {
 #if defined(_WIN32)
-    if (vram_mapped) vram_copy(1, 0);
+    if (vram_mapped) {
+        double t0 = vram_trace > 0 ? vt_now_ms() : 0.0;
+        vram_copy(1, 0);
+        if (vram_trace > 0) vt_out_ms += vt_now_ms() - t0;
+    }
 #endif
 }
+
+#if defined(_WIN32)
+/*
+ * LAZY MIRRORS. A window's mirrors after the first were filled by copying on
+ * every remap that moved their block, and a frame that streams textures
+ * remaps 220-256 times: 25,088 of the 28,672 blocks such a frame pushed went
+ * to mirrors nothing reads (2026-10-02, PC_TRACE_VRAM over the new-game
+ * replay -- about 9 of its 12 ms). Those mirrors were only ever approximately
+ * current anyway: between remaps only the first is refreshed.
+ *
+ * So a remap now marks a mirror block lazy and takes away its access, one
+ * VirtualProtect per contiguous run, and a block already lazy costs nothing --
+ * which is the streaming case, the same banks in and out of LCDC. The first
+ * touch of a lazy block faults; pc_win_fiber.c's handler asks
+ * armrec_vram_fault(), which fills the block from the window's FIRST mirror
+ * (what the console's aliasing would show at that instant, newer than the
+ * store copy the old push used) or with zeros for a hole, gives the access
+ * back and resumes the instruction. A touched block is live again, exactly as
+ * a pushed one was, until a remap moves it.
+ */
+#define VW_MAXMIR 16
+static uint8_t vram_lazy[VW_COUNT][VW_MAXMIR][VW_MAXBLK];
+static CRITICAL_SECTION vram_lazy_cs;
+static int vram_lazy_ready;
+static uint32_t lazy_run_at, lazy_run_len;
+
+static void lazy_flush(void) {
+    DWORD old;
+
+    if (lazy_run_len)
+        VirtualProtect((void *)(uintptr_t)lazy_run_at, lazy_run_len,
+                       PAGE_NOACCESS, &old);
+    lazy_run_len = 0;
+}
+
+static void lazy_mark(int w, uint32_t m, int i) {
+    uint32_t at = vram_win[w].base + m * vram_win[w].period +
+                  (uint32_t)i * ARM_VRAM_BLK;
+
+    if (vram_lazy[w][m][i]) {               /* already shut: nothing to do */
+        lazy_flush();
+        return;
+    }
+    vram_lazy[w][m][i] = 1;
+    if (lazy_run_len && lazy_run_at + lazy_run_len == at) {
+        lazy_run_len += ARM_VRAM_BLK;
+    } else {
+        lazy_flush();
+        lazy_run_at = at;
+        lazy_run_len = ARM_VRAM_BLK;
+    }
+}
+
+/* An access violation at ADDR: 1 when it was a lazy mirror block, now filled
+ * and open, so the faulting instruction can simply run again. */
+int armrec_vram_fault(unsigned int addr) {
+    uint32_t off, m;
+    int w, i, fixed = 0;
+
+    if (!vram_lazy_ready || addr < ARM_VRAM_BASE ||
+        addr >= ARM_VRAM_BASE + ARM_VRAM_SIZE)
+        return 0;
+    for (w = 0; w < VW_COUNT; w++)
+        if (addr >= vram_win[w].base &&
+            addr < vram_win[w].base + vram_win[w].span)
+            break;
+    if (w == VW_COUNT) return 0;
+    off = addr - vram_win[w].base;
+    m = off / vram_win[w].period;
+    i = (int)((off % vram_win[w].period) / ARM_VRAM_BLK);
+    if (m == 0 || m >= VW_MAXMIR || i >= vram_win[w].blocks) return 0;
+
+    EnterCriticalSection(&vram_lazy_cs);
+    if (vram_lazy[w][m][i]) {
+        char *win = (char *)(uintptr_t)(vram_win[w].base + m * vram_win[w].period +
+                                        (uint32_t)i * ARM_VRAM_BLK);
+        const char *first = (const char *)(uintptr_t)(vram_win[w].base +
+                                                      (uint32_t)i * ARM_VRAM_BLK);
+        DWORD old;
+
+        if (VirtualProtect(win, ARM_VRAM_BLK, PAGE_READWRITE, &old)) {
+            if (vram_map[w][i]) memcpy(win, first, ARM_VRAM_BLK);
+            else memset(win, 0, ARM_VRAM_BLK);
+            vram_lazy[w][m][i] = 0;
+            vram_lazy_fills++;
+            fixed = 1;
+        }
+    } else {
+        /* Another thread filled it first: retry if it is open now. */
+        MEMORY_BASIC_INFORMATION mbi;
+        fixed = VirtualQuery((const void *)(uintptr_t)addr, &mbi, sizeof mbi)
+                    == sizeof mbi && mbi.Protect == PAGE_READWRITE;
+    }
+    LeaveCriticalSection(&vram_lazy_cs);
+    return fixed;
+}
+#endif
 
 static int vram_remap(void) {
     int w, b, i;
 
 #if defined(_WIN32)
-    /* Writes made through the old arrangement go home first; the map they
-     * were made under is still in vram_map until the rebuild below. */
-    if (vram_mapped) vram_copy(0, 0);
 
     /*
      * INCREMENTAL AFTER THE FIRST BUILD, the same diff as the POSIX path
@@ -735,6 +1009,40 @@ static int vram_remap(void) {
         for (b = 0; b < ARM_VRAM_BANKS; b++)
             vram_place_bank(b, vram_cnt_live[b]);
 
+        /*
+         * WRITES GO HOME FIRST, BUT ONLY WHAT IS MOVING. The push below
+         * rewrites exactly the blocks whose mapping changed, so theirs are the
+         * only window bytes about to be lost; every other block keeps its
+         * bytes, and the render bracket's full reconcile brings the store up
+         * to date once a frame, before anything reads the store (the extended
+         * palettes, texture slots and capture all read it at render time).
+         * Saving every mapped block back on every remap compared ~656 KB each
+         * time, and a frame that streams textures remaps 220-256 times: 18-22
+         * ms in memcmp, the "game" spikes of the owner's session on Windows
+         * (2026-10-02, PC_TRACE_VRAM over pc/replays/new-game.txt). Whole
+         * banks rather than single blocks, so a bank that wraps over several
+         * blocks of its window goes home as one.
+         */
+        if (!full) {
+            uint8_t moving[ARM_VRAM_BANKS] = { 0 };
+            int any = 0;
+
+            for (w = 0; w < VW_COUNT; w++)
+                for (i = 0; i < vram_win[w].blocks; i++) {
+                    if (vram_map[w][i] == old_map[w][i]
+                        && (!vram_map[w][i] || vram_off[w][i] == old_off[w][i]))
+                        continue;
+                    if (old_map[w][i]) { moving[old_map[w][i] - 1] = 1; any = 1; }
+                    if (vram_map[w][i]) { moving[vram_map[w][i] - 1] = 1; any = 1; }
+                }
+            if (any) {
+                double t0 = vram_trace > 0 ? vt_now_ms() : 0.0;
+                vram_copy_back((const uint8_t (*)[VW_MAXBLK])old_map,
+                               (const uint32_t (*)[VW_MAXBLK])old_off, moving);
+                if (vram_trace > 0) vt_save_ms += vt_now_ms() - t0;
+            }
+        }
+
         if (full) {
             /* The floor: every VRAM address readable and zero, as on POSIX
              * -- except writable, because there is no cheap way to trap a
@@ -742,6 +1050,7 @@ static int vram_remap(void) {
             memset((void *)(uintptr_t)ARM_VRAM_BASE, 0, ARM_VRAM_SIZE);
             vram_copy(1, 1);
         } else {
+            EnterCriticalSection(&vram_lazy_cs);
             for (w = 0; w < VW_COUNT; w++) {
                 uint32_t mirrors = vram_win[w].span / vram_win[w].period;
                 uint32_t m;
@@ -755,8 +1064,14 @@ static int vram_remap(void) {
                             && (!vram_map[w][i]
                                 || vram_off[w][i] == old_off[w][i]))
                             continue;
+                        if (m > 0) {
+                            vt_push_mirror++;
+                            lazy_mark(w, m, i);
+                            continue;
+                        }
                         win = (char *)(uintptr_t)
                                   (at + (uint32_t)i * ARM_VRAM_BLK);
+                        vt_push_first++;
                         if (!vram_map[w][i]) {
                             memset(win, 0, ARM_VRAM_BLK);
                         } else {
@@ -770,6 +1085,8 @@ static int vram_remap(void) {
                     }
                 }
             }
+            lazy_flush();
+            LeaveCriticalSection(&vram_lazy_cs);
         }
     }
 
@@ -935,9 +1252,16 @@ void armrec_vram_touch(void) {
                            vram_cnt_mask[b]);
     if (vram_mapped && !memcmp(now, vram_cnt_live, sizeof now)) return;
     memcpy(vram_cnt_live, now, sizeof now);
-    if (vram_remap() != 0) {
-        fprintf(stderr, "armrec: %s\n", mem_err);
-        abort();
+    {
+        double t0 = vram_trace > 0 ? vt_now_ms() : 0.0;
+        if (vram_remap() != 0) {
+            fprintf(stderr, "armrec: %s\n", mem_err);
+            abort();
+        }
+        if (vram_trace > 0) {
+            vt_remap_ms += vt_now_ms() - t0;
+            vt_remaps++;
+        }
     }
 }
 
@@ -978,13 +1302,20 @@ static int armrec_vram_init(void) {
                  (unsigned long)GetLastError());
         return -1;
     }
-    if (VirtualAlloc((LPVOID)(uintptr_t)ARM_VRAM_BASE, ARM_VRAM_SIZE,
-                     MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == NULL) {
+    if (win_fixed(ARM_VRAM_BASE, ARM_VRAM_SIZE) == NULL) {
         snprintf(mem_err, sizeof mem_err,
                  "VirtualAlloc failed for VRAM at 0x%08X, error %lu",
                  ARM_VRAM_BASE, (unsigned long)GetLastError());
         return -1;
     }
+    if (!vram_lazy_ready) {
+        InitializeCriticalSection(&vram_lazy_cs);
+        vram_lazy_ready = 1;
+    }
+    /* A fresh claim is all open memory, so no block is lazy whatever an
+     * earlier claim in this process left marked. */
+    memset(vram_lazy, 0, sizeof vram_lazy);
+    lazy_run_len = 0;
     memset(vram_cnt_live, 0, sizeof vram_cnt_live);
     return vram_remap();
 #else
@@ -1467,8 +1798,7 @@ int armrec_mem_init(void) {
          * write.
          */
         region_mapped[i] = 1;
-        p = VirtualAlloc((LPVOID)(uintptr_t)regions[i].base, regions[i].size,
-                               MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        p = win_fixed(regions[i].base, regions[i].size);
         if (p == NULL) {
             snprintf(mem_err, sizeof mem_err,
                      "VirtualAlloc failed for %s at 0x%08X (size 0x%X), error %lu",

@@ -50,6 +50,7 @@ SUITE = [
     ("ci",                 ["{root}/tests/ci_test.sh", "{root}/ci.sh",
                             "{root}/../.github/workflows/client.yml", "{root}/../start-server.sh"]),
     ("package",            ["{root}/tests/package_test.sh", "{root}"]),
+    ("onebin",             ["{root}/tests/onebin_test.sh", "{root}", "{build}"]),
     ("viewer",             ["{root}/tests/viewer_test.sh", "{root}", "{build}"]),
     ("crowd",              ["{root}/tests/crowd_test.sh", "{root}", "{build}", "{engine}"]),
     ("heap",               ["{root}/tests/heap_test.sh", "{root}", "{build}", "{engine}"]),
@@ -90,6 +91,7 @@ SUITE = [
     ("sound",              ["{root}/tests/sound_test.sh", "{root}", "{build}", "{engine}"]),
     ("soundtrack",         ["{root}/tests/soundtrack_test.sh", "{root}", "{build}", "{engine}"]),
     ("viewpage",           ["{root}/tests/viewpage_test.sh", "{root}", "{build}", "{engine}"]),
+    ("inproc_view",        ["{root}/tests/inproc_view_test.sh", "{root}", "{build}", "{engine}"]),
     ("crowd_perf",         ["{root}/tests/crowd_perf_test.sh", "{root}", "{build}", "{engine}"]),
     ("screenshot",         ["{root}/tests/screenshot_test.sh", "{root}", "{build}", "{engine}"]),
     ("mapformat",          ["{root}/tests/mapformat_test.sh", "{root}", "{engine}"]),
@@ -98,6 +100,7 @@ SUITE = [
     ("follower_field",     ["{root}/tests/follower_field_test.sh", "{root}", "{build}", "{engine}"]),
     ("import",             ["{root}/tests/import_test.sh", "{root}", "{build}", "{engine}"]),
     ("windows",            ["{root}/tests/windows_test.sh", "{root}", "{engine}"]),
+    ("windev",             ["{root}/tests/windev_test.sh", "{root}"]),
     ("arm",                ["{root}/tests/arm_test.sh", "{root}", "{engine}"]),
 ]
 

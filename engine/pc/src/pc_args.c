@@ -136,6 +136,11 @@ static const struct pc_opt PC_OPTS[] = {
       " driver's rasterizer, swept with --gpu3d-diff per machine; the"
       " default is llvmpipe's own sweep (0.25, where the exact class"
       " lands at zero)" },
+    { "--gpu3d-async",    "PC_GPU3D_ASYNC",    "0|1",
+      "the gl producer reads its picture back through two alternating pixel"
+      " buffers, a frame behind, instead of stalling on the read; 0 puts the"
+      " synchronous read back for the comparison anyone doubting that frame"
+      " of latency wants to make (default 1)" },
     { "--gpu3d-diff",     "PC_GPU3D_DIFF",     "DIR",
       "render every frame with the selected producer AND the software"
       " oracle, and diff the two pictures: claim-class verdicts, per-row/"
@@ -310,6 +315,19 @@ static const struct pc_opt PC_OPTS[] = {
       " and prints those means over the late frames alone: a count says how"
       " often a frame missed, that split says what it missed on. With --bench"
       " as well, the worst miss names which part of the work it was" },
+    { "--memmap",         "PC_MEMMAP",         NULL,
+      "Windows: print the low address space as the loader left it -- every"
+      " region below the guest map and every image above it -- on a run that"
+      " starts, to compare with the one a run that cannot claim the"
+      " console's addresses prints before it stops" },
+    { "--trace-vram",     "PC_TRACE_VRAM",     NULL,
+      "what keeping VRAM coherent costs, frame by frame: any frame that spends"
+      " over a millisecond on it, with how many times the game remapped a bank"
+      " in it and the split between the remaps and the render's own copies,"
+      " and every 600 frames the mean. On Windows the windows and the store"
+      " are separate memory reconciled by copying, and a frame that streams"
+      " textures can remap hundreds of times; the pacer files that time under"
+      " the game, because the game's code wrote VRAMCNT" },
     { "--boot-watchdog",  "PC_BOOT_WATCHDOG",  "SECONDS",
       "after N seconds print where the run is sitting and exit -- for a silent spin" },
     { "--probe-2d",       "PC_PROBE_2D",       "N[-M]",

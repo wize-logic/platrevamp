@@ -10,8 +10,8 @@ the fused binary, measured at
 something you build for yourself and never something that gets uploaded.
 
 **The folder is the game and what the game opens, and nothing else.** A file
-is in it only if a program in it runs or reads that file — the three
-programs, the two pictures the launcher draws, `revision.txt` the feed reads,
+is in it only if the program in it runs or reads that file — the one
+program, the two pictures the front door draws, `revision.txt` the feed reads,
 and the two empty directories the player fills. No README, no manifest, no
 credits file, no licence text, and not the headless client either: every one
 of those was a file a player had to be told to ignore on the way to the game,
@@ -21,7 +21,7 @@ needs it is already reading. The hashes are written *beside* the archive as
 not a file the folder carries.
 
 `tests/package_test.sh` holds the exact file list independently of
-`package.sh` — seven files on Linux, eight on Windows — and checks the ones
+`package.sh` — four files on each host — and checks the ones
 that left by name, so a re-added README or manifest says which it was rather
 than only moving a count. This page holds the classes. A new kind of file is
 a decision here first, then a line in both lists.
@@ -110,7 +110,7 @@ and it keeps a `dist` run from leaving the binaries you play with locally
 compiled with the server pinned and `SERVER_SETTABLE=0`.
 
 The staged copies are then `strip --strip-debug`'d, which is most of the
-download: the Linux game goes from 53 MB to 10. Not `-s`. `bin/pokeplatinum`
+download: the Linux game goes from 53 MB to 10. Not `-s`. The program
 reads its OWN `.symtab` at runtime -- `pc/src/pc_sym.c` resolves the overlay
 statics that a reload has to reset by name, and says outright that the cost of
 that design is a binary which is not stripped -- so the debugging sections go
@@ -124,13 +124,11 @@ the git trees the programs are built from.
 
 | what | whose | in the artifact? |
 |---|---|---|
-| `bin/platrevamp-launch`, `bin/platrevamp-view`, and the front door (`platrevamp`, or `PlatRevamp.cmd` on Windows) | this repository, AGPLv3 | yes — programs we compiled, and the two that put the game on a screen |
-| `bin/pokeplatinum` | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run |
-| `bin/platrevamp-client`, the netcode driven with no window | this repository, AGPLv3 | **no** — nothing in the folder starts it and no player runs it; it is a tool, and a tool belongs in a build tree |
+| `platrevamp` (`PlatRevamp.exe` on Windows), the one program: the game, the front door and the window in one process (`include/inproc.h`) | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run. It is at the top of the folder, with nothing in front of it: no script, no shortcut, no `bin/` |
+| `platrevamp-client`, the netcode driven with no window | this repository, AGPLv3 | **no** — nothing in the folder starts it and no player runs it; it is a tool, and a tool belongs in a build tree |
 | the AGPLv3 and GPLv3 texts | the two licences the folder's object code is under | **no** — named on this page, in full in the two git trees |
 | `README.md`, `MANIFEST`, `res/launcher/CREDITS`, the `PUT-…-HERE.txt` notes | this repository | **no** — none of them is opened by a program in the folder. What they said is this page's, and the hashes are the `.sha256` beside the archive |
-| `bin/SDL2.dll`, Windows only | SDL2, zlib licence. A library, not game data | yes — the one library a `-static` exe cannot absorb, and the window does not open without it. zlib attaches its notice to *source* distribution and this is object code |
-| `bin/libraylib.so.*`, Linux only | raylib, zlib licence. A library, not game data | yes -- the front door links it shared and its soname is not one a Linux machine already has, so without it the launcher stops at the loader and no window opens. It sits in `bin/` because the launcher's runpath is `$ORIGIN`, which needs no script and no environment variable and cannot be undone by an update |
+| SDL2, raylib and freetype | zlib (SDL2, raylib) and FreeType's own licence. Libraries, not game data | yes, **inside the program** — linked static on both hosts, so no `SDL2.dll` or `libraylib.so` travels beside it. zlib attaches its notice to *source* distribution and this is object code |
 | launcher `bg.png` / `wordmark.png` | public-domain Bierstadt scan; wordmark drawn here (DejaVu/Bitstream Vera); raygui is zlib, notice in the tree's `res/launcher/CREDITS` | yes — the launcher loads both at startup, and they are rights we hold or that require only a notice |
 | `revision.txt` | this repository's commit count (`git rev-list --count HEAD`) | yes — the launcher's feed reads it as the install revision |
 | `mods/` and `rom/` | this repository | yes, as two EMPTY directories — they are where the player puts their own, and each program looks in its own one. What may go in `mods/` is the two rows below |
@@ -145,7 +143,7 @@ the git trees the programs are built from.
 The decomp checkout the server reads has no top-level licence.
 It is a data source for the server, not a file this artifact copies. The
 player's ROM is the runtime image the fused binary reads; 6.5.6 measured
-that a live `bin/pokeplatinum` maps its own ELF, 32-bit libc, `/dev/shm`
+that a live game maps its own ELF, 32-bit libc, `/dev/shm`
 and `rom/pokeplatinum.us.nds`, and nothing under `engine/`. The Windows
 exe reads the same cartridge out of the same `rom/` and needs no `/dev/shm`
 of its own: its shared page is a `Local\` section, which is a name and not a
@@ -165,11 +163,17 @@ file, so nothing extra has to travel for it.
    package is a client for one world. Whoever runs `mmo/dist.sh` supplies
    it, and the login server there advertises the game address
    (`GAME_SERVER_PUBLIC_IPV4`).
-3. **32-bit libc and SDL2** on Linux, because `bin/pokeplatinum` is i386 and
-   the window is SDL2. Missing the 32-bit loader looks like a missing file.
-   On Windows, nothing: the exes are `-static` and the DLL is in the box, so
-   what the player supplies there is only permission to run an unsigned
-   program.
+3. **A 32-bit desktop stack** on Linux, because the program is i386 -- the
+   game always was, and the front door and the window now run inside it. The
+   program names only libc and libm; SDL and GLFW load the rest at run time:
+   32-bit `libX11`, `libGL` (Mesa or the driver's own), and `libasound` or
+   `libpulse` for sound. A machine with Steam installed already has all of
+   them; on Debian or Ubuntu they are `libc6:i386 libx11-6:i386
+   libxext6:i386 libxcursor1:i386 libxrandr2:i386 libxi6:i386 libgl1:i386
+   libglx-mesa0:i386 libasound2t64:i386 libpulse0:i386`. Missing the 32-bit
+   loader looks like a missing file. On Windows, nothing: the program is
+   `-static` with everything in it, so what the player supplies there is only
+   permission to run an unsigned program.
 4. **Any foreign sprite they want drawn**, by pointing the engine porter
    at a cartridge they own. That output is not this tarball.
 

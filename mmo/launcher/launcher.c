@@ -52,6 +52,9 @@
 #include "status_channel.h"
 #include "text_channel.h"
 #include "view_font.h"
+#ifdef MMO_ONE_EXE
+#include "inproc.h"
+#endif
 
 #define LAUNCH_NAME "PlatRevamp"
 #define UI_W 384
@@ -577,6 +580,284 @@ static void leave_if_signalled(void)
         _exit(128 + (int)stop_sig);
 }
 
+#ifdef MMO_ONE_EXE
+/*
+ * THE ONE PROGRAM (include/inproc.h): the game and the window are threads of
+ * this process rather than two programs it starts. Everything else about a
+ * session is the same -- the same plan, the same pages, the same order, the
+ * same sentences -- so this is play() with the three things that differ:
+ *
+ *   the plan's environment is this process's own, stated before the game
+ *   starts, because the game reads it the moment it boots;
+ *
+ *   stdout and stderr go to the game's log, which is what the child's did --
+ *   the game narrates every seat and scene there, and the window's few lines
+ *   join it rather than going to a file of their own;
+ *
+ *   nothing is killed at the end. The window is asked to close and closes
+ *   the way a player closes it. The game is asked to stand still at its next
+ *   frame (or has already stopped itself by leaving), and stays stopped: what
+ *   it left on disk is read after this returns, exactly as before, and a next
+ *   session is a fresh start of the program (session_restart).
+ */
+void platrevamp_viewer_request_quit(void);
+
+static void session_stdio(void)
+{
+    const char *path = game_log_path();
+    char when[32];
+
+    if (path == NULL)
+        return;
+    fflush(stdout);
+    fflush(stderr);
+    if (freopen(path, "a", stdout) == NULL)
+        return;
+    if (freopen(path, "a", stderr) == NULL)
+        return;
+    mmo_plat_stamp(when, sizeof when);
+    printf("\n==== session %s ====\n", when);
+    fflush(stdout);
+}
+
+/* The plan's NAME=VALUE list, onto this process's environment. */
+static void session_env(const mmo_launch_plan *p)
+{
+    char entry[MMO_LAUNCH_PATH * 2];
+    int i;
+
+    for (i = 0; i < p->envc && p->env[i] != NULL; i++) {
+        char *eq;
+
+        snprintf(entry, sizeof entry, "%s", p->env[i]);
+        eq = strchr(entry, '=');
+        if (eq == NULL)
+            continue;
+        *eq = '\0';
+        mmo_plat_setenv(entry, eq + 1, 1);
+    }
+}
+
+/*
+ * The window's command line, kept in the environment beside the plan's: the
+ * game's logout starts this program afresh (mmo_plat_exec_self), and that boot
+ * comes straight back into a session from what the environment holds, with
+ * the same window. Fields are separated by a byte no path or flag contains.
+ */
+#define VIEW_ARGV_SEP '\x1f'
+
+static void session_keep_view(const mmo_launch_plan *p)
+{
+    char line[4096];
+    size_t n = 0;
+    int i;
+
+    line[0] = '\0';
+    for (i = 1; p->view_argv[i] != NULL; i++) {
+        int w = snprintf(line + n, sizeof line - n, "%s%s",
+                         i > 1 ? "\x1f" : "", p->view_argv[i]);
+
+        if (w < 0 || (size_t)w >= sizeof line - n)
+            return;
+        n += (size_t)w;
+    }
+    mmo_plat_setenv("PLATREVAMP_VIEW_ARGV", line, 1);
+}
+
+static int play_inproc(const mmo_launch_plan *p, struct ui *u)
+{
+    struct sess_watch watch;
+    char sentence[192];
+    int status = 0, i, rc = 0, dropped = 0;
+
+    memset(&watch, 0, sizeof watch);
+    watch.mem.fd = -1;
+
+    if (mmo_inproc_game_state(NULL) != MMO_INPROC_IDLE) {
+        say(u, 1, "a game has already run in this window; start PlatRevamp again");
+        return -1;
+    }
+    session_env(p);
+    session_keep_view(p);
+    session_stdio();
+    if (mmo_inproc_game_start(p->port_argv) != 0) {
+        say(u, 1, "could not start the game");
+        return -1;
+    }
+    snprintf(live_chan, sizeof live_chan, "%s", p->chan);
+
+    for (i = 0; i < 100; i++) {
+        if (mmo_shm_exists(p->chan))
+            break;
+        if (mmo_inproc_game_state(&status) == MMO_INPROC_DONE) {
+            say(u, 1, "the game exited before it drew anything (status %d)",
+                status);
+            return -1;
+        }
+        mmo_plat_sleep_us(100000);
+    }
+    if (!mmo_shm_exists(p->chan)) {
+        say(u, 1, "the game never published a picture -- giving up");
+        mmo_inproc_park_request();
+        return -1;
+    }
+    /* And its first frame, after which it no longer writes the environment
+     * the window is about to read (inproc.h, mmo_inproc_game_framed). */
+    for (i = 0; i < 200 && !mmo_inproc_game_framed(); i++) {
+        if (mmo_inproc_game_state(&status) == MMO_INPROC_DONE) {
+            say(u, 1, "the game exited before it drew anything (status %d)",
+                status);
+            return -1;
+        }
+        mmo_plat_sleep_us(100000);
+    }
+    if (!mmo_inproc_game_framed()) {
+        say(u, 1, "the game never drew its first frame -- giving up");
+        mmo_inproc_park_request();
+        return -1;
+    }
+
+    if (mmo_inproc_view_start(p->view_argv) != 0) {
+        say(u, 1, "could not open the window");
+        mmo_inproc_park_request();
+        channel_remove(p->chan);
+        return -1;
+    }
+    launch_gui_hide_for_session();
+
+    u->conn[0] = '\0';
+    for (;;) {
+        watch_open(&watch, p->chan);
+        if (watch_poll(&watch)) {
+            watch_sentence(&watch, sentence, sizeof sentence);
+            u->conn_colour = platrevamp_status_colour(watch.state);
+            snprintf(u->conn, sizeof u->conn, "%s", sentence);
+            fprintf(stderr, "platrevamp-launch: %s\n", sentence);
+            if (platrevamp_status_over(watch.state, watch.flags)) {
+                dropped = 1;
+                say(u, 1, "%s", sentence);
+                say_offline_is_there(u, &watch);
+                break;
+            }
+        }
+        if (mmo_inproc_view_state(&status) == MMO_INPROC_DONE) {
+            if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence))
+                dropped = 1;
+            else
+                say(u, 0, "the session ended");
+            break;
+        }
+        if (mmo_inproc_game_state(&status) == MMO_INPROC_DONE) {
+            if (watch_take_over(&watch, p->chan, u, sentence, sizeof sentence)) {
+                dropped = 1;
+            } else if (status == 0) {
+                say(u, 0, "the game ended");
+            } else {
+                say(u, 1, "the game stopped unexpectedly (status %d)", status);
+                rc = -1;
+            }
+            break;
+        }
+        mmo_plat_sleep_us(50000);
+    }
+
+    /* The window first, so nothing is drawing a game that has stopped; then
+     * the game, which stops at its next frame. Each is given a few seconds,
+     * and neither is waited on past that: what the session left on disk was
+     * written by the game before it got here, and a game stuck mid-frame is
+     * one whose files are as complete as they are going to get. */
+    watch_close(&watch);
+    if (mmo_inproc_view_state(NULL) == MMO_INPROC_RUNNING) {
+        platrevamp_viewer_request_quit();
+        for (i = 0; i < 100 && mmo_inproc_view_state(NULL) == MMO_INPROC_RUNNING; i++)
+            mmo_plat_sleep_us(50000);
+    }
+    if (mmo_inproc_game_state(NULL) == MMO_INPROC_RUNNING) {
+        mmo_inproc_park_request();
+        for (i = 0; i < 60 && !mmo_inproc_parked() &&
+                    mmo_inproc_game_state(NULL) == MMO_INPROC_RUNNING; i++)
+            mmo_plat_sleep_us(50000);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    channel_remove(p->chan);
+    live_chan[0] = '\0';
+    return dropped ? -1 : rc;
+}
+
+/*
+ * A second session in this process: the game that ran is spent (onebin.c), so
+ * the program starts itself again and the new one plays at once, then comes
+ * back to this menu. Settings are on disk before this is reached. Returns only
+ * when the restart could not be made.
+ */
+static void session_restart(struct ui *u, const char *cfg_path,
+                            const char *flag)
+{
+    const char *args[7];
+    int n = 0;
+
+    args[n++] = flag;
+    args[n++] = "--and-menu";
+    args[n++] = "--config";
+    args[n++] = cfg_path;
+    if (u->take_save_online)
+        args[n++] = "--take-save-online";
+    args[n] = NULL;
+    /*
+     * The password rides across in the environment, which the fresh boot
+     * inherits, because launcher.cfg never holds one. Without it the restarted
+     * Play went out with an empty password -- which is the door asking for the
+     * saved sign-in -- so a player who typed a password after a failed
+     * session was refused with "no saved sign-in", every time (2026-10-02).
+     */
+    if (u->set.pass[0] != '\0')
+        mmo_plat_setenv("PLATREVAMP_RESTART_PASS", u->set.pass, 1);
+    say_logged("starting again for the next session", 0);
+    mmo_plat_exec_self_args(args);
+    mmo_plat_unsetenv("PLATREVAMP_RESTART_PASS");
+    say(u, 1, "could not start PlatRevamp again for the next session: %s",
+        mmo_plat_error());
+}
+
+/*
+ * The game's logout starts the program afresh (mmo_plat_exec_self), and the
+ * fresh boot is back in a session at once: the plan's environment is still
+ * this process's, and the window's command line was kept beside it. Nothing
+ * the front door was holding for the session before is -- an export it had
+ * named is picked up by the next Play's sweep, the same as one a crash left.
+ */
+static int resume_play(struct ui *u, const char *self)
+{
+    static mmo_launch_plan plan;
+    static char line[4096];
+    const char *chan = getenv("PC_VIEW");
+    const char *kept = getenv("PLATREVAMP_VIEW_ARGV");
+    char *at;
+    int n = 0;
+
+    if (chan == NULL || chan[0] == '\0' || kept == NULL || kept[0] == '\0') {
+        say(u, 1, "there is no session to come back to");
+        return -1;
+    }
+    memset(&plan, 0, sizeof plan);
+    snprintf(plan.chan, sizeof plan.chan, "%s", chan);
+    snprintf(line, sizeof line, "%s", kept);
+    plan.port_argv[0] = (char *)self;
+    plan.view_argv[n++] = (char *)self;
+    for (at = line; at != NULL && n < MMO_LAUNCH_MAX_ARGV - 1; ) {
+        char *sep = strchr(at, VIEW_ARGV_SEP);
+
+        if (sep != NULL)
+            *sep = '\0';
+        plan.view_argv[n++] = at;
+        at = sep != NULL ? sep + 1 : NULL;
+    }
+    plan.view_argv[n] = NULL;
+    return play_inproc(&plan, u);
+}
+#endif
+
 /*
  * Run the plan: the port first, then wait for it to publish a page, then the
  * window. Returns 0 when the session ended normally.
@@ -592,6 +873,9 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     mmo_proc *port, *view;
     int status = 0, i, rc = 0, dropped = 0;
 
+#ifdef MMO_ONE_EXE
+    return play_inproc(p, u);
+#endif
     memset(&watch, 0, sizeof watch);
     watch.mem.fd = -1;
 
@@ -733,6 +1017,12 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
 
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
+#ifdef MMO_ONE_EXE
+    if (mmo_inproc_game_state(NULL) != MMO_INPROC_IDLE) {
+        session_restart(u, cfg_path, "--play");
+        return -1;
+    }
+#endif
     /* Fetch, then gate: a failed fetch is said and played through, because
      * the gate below still holds whatever is on disk to the local feed. */
     if (update_gate(&u->set, argv0, note_say, note_say, u, feed_msg,
@@ -889,6 +1179,12 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
     (void)argv0;
     if (mmo_launch_save(cfg_path, &u->set) != 0)
         say(u, 1, "settings not saved to %s", cfg_path);
+#ifdef MMO_ONE_EXE
+    if (mmo_inproc_game_state(NULL) != MMO_INPROC_IDLE) {
+        session_restart(u, cfg_path, "--play-offline");
+        return -1;
+    }
+#endif
     if (mmo_soundcompose_ensure(&u->set, port_exe, note_say, u,
                                 err, sizeof err) != 0) {
         say(u, 1, "%s", err);
@@ -1642,6 +1938,7 @@ int main(int argc, char **argv)
     int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
     int fill_imports = 0;
     int play_offline = 0, list_saves = 0;
+    int and_menu = 0, resume_session = 0;
     const char *restore_stamp = NULL;
     const char *bundle_out = NULL, *bundle_in = NULL;
     int slot_arg = 0;
@@ -1696,6 +1993,10 @@ int main(int argc, char **argv)
             play_now = 1;
         } else if (strcmp(a, "--play-offline") == 0) {
             play_offline = 1;
+        } else if (strcmp(a, "--and-menu") == 0) {
+            and_menu = 1;
+        } else if (strcmp(a, "--resume-session") == 0) {
+            resume_session = 1;
         } else if (strcmp(a, "--take-save-online") == 0) {
             u.take_save_online = 1;
         } else if (strcmp(a, "--list-saves") == 0) {
@@ -1914,6 +2215,18 @@ int main(int argc, char **argv)
     }
 
     rc = mmo_launch_load(cfg_path, &u.set, err, sizeof err);
+    /* The password a restart for the next session carried (session_restart),
+     * taken once and dropped from the environment, so no later boot of this
+     * process -- a logout, a third session -- finds it lying there. */
+    {
+        const char *carried = getenv("PLATREVAMP_RESTART_PASS");
+
+        if (carried != NULL) {
+            if (rc >= 0 && carried[0] != '\0')
+                snprintf(u.set.pass, sizeof u.set.pass, "%s", carried);
+            mmo_plat_unsetenv("PLATREVAMP_RESTART_PASS");
+        }
+    }
     /* No file at all: an install nobody has opened yet, whose graphics rows
      * the window chooses from the machine rather than from the constants
      * (launcher/host_rules.h). A file that is there decides for itself, down
@@ -1997,15 +2310,32 @@ int main(int argc, char **argv)
                         snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", cand);
                 }
             }
+            /*
+             * Beside the program, then one up from it -- `mods/` beside the
+             * one program in a release, mmo/mods from build/ in a working
+             * tree -- and from the program's own ABSOLUTE path, never argv[0]:
+             * the game resolves a relative folder from its working directory,
+             * which is wherever the player happened to start this from. The
+             * release used to set PC_MODS_DIR in a .cmd beside the program for
+             * exactly that reason; the program knows where it is itself.
+             */
             if (u.set.mods_dir[0] == '\0') {
-                slash = mmo_plat_last_sep(argv[0]);
-                if (slash != NULL)
-                    n = snprintf(cand, sizeof cand, "%.*s/../mods",
-                                 (int)(slash - argv[0]), argv[0]);
-                else
-                    n = snprintf(cand, sizeof cand, "../mods");
-                if (n > 0 && (size_t)n < sizeof cand && access(cand, R_OK) == 0)
-                    snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", cand);
+                char self[MMO_LAUNCH_PATH];
+                static const char *const rel[] = { "mods", "../mods", NULL };
+                int k;
+
+                if (mmo_plat_exe_path(self, sizeof self) != 0)
+                    snprintf(self, sizeof self, "%s", argv[0]);
+                slash = mmo_plat_last_sep(self);
+                for (k = 0; rel[k] != NULL && u.set.mods_dir[0] == '\0'; k++) {
+                    if (slash != NULL)
+                        n = snprintf(cand, sizeof cand, "%.*s/%s",
+                                     (int)(slash - self), self, rel[k]);
+                    else
+                        n = snprintf(cand, sizeof cand, "%s", rel[k]);
+                    if (n > 0 && (size_t)n < sizeof cand && access(cand, R_OK) == 0)
+                        snprintf(u.set.mods_dir, sizeof u.set.mods_dir, "%s", cand);
+                }
             }
         }
     }
@@ -2186,11 +2516,26 @@ int main(int argc, char **argv)
         return 0;
     }
 
+#ifdef MMO_ONE_EXE
+    /* Back from the game's logout: straight into the session, then the menu. */
+    if (resume_session) {
+        resume_play(&u, port_exe);
+        and_menu = 1;
+    }
+#else
+    (void)resume_session;
+#endif
+
+    /* --and-menu: what the one program starts itself with for a second
+     * session (session_restart). The session first, then this menu, holding
+     * whatever the session left it to say. */
     if (play_offline) {
         rc = start_play_offline(&u, cfg_path, argv[0], port_exe, view_exe);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n",
                 u.menu.status);
-        return rc == 0 ? 0 : 1;
+        if (!and_menu)
+            return rc == 0 ? 0 : 1;
+        play_now = 0;
     }
 
     /*
@@ -2210,7 +2555,8 @@ int main(int argc, char **argv)
         rc = start_play(&u, cfg_path, argv[0], port_exe, view_exe);
         fprintf(rc == 0 ? stdout : stderr, "platrevamp-launch: %s\n",
                 u.menu.status);
-        return rc == 0 ? 0 : 1;
+        if (!and_menu)
+            return rc == 0 ? 0 : 1;
     }
 
     if (script_act == MMO_LAUNCH_MENU_QUIT) {

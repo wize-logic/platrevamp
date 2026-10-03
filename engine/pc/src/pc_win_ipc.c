@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -179,9 +180,23 @@ int pcw_pid_alive(unsigned pid) {
 
 /* A fixed-address anonymous mapping -- the GBA-slot window's Windows
  * spelling. Same contract as armrec_rt.c's region mapping: the address or
- * nothing. */
+ * nothing, where "the address" includes a committed, writable section of the
+ * program's own image that already covers it (armrec_rt.c, win_fixed, says
+ * why a program would carry one). */
 void *pcw_valloc_fixed(void *want, unsigned len) {
-    return VirtualAlloc(want, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    MEMORY_BASIC_INFORMATION mbi;
+    void *p = VirtualAlloc(want, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+
+    if (p != NULL) return p;
+    if (VirtualQuery(want, &mbi, sizeof mbi) == 0) return NULL;
+    if (mbi.Type != MEM_IMAGE || mbi.State != MEM_COMMIT
+        || (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) == 0
+        || (uintptr_t)mbi.BaseAddress + mbi.RegionSize
+               < (uintptr_t)want + len) {
+        return NULL;
+    }
+    if (mbi.Protect & PAGE_READWRITE) memset(want, 0, len);
+    return want;
 }
 
 int pcw_module_dir(char *out, unsigned cap) {

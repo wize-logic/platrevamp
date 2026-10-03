@@ -6,7 +6,7 @@
 # the client to a person means both hosts, and it means two files that open the
 # same way, so this builds the ELF tree and the mingw tree, packages each
 # through package.sh -- same layout, same allowlist, same manifest, only the
-# `.exe` suffix and the front door differ -- and writes:
+# program's name differs -- and writes:
 #
 #   build/dist/platrevamp-<version>-linux-x86_64.zip
 #   build/dist/platrevamp-<version>-windows-x86.zip
@@ -18,8 +18,8 @@
 # archive was written and never unpacked, so a zip is not finished here until it
 # has been unpacked into a temporary directory, checked file by file against the
 # hashes beside it, and -- on the host that can run the programs -- started.
-# What cannot be run here is still read: a PE that is not 32-bit x86, or a
-# missing SDL2.dll, is a broken release whichever machine notices it.
+# What cannot be run here is still read: a PE that is not 32-bit x86 is a
+# broken release whichever machine notices it.
 #
 # NO GAME DATA TRAVELS.  That is package.sh's rule and mmo/docs/PACKAGE.md is the
 # allowlist; this script adds no file to the folder and removes none.  Both
@@ -368,12 +368,15 @@ build_host() {  # build_host <host>
         feed_key="$RELEASE_FEED_KEY"
     fi
     case "$1" in
+        # One program per host: the fused game, carrying the front door and
+        # the window (mmo/Makefile, ONEBIN). The standalone window and front
+        # door the working tree builds are not in a release.
         linux)   make -C "$ROOT" -j"$JOBS" RELEASE=$RELEASE "${pin[@]}" \
                       FEED_URL="$feed_url" FEED_KEY="$feed_key" \
-                      all viewer launcher fused;;
+                      fused;;
         windows) make -C "$ROOT" -f Makefile.win -j"$JOBS" RELEASE=$RELEASE \
                       "${pin[@]}" FEED_URL="$feed_url" FEED_KEY="$feed_key" \
-                      programs fused;;
+                      fused;;
         # `apk`, not `apk-live`: apk-live exists to read the pin BACK out of
         # this file for somebody building by hand, and this run already has
         # it. Passing it through twice is how the two would drift.
@@ -425,42 +428,27 @@ check_hashes() {  # check_hashes <unpacked dir> <sums file>
     return 0
 }
 
-# What `file` says each program is. The two hosts disagree about everything
+# What `file` says the program is. The two hosts disagree about everything
 # except the answer to "is this 32-bit x86", which is the one thing that is not
-# negotiable: the client's structs are the console's.
+# negotiable: the client's structs are the console's -- and the front door and
+# the window inside it are the same program.
 check_binaries() {  # check_binaries <unpacked dir> <host>
-    local dir="$1" host="$2" exe="" want="ELF 32-bit" rc=0 f desc
-    [[ "$host" == windows ]] && { exe=".exe"; want="PE32 executable"; }
+    local dir="$1" host="$2" prog="platrevamp" want="ELF 32-bit" rc=0 desc
+    [[ "$host" == windows ]] && { prog="PlatRevamp.exe"; want="PE32 executable"; }
 
-    for f in pokeplatinum; do
-        desc="$(file -b "$dir/bin/$f$exe")"
-        case "$desc" in
-            *"$want"*80386*|*"$want"*i386*) ;;
-            *) bad "bin/$f$exe is not 32-bit x86: $desc"; rc=1;;
-        esac
-    done
-    # The window and the front door are 64-bit ELF on Linux (the host's SDL2 is)
-    # and 32-bit PE on Windows, so only their existence and their format are
-    # worth asserting here.
-    for f in platrevamp-view platrevamp-launch; do
-        desc="$(file -b "$dir/bin/$f$exe")"
-        case "$desc" in
-            ELF*|PE32*) ;;
-            *) bad "bin/$f$exe is not a program: $desc"; rc=1;;
-        esac
-    done
-    if [[ "$host" == windows && ! -f "$dir/bin/SDL2.dll" ]]; then
-        bad "no bin/SDL2.dll -- the window does not open without it"
-        rc=1
-    fi
+    desc="$(file -b "$dir/$prog")"
+    case "$desc" in
+        *"$want"*80386*|*"$want"*i386*) ;;
+        *) bad "$prog is not 32-bit x86: $desc"; rc=1;;
+    esac
     return $rc
 }
 
 # Start the front door the way a person does, from the unpacked folder and with
 # nothing else on the machine. `--help` is the whole session that does not need
 # a display, a ROM or a server, and it is enough to catch the failures a release
-# actually has: a front door that cannot find bin/, a launcher that will not
-# load, a missing library.
+# actually has: a program that will not load, a missing library, a name that
+# starts the bare game instead of the front door.
 #
 # A Windows exe cannot run here. If wine is installed it is asked; if not, that
 # is said out loud rather than passed over in silence, because "the checks
@@ -470,7 +458,7 @@ check_runs() {  # check_runs <unpacked dir> <host>
     if [[ "$host" == linux ]]; then
         out="$(cd "$dir" && timeout 60 ./platrevamp --help 2>&1)"; rc=$?
     elif command -v wine >/dev/null 2>&1; then
-        out="$(cd "$dir" && timeout 120 wine bin/platrevamp-launch.exe --help 2>&1)"; rc=$?
+        out="$(cd "$dir" && timeout 120 wine PlatRevamp.exe --help 2>&1)"; rc=$?
     else
         warn "  not run: no wine on this machine, so the .exe was read and not started"
         return 0
@@ -502,7 +490,7 @@ check_archive() {  # check_archive <zip> <host>
     # download is broken". zip keeps the mode bits in the external attributes,
     # which is exactly what this is here to prove is still true.
     local door="platrevamp"
-    [[ "$host" == windows ]] && door="PlatRevamp.cmd"
+    [[ "$host" == windows ]] && door="PlatRevamp.exe"
     if [[ ! -f "$top/$door" ]]; then
         bad "no $door at the top of the folder"; rc=1
     elif [[ "$host" == linux && ! -x "$top/$door" ]]; then

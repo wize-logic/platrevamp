@@ -119,6 +119,7 @@ void pc_bench_frame(void)
 static void pc_bench_report(void)
 {
     unsigned long long total = now_ns() - run_start_ns, accounted = 0;
+    long long rest;
     int i;
 
     if (frames == 0) {
@@ -133,7 +134,13 @@ static void pc_bench_report(void)
             "span", "ms total", "us/frame", "share", "alone it is",
             "calls/fr");
     for (i = 0; i < PC_BENCH_N; i++) {
-        accounted += span_ns[i];
+        /* The 2D compose runs INSIDE the renderer callback (pc_bench.h), so
+         * it is a row of its own and not a second share of the frame.
+         * Counting it twice put the sum past the wall clock, and the
+         * residual below wrapped to eighteen quintillion ms. */
+        if (i != PC_BENCH_2D) {
+            accounted += span_ns[i];
+        }
         /* calls/frame, because a span's mean hides how it is spent: the
          * card read is a handful of milliseconds either way, but one read a
          * frame and two hundred want different answers. */
@@ -144,10 +151,14 @@ static void pc_bench_report(void)
                 span_ns[i] > 0 ? frames / (span_ns[i] / 1e9) : 0.0,
                 span_hits[i] / (double)frames);
     }
-    fprintf(stderr, "pc-bench: %-14s %10.1f %8.1f %6.1f%%\n",
-            "elsewhere", (total - accounted) / 1e6,
-            (total - accounted) / 1e3 / (double)frames,
-            100.0 * (total - accounted) / (double)total);
+    /* Signed: a span on another thread (the audio mix, when the host runs
+     * it on its own) overlaps the frame's, and then the spans can outsum the
+     * wall clock. Say so rather than print a residual that is not one. */
+    rest = (long long)total - (long long)accounted;
+    fprintf(stderr, "pc-bench: %-14s %10.1f %8.1f %6.1f%%%s\n",
+            "elsewhere", rest / 1e6, rest / 1e3 / (double)frames,
+            100.0 * rest / (double)total,
+            rest < 0 ? "  (spans overlap: some ran on another thread)" : "");
     fflush(stderr);
 }
 

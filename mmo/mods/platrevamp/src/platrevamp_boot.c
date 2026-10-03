@@ -94,6 +94,7 @@
 #include "../../../include/chatwin.h"
 #include "../../../include/client.h"
 #include "../../../include/platform.h"
+#include "../../../include/inproc.h"
 #include "../../../include/creator.h"
 #include "../../../include/endpoint.h"
 #include "../../../include/entity.h"
@@ -745,25 +746,20 @@ static void platrevamp_render(uint64_t frame)
 
 void platrevamp_save_session_prepare(void); /* platrevamp_save.c */
 
-/* Runs before the engine's main(). Allocating the client here is the cheapest
- * honest proof that libplatrevamp is linked, callable and ABI-compatible in this
- * process, and it opens no socket, so a boot with no server behaves like any
- * other boot. The handle is kept (not freed) so the per-frame pump has something
- * to drive. A session also drops PC_SAVE here: the card is first asked during
- * InitSystem, which is after this constructor and before platrevamp_boot_kind. */
-__attribute__((constructor(101))) static void platrevamp_announce(void)
+/* The rest of the constructor, which the one-program build calls on the
+ * game's own thread instead (launcher/onebin.c). */
+void platrevamp_mod_boot(void);
+
+/* The guest map, claimed once: from the constructor in either kind of
+ * process, so nothing a library allocates while the front door is up can land
+ * on it, and asked again (as a no-op) by the deferred boot. Returns 0 when the
+ * map is held. */
+static int guest_claim(void)
 {
-    /* The launcher points stdout at the playthrough log; without this the
-     * trace sits in a stdio block until the buffer happens to fill, and the
-     * line that explains a crash is the one still buffered when it dies. */
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    static int claimed;
 
-    /* Before the guest map is claimed, which is the earliest failure this
-     * program has and one a player has never been able to report: a window
-     * that closed. The report lands in the logs folder beside the trace above
-     * (platform.h). */
-    mmo_plat_crash_install("client");
-
+    if (claimed != 0)
+        return claimed > 0 ? 0 : -1;
     /*
      * THE GUEST'S ADDRESSES ARE CLAIMED BEFORE THIS FILE ALLOCATES ANYTHING.
      *
@@ -810,8 +806,56 @@ __attribute__((constructor(101))) static void platrevamp_announce(void)
         printf("platrevamp: the entry point: %s\n", mmo_plat_guest_hold_status());
         mmo_plat_map_report("the guest map was refused; who holds it:",
                             0x00010000UL, 0x0B000000UL);
+        return claimed = -1;
+    }
+
+    claimed = 1;
+    return 0;
+}
+
+/* Runs before the engine's main(). Allocating the client here is the cheapest
+ * honest proof that libplatrevamp is linked, callable and ABI-compatible in this
+ * process, and it opens no socket, so a boot with no server behaves like any
+ * other boot. The handle is kept (not freed) so the per-frame pump has something
+ * to drive. A session also drops PC_SAVE here: the card is first asked during
+ * InitSystem, which is after this constructor and before platrevamp_boot_kind.
+ *
+ * STARTED AS THE FRONT DOOR (inproc.h), only the guest map is claimed here and
+ * the rest waits for platrevamp_mod_boot. Everything below it reads the session's
+ * environment -- PLATREVAMP_SESSION, PLATREVAMP_EXPORT, PC_SAVE, the display rows --
+ * and in that process the session does not exist yet: the front door states
+ * it, starts the game on a thread, and the thread calls platrevamp_mod_boot
+ * before the engine's main(), which is the same moment this constructor stands
+ * for in a process that is only the game. */
+__attribute__((constructor(101))) static void platrevamp_announce(void)
+{
+    if (mmo_inproc_front_door()) {
+        guest_claim();
         return;
     }
+    platrevamp_mod_boot();
+}
+
+void platrevamp_mod_boot(void)
+{
+    static int done;
+
+    if (done)
+        return;
+    done = 1;
+    /* The launcher points stdout at the playthrough log; without this the
+     * trace sits in a stdio block until the buffer happens to fill, and the
+     * line that explains a crash is the one still buffered when it dies. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    /* Before the guest map is claimed, which is the earliest failure this
+     * program has and one a player has never been able to report: a window
+     * that closed. The report lands in the logs folder beside the trace above
+     * (platform.h). */
+    mmo_plat_crash_install("client");
+
+    if (guest_claim() != 0)
+        return;
 
     platrevamp_save_session_prepare();
 
@@ -3038,7 +3082,26 @@ static struct {
     long lost_s;          /* when the link died */
     long next_s;          /* when the next attempt is due */
     char character[33];   /* platrevamp_world_state.name, same bound */
+    int  in_world;        /* the live session was in the world, not the lobby */
+    int  to_lobby;        /* this campaign brings the character lobby back */
 } g_rejoin;
+
+/* The campaign landed: back in the world, or back in the character lobby the
+ * link broke under. */
+static void rejoin_landed(const char *where)
+{
+    extern void platrevamp_mixer_apply(void); /* platrevamp_mixer.c */
+
+    fprintf(stderr, "platrevamp: rejoined %s after %d attempt(s), %ld s offline\n",
+            where, g_rejoin.tries, (long)(mmo_plat_seconds() - g_rejoin.lost_s));
+    g_rejoin.active = 0;
+    g_rejoin.tries = 0;
+    g_rejoin.lost_s = 0;
+    g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
+    /* The hush held every player at zero; the reseat's map reload restarts
+     * the BGM, this puts the levels back. */
+    platrevamp_mixer_apply();
+}
 
 /* One attempt: the same start maybe_start_from_env performs, on the same
  * client object -- adopt_config wipes every session block and keeps the PC
@@ -3057,7 +3120,13 @@ static void rejoin_attempt(void)
     cfg.pass = env_or(getenv("PLATREVAMP_PASS"), "", pass, sizeof pass);
     cfg.mode = PLATREVAMP_MODE_GAME_JOIN;
     cfg.local_scripts = platrevamp_local_field_scripts_enabled();
-    if (g_rejoin.character[0] != '\0') {
+    if (g_rejoin.to_lobby) {
+        /* The link broke in the character lobby, before anybody was picked:
+         * the lobby comes back. Picking the first character instead walked a
+         * player into a world they had not chosen, and on an account with no
+         * character yet it failed every attempt for the whole campaign. */
+        cfg.select_how = PLATREVAMP_SELECT_HOLD;
+    } else if (g_rejoin.character[0] != '\0') {
         cfg.select_name = g_rejoin.character;
         cfg.select_how = PLATREVAMP_SELECT_NAME;
     } else {
@@ -3837,6 +3906,9 @@ static void creator_take_list(void)
         return;
     list = platrevamp_client_characters(g_client);
     mmo_creator_set_list(&g_creator, list);
+    /* A lobby rejoin has no IN_GAME to land in; the list arriving is it. */
+    if (g_rejoin.active && g_rejoin.to_lobby)
+        rejoin_landed("the character lobby");
     err = platrevamp_client_create_error(g_client);
     if (err != NULL && err[0] != '\0') {
         printf("platrevamp: character create: refused: %s\n", err);
@@ -6720,6 +6792,25 @@ static void mod_span_add(int slot, long long t0)
     g_mod_span_frame[slot] += ns;
 }
 
+/* One step inside a span that took long, by name: the span says "party" or
+ * "avatar" for a frame of the owner's that spent 878 or 274 ms there on
+ * entering Jubilife (2026-10-02), and a scripted join never reproduced it,
+ * so the next real session has to say which step. Over 50 ms only. */
+static void slow_step(const char *what, long long t0)
+{
+    long long ms = (mmo_plat_mono_ns() - t0) / 1000000;
+
+    if (ms >= 50)
+        printf("platrevamp: %s took %lld ms\n", what, ms);
+}
+
+#define SLOW_STEP(what, stmt)                                                 \
+    do {                                                                      \
+        long long step_t0_ = mmo_plat_mono_ns();                              \
+        stmt;                                                                 \
+        slow_step((what), step_t0_);                                          \
+    } while (0)
+
 #define MOD_SPAN(slot, stmt)                                                  \
     do {                                                                      \
         long long span_t0_ = mmo_plat_mono_ns();                              \
@@ -6818,6 +6909,9 @@ static void mod_frame_body(void)
      * the session pump: a parked frame is one that has not started. */
     while (g_host_paused)
         mmo_plat_sleep_us(20 * 1000);
+    /* And the front door's own stop, when this game is a thread of it: the
+     * session is over, and this frame never starts (inproc.h). */
+    mmo_inproc_checkpoint();
 
     /*
      * The engine takes SIGSEGV, SIGBUS, SIGILL and SIGFPE for itself in
@@ -7531,10 +7625,10 @@ static void mod_frame_body(void)
         /* The reconcile runs before the syncs, so what a box screen just did
          * is reported before any seat could pull it back under the old
          * mirror. */
-        platrevamp_pc_reconcile_tick(fs, g_client);
-        platrevamp_party_report_if_touched(fs, g_client);
-        platrevamp_party_field_sync(fs, g_client);
-        platrevamp_pc_field_sync(fs, g_client);
+        SLOW_STEP("party: pc reconcile", platrevamp_pc_reconcile_tick(fs, g_client));
+        SLOW_STEP("party: report", platrevamp_party_report_if_touched(fs, g_client));
+        SLOW_STEP("party: field sync", platrevamp_party_field_sync(fs, g_client));
+        SLOW_STEP("party: pc sync", platrevamp_pc_field_sync(fs, g_client));
         mod_span_add(MOD_SPAN_PARTY, t0);
     }
     {
@@ -7648,24 +7742,20 @@ static void mod_frame_body(void)
                 snprintf(g_rejoin.character, sizeof g_rejoin.character,
                          "%s", ws->name);
         }
+        /* Where a live session is standing, for the campaign below to bring
+         * back: the world (IN_GAME) or the lobby before it (JOINING_GAME,
+         * parked on the character list). */
+        if (!g_rejoin.active
+            && (st == PLATREVAMP_ST_AUTHED || st == PLATREVAMP_ST_REQUESTING_GAME
+                || st == PLATREVAMP_ST_JOINING_GAME || st == PLATREVAMP_ST_IN_GAME))
+            g_rejoin.in_world = (st == PLATREVAMP_ST_IN_GAME);
 
-        if (g_rejoin.active && st == PLATREVAMP_ST_IN_GAME) {
-            fprintf(stderr,
-                    "platrevamp: rejoined as %s after %d attempt(s), %ld s "
-                    "offline\n",
-                    g_rejoin.character[0] != '\0' ? g_rejoin.character : "?",
-                    g_rejoin.tries, (long)(now - g_rejoin.lost_s));
-            g_rejoin.active = 0;
-            g_rejoin.tries = 0;
-            g_rejoin.lost_s = 0;
-            g_status_flags &= ~(uint32_t)PLATREVAMP_STATUS_F_REJOIN;
-            /* The hush below held every player at zero; the reseat's map
-             * reload restarts the BGM, this puts the levels back. */
-            {
-                extern void platrevamp_mixer_apply(void); /* platrevamp_mixer.c */
+        if (g_rejoin.active && !g_rejoin.to_lobby && st == PLATREVAMP_ST_IN_GAME) {
+            char where[48];
 
-                platrevamp_mixer_apply();
-            }
+            snprintf(where, sizeof where, "as %s",
+                     g_rejoin.character[0] != '\0' ? g_rejoin.character : "?");
+            rejoin_landed(where);
         }
 
         /* Raw states, not platrevamp_status_over: once F_REJOIN is up, over()
@@ -7683,16 +7773,19 @@ static void mod_frame_body(void)
                  * campaign that never gets one still marks the scene. */
                 scene_hold_orphan();
                 g_rejoin.active = 1;
+                g_rejoin.to_lobby = !g_rejoin.in_world;
                 g_rejoin.lost_s = now;
                 g_rejoin.next_s = now + REJOIN_FIRST_WAIT_S;
                 g_rejoin.tries = 0;
                 g_status_flags |= PLATREVAMP_STATUS_F_REJOIN;
                 fprintf(stderr,
-                        "platrevamp: link lost (%s) -- rejoining as %s for up "
+                        "platrevamp: link lost (%s) -- rejoining %s%s for up "
                         "to %d s\n",
                         g_message[0] != '\0' ? g_message : "no reason given",
-                        g_rejoin.character[0] != '\0' ? g_rejoin.character
-                                                       : "the first character",
+                        g_rejoin.to_lobby ? "the character lobby"
+                        : g_rejoin.character[0] != '\0' ? "as "
+                                                        : "as the first character",
+                        g_rejoin.to_lobby ? "" : g_rejoin.character,
                         (int)REJOIN_GIVE_UP_S);
             }
 
@@ -7836,14 +7929,14 @@ static void mod_frame_body(void)
 
         /* Before the seat, and every frame: a correction the last frame could
          * not safely take is taken the moment the avatar settles. */
-        drain_correction(fs);
-        try_apply_seat(fs);
-        apply_local_mount(fs);
-        apply_local_body(fs);
-        apply_local_strength(fs);
-        apply_local_partner(fs);
-        restore_partner(fs);
-        track_partner(fs);
+        SLOW_STEP("avatar: correction", drain_correction(fs));
+        SLOW_STEP("avatar: seat", try_apply_seat(fs));
+        SLOW_STEP("avatar: mount", apply_local_mount(fs));
+        SLOW_STEP("avatar: body", apply_local_body(fs));
+        SLOW_STEP("avatar: strength", apply_local_strength(fs));
+        SLOW_STEP("avatar: partner", apply_local_partner(fs));
+        SLOW_STEP("avatar: partner restore", restore_partner(fs));
+        SLOW_STEP("avatar: partner track", track_partner(fs));
         mod_span_add(MOD_SPAN_AVATAR, t0);
     }
     MOD_SPAN(MOD_SPAN_NPCS, apply_npcs(fs));

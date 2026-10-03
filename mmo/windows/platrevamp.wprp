@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  platrevamp.wprp - the recording `dev.sh trace` starts.
+
+  The built-in CPU/GPU/FileIO/DiskIO profiles in memory mode size their ring
+  by the machine's RAM: on a 64 GB host one 15-second capture was a 4.9 GB
+  etl. This keeps a fixed 256 MB ring (256 x 1 MB buffers) and records only
+  what `trace hot` reads: CPU samples, context switches and the ready-thread
+  events behind them, and the process, thread and image events that put names
+  on all of those.
+-->
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <SystemCollector Id="SC_PlatRevamp" Name="NT Kernel Logger">
+      <BufferSize Value="1024"/>
+      <Buffers Value="256"/>
+    </SystemCollector>
+    <SystemProvider Id="SP_PlatRevamp">
+      <Keywords>
+        <Keyword Value="ProcessThread"/>
+        <Keyword Value="Loader"/>
+        <Keyword Value="SampledProfile"/>
+        <Keyword Value="CSwitch"/>
+        <Keyword Value="ReadyThread"/>
+      </Keywords>
+    </SystemProvider>
+    <Profile Id="PlatRevamp.Verbose.Memory" Name="PlatRevamp" Description="PlatRevamp frame pacing: CPU samples and scheduling" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="SC_PlatRevamp">
+          <SystemProviderId Value="SP_PlatRevamp"/>
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

@@ -102,6 +102,9 @@ struct viewer {
     uint32_t their_version;      /* what a rejected page said it was */
     SDL_Window *win;
     SDL_Renderer *ren;
+    /* The frame textures' format: XRGB8888 where the renderer takes it as it
+     * is, else ARGB8888 drawn without blending (pick_frame_format). */
+    Uint32 frame_fmt;
     SDL_Texture *tex[2];         /* [0] top screen, [1] touch screen */
     SDL_Texture *msg;            /* the message screen, when there is one */
     struct view_status status;   /* where the game says its session stands */
@@ -852,6 +855,30 @@ static void viewer_title_for_focus(struct viewer *vw, int stalled)
         SDL_SetWindowTitle(vw->win, VIEW_NAME " (click this window)");
 }
 
+
+/*
+ * The frames are XRGB8888 in the page, and a renderer that does not take that
+ * format as it is converts every upload in software: on Windows' Direct3D 9
+ * backend that conversion (SDL_blit_N.c, Blit4to4MaskAlpha) was the single
+ * largest cost in the game's process over a played session, 9.6% of every
+ * sample (2026-10-02, `windows/dev.sh trace hot`). ARGB8888 is the same four
+ * bytes in the same order, so where XRGB8888 is not native and ARGB8888 is,
+ * the frames are uploaded as that and drawn with blending off, which is what
+ * makes the unused top byte mean nothing.
+ */
+static Uint32 pick_frame_format(const SDL_RendererInfo *ri)
+{
+    Uint32 i;
+    int argb = 0;
+
+    for (i = 0; i < ri->num_texture_formats; i++) {
+        if (ri->texture_formats[i] == SDL_PIXELFORMAT_XRGB8888)
+            return SDL_PIXELFORMAT_XRGB8888;
+        if (ri->texture_formats[i] == SDL_PIXELFORMAT_ARGB8888)
+            argb = 1;
+    }
+    return argb ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888;
+}
 static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
 {
     int cw, ch, i;
@@ -902,6 +929,15 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
      * granted: naming PRESENTVSYNC names a property and not a driver, and a
      * backend is free to hand back a renderer that ignores it. A loop that
      * believes an unpaced renderer runs flat out.
+     *
+     * SDL'S OWN CHOICE OF BACKEND, ON PURPOSE. On Windows that is Direct3D 9,
+     * and OpenGL measured faster to the screen: 30.6 ms from present to
+     * display against 44.8 (PresentMon, 2026-10-02, GTX 1050 Ti; Direct3D 11
+     * and 12 were 47.7 and 44.3). It was tried and taken back out: with the
+     * lit producer on (PC_GPU3D=gl) the game holds a GL context of its own,
+     * and the driver made the window's wait on it -- an 83 ms frame every
+     * 25-35 s, against none in 45 s on Direct3D 9 or with the producer soft.
+     * A window that does not share the game's API cannot be stalled by it.
      */
     vw->ren = SDL_CreateRenderer(vw->win, -1, SDL_RENDERER_ACCELERATED |
                                               SDL_RENDERER_PRESENTVSYNC);
@@ -915,15 +951,18 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
     {
         SDL_RendererInfo ri;
 
+        vw->frame_fmt = SDL_PIXELFORMAT_XRGB8888;
         if (SDL_GetRendererInfo(vw->ren, &ri) == 0) {
+            vw->frame_fmt = pick_frame_format(&ri);
             vw->vsync = (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
             /* The software renderer reports the flag and blocks on nothing. A
              * claim of vsync from a renderer with no display link behind it is
              * not pacing, so the clock paces there whatever the flag says. */
             if (strcmp(ri.name, "software") == 0) vw->vsync = 0;
-            fprintf(stderr, "platrevamp-view: video %s, renderer %s%s\n",
+            fprintf(stderr, "platrevamp-view: video %s, renderer %s%s, frames %s\n",
                     SDL_GetCurrentVideoDriver(), ri.name,
-                    vw->vsync ? ", vsync" : ", paced by the clock");
+                    vw->vsync ? ", vsync" : ", paced by the clock",
+                    SDL_GetPixelFormatName(vw->frame_fmt));
         }
     }
 
@@ -935,12 +974,14 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
      * time: the width can change between frames when the game follows the
      * window, and reallocating a texture mid-drag would make a resize flicker. */
     for (i = 0; i < 2; i++) {
-        vw->tex[i] = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
+        vw->tex[i] = SDL_CreateTexture(vw->ren, vw->frame_fmt,
                                        SDL_TEXTUREACCESS_STREAMING,
                                        (int)PLATREVAMP_VIEW_WIDE_MAX
                                          * (int)PLATREVAMP_VIEW_HD_MAX * o->rs,
                                        PLATREVAMP_VIEW_H * (int)PLATREVAMP_VIEW_HD_MAX
                                          * o->rs);
+        if (vw->tex[i] != NULL)
+            SDL_SetTextureBlendMode(vw->tex[i], SDL_BLENDMODE_NONE);
         /* Only a real scale needs a buffer of its own. At 1 the upload reads
          * the seqlock's frame straight out (viewer_present), so this would be
          * 8.4 MB a screen -- the widest page at the highest scale -- that
@@ -1141,9 +1182,10 @@ static void viewer_present_message(struct viewer *vw, const struct view_opts *o,
     }
 
     if (vw->msg == NULL)
-        vw->msg = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_XRGB8888,
+        vw->msg = SDL_CreateTexture(vw->ren, vw->frame_fmt,
                                     SDL_TEXTUREACCESS_STREAMING, MSG_W, MSG_H);
     if (vw->msg == NULL) return;
+    SDL_SetTextureBlendMode(vw->msg, SDL_BLENDMODE_NONE);
     SDL_UpdateTexture(vw->msg, NULL, px, MSG_W * 4);
 
     SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
@@ -1484,6 +1526,28 @@ static void view_frames_report(void)
 extern int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
     __attribute__((weak));
 
+#ifdef MMO_ONE_EXE
+/* The game's S-times frames, handed over in this process without passing
+ * through the page (the pc_view.c patch's "handoff inside one process"). A
+ * take of 0 means the newest frame is the page's, read as it always was. */
+extern int pc_view_inproc_claim(const char *name);
+extern int pc_view_inproc_take(const uint32_t **pix0, const uint32_t **pix1,
+                               uint32_t *width, uint32_t *height,
+                               uint32_t *upper, uint32_t *seq);
+#endif
+
+/* A frame's size as the page or the handoff gave it, held to what the
+ * buffers it is read into were sized for. */
+static void viewer_clamp_size(int *sw, int *sh)
+{
+    if (*sw < PLATREVAMP_VIEW_W) *sw = PLATREVAMP_VIEW_W;
+    if (*sw > (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX))
+        *sw = (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX);
+    if (*sh < PLATREVAMP_VIEW_H) *sh = PLATREVAMP_VIEW_H;
+    if (*sh > (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX))
+        *sh = (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX);
+}
+
 static void viewer_present(struct viewer *vw, const struct view_opts *o,
                            uint32_t frame[2][PLATREVAMP_VIEW_FRAME_WORDS])
 {
@@ -1501,6 +1565,9 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     /* The two screens as the upload wants them: the scaled buffers when there
      * is a scale, and the seqlock's own frames when there is not. */
     const uint32_t *up[2] = { NULL, NULL };
+    /* The two screens as read: the seqlock's copy, or the game's own slot
+     * when the handoff gave one. */
+    const uint32_t *fr[2] = { frame[0], frame[1] };
     SDL_Rect dst[2], src0, src1;
     int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
     int sw = PLATREVAMP_VIEW_W, sh = PLATREVAMP_VIEW_H;
@@ -1524,18 +1591,36 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     }
     if (view_trace.on) tt0 = SDL_GetPerformanceCounter();
 
-    for (tries = 0; tries < 16; tries++) {
+#ifdef MMO_ONE_EXE
+    /* The game is a thread of this process: an S-times frame is uploaded
+     * straight from the slot it was composed into, and only the page's own
+     * frames take the seqlock below. Claimed on the first present, by the
+     * channel this window attached to. */
+    {
+        static int claimed;
+        uint32_t iw = 0, ih = 0, iu = 0, iq = 0;
+
+        if (!claimed) {
+            claimed = 1;
+            (void)pc_view_inproc_claim(o->name);
+        }
+        if (pc_view_inproc_take(&fr[0], &fr[1], &iw, &ih, &iu, &iq)) {
+            s0 = iq;            /* the frame, for the repeat tally */
+            sw = (int)iw;
+            sh = (int)ih;
+            viewer_clamp_size(&sw, &sh);
+            upper = (int)iu;
+            got = 1;
+        }
+    }
+#endif
+    for (tries = 0; !got && tries < 16; tries++) {
         s0 = vw->shm->seq;
         if (s0 & 1) { if (tries >= 2) view_sleep_ms(1); continue; }
         __sync_synchronize();
         sw = (int)vw->shm->width;
         sh = (int)vw->shm->height;
-        if (sw < PLATREVAMP_VIEW_W) sw = PLATREVAMP_VIEW_W;
-        if (sw > (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX))
-            sw = (int)(PLATREVAMP_VIEW_WIDE_MAX * PLATREVAMP_VIEW_HD_MAX);
-        if (sh < PLATREVAMP_VIEW_H) sh = PLATREVAMP_VIEW_H;
-        if (sh > (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX))
-            sh = (int)(PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_HD_MAX);
+        viewer_clamp_size(&sw, &sh);
         memcpy(frame[0], (const void *)vw->shm->pix[0], (size_t)sw * sh * 4);
         memcpy(frame[1], (const void *)vw->shm->pix[1], (size_t)sw * sh * 4);
         upper = (int)vw->shm->upper_engine;
@@ -1617,15 +1702,15 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
          * hand over a frame that already carries the engine's own sub-pixels.
          */
         if (o->rs > 1) {
-            platrevamp_view_upscale(frame[big], sw, sh,
+            platrevamp_view_upscale(fr[big], sw, sh,
                                  vw->scaled[0], vw->mid, o->rs, o->filter);
-            platrevamp_view_upscale(frame[big ^ 1], sw, sh,
+            platrevamp_view_upscale(fr[big ^ 1], sw, sh,
                                  vw->scaled[1], vw->mid, o->rs, o->filter);
             up[0] = vw->scaled[0];
             up[1] = vw->scaled[1];
         } else {
-            up[0] = frame[big];
-            up[1] = frame[big ^ 1];
+            up[0] = fr[big];
+            up[1] = fr[big ^ 1];
         }
     }
     if (view_trace.on) tt2 = SDL_GetPerformanceCounter();
@@ -2523,6 +2608,22 @@ static void usage(const char *argv0)
            argv0);
 }
 
+/*
+ * Close the window from outside it: the front door's end of a session that the
+ * server or the game ended, when this window is a thread of the front door's
+ * process (include/inproc.h) and there is no process to stop. The window
+ * leaves the way it leaves when a player closes it. SDL_PushEvent is the one
+ * call SDL allows from another thread.
+ */
+void platrevamp_viewer_request_quit(void)
+{
+    SDL_Event ev;
+
+    memset(&ev, 0, sizeof ev);
+    ev.type = SDL_QUIT;
+    SDL_PushEvent(&ev);
+}
+
 int main(int argc, char **argv)
 {
     struct view_opts o = { 0 };
@@ -2530,6 +2631,10 @@ int main(int argc, char **argv)
     struct viewer vw;
     int i, want_list = 0, rc;
 
+#ifdef MMO_ONE_EXE
+    /* main here is a thread of the front door, not SDL's entry point. */
+    SDL_SetMainReady();
+#endif
     mmo_plat_crash_install("view");
 
     o.name = VIEW_DEFAULT_CHANNEL;

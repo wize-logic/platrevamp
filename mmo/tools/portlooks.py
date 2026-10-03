@@ -605,7 +605,9 @@ def others_bank(others: str | None, base: bytes) -> bytes:
     that member among them, else the cartridge's own."""
     if not others or ":" not in others:
         return base
-    root, names = others.split(":", 1)
+    # The last colon: DIR is a Windows path with a drive letter on a player's
+    # machine, and a package name never holds one (lookcompose.c says why).
+    root, names = others.rsplit(":", 1)
     for name in names.split(","):
         # never its own last fill: that bank already holds the four
         if name == "looks":

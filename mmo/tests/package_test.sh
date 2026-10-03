@@ -3,14 +3,12 @@
 #
 # The release is the one artifact nobody looks inside before handing it to
 # someone: a stray file in it is shipped, not noticed. So the claim under test
-# is an exact list — seven files on Linux, eight on Windows, and nothing
-# else — checked here against a list written independently of the one
+# is an exact list — four files on each host, and nothing else — checked here against a list written independently of the one
 # package.sh stages from, so the two drifting apart is a failure rather than a
 # rename that agrees with itself. mmo/docs/PACKAGE.md is the class allowlist; this
 # file is the names, one list per host.
 #
-# Every one of those seven is a program or a file a program in the folder
-# opens. Nothing else is in it: no README, no manifest, no credits, no licence
+# Every one of those four is the program or a file the program opens. Nothing else is in it: no README, no manifest, no credits, no licence
 # text, no headless client. That is the second claim, and it is checked by
 # name, because each of those left a release one at a time and a re-added one
 # would otherwise only show up as a number that moved.
@@ -56,14 +54,14 @@ else
     esac
 fi
 
-for f in fused/pokeplatinum platrevamp-view platrevamp-launch; do
+# One program: the fused game, which carries the front door and the window
+# (include/inproc.h). Nothing else from the build tree goes in -- a stray
+# window or launcher left in it from an older build is not collected.
+printf 'stub\n' > "$BUILD/fused/pokeplatinum"
+chmod +x "$BUILD/fused/pokeplatinum"
+for f in platrevamp-view platrevamp-launch libraylib.so.600; do
     printf 'stub\n' > "$BUILD/$f"
-    chmod +x "$BUILD/$f"
 done
-# The launcher links raylib shared and the soname is not one a Linux machine
-# already has, so the package carries it and package.sh refuses without it.
-# The Makefile stages it beside the launcher; this stands in for that.
-printf 'stub\n' > "$BUILD/libraylib.so.600"
 
 if ! out=$("$PKG" --build "$BUILD" --out "$OUT" --version t --no-archive 2>&1); then
     bad "a complete build tree was not packaged: $out"
@@ -78,10 +76,7 @@ STAGE="$OUT/platrevamp"
 
 # The list, written here rather than read from the script that produced it.
 WANTED=$(printf '%s\n' \
-    revision.txt \
-    bin/platrevamp-launch bin/platrevamp-view bin/pokeplatinum \
-    bin/libraylib.so.600 \
-    platrevamp res/launcher/bg.png res/launcher/wordmark.png | sort)
+    revision.txt platrevamp res/launcher/bg.png res/launcher/wordmark.png | sort)
 ACTUAL=$(cd "$STAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WANTED" = "$ACTUAL" ]; then
     ok "the release holds exactly the files a release holds"
@@ -153,12 +148,14 @@ else
                         || bad "$mfails file(s) missing or wrong in the sha256 file"
 fi
 
-# The one thing a person is told to run has to start the front door.
-if [ -x "$STAGE/platrevamp" ] && grep -q 'bin/platrevamp-launch' "$STAGE/platrevamp"; then
-    ok "the run script is executable and starts the launcher"
+# The one thing a person is told to run IS the program -- no script in front
+# of it, no bin/ behind it -- and it is runnable as unpacked.
+if [ -x "$STAGE/platrevamp" ] && cmp -s "$STAGE/platrevamp" "$BUILD/fused/pokeplatinum"; then
+    ok "platrevamp at the top is the program itself, executable"
 else
-    bad "the run script does not start the launcher"
+    bad "platrevamp at the top is not the fused program, or not executable"
 fi
+[ -e "$STAGE/bin" ] && bad "a bin/ came along" || ok "there is no bin/"
 
 # What is not in the box is said in the tree instead, since the box no longer
 # says anything: PACKAGE.md is the allowlist, and it is the page a reader is
@@ -193,9 +190,8 @@ fi
 
 # ---------------------------------------------------------------------------
 # The same script, the other host. One package.sh serves both, so what is
-# checked here is only what --host is allowed to change: the .exe names, the
-# DLL beside the window, the front door a person double-clicks, and a zip
-# instead of a tarball. Everything above -- the hashes, the revision, the
+# checked here is only what --host is allowed to change: the program's name and
+# a zip instead of a tarball. Everything above -- the hashes, the revision, the
 # refusal of game data -- is the same code path and is not re-proved. Stubs
 # again: no mingw toolchain is needed to check a layout.
 
@@ -205,22 +201,9 @@ echo "package.sh --host windows builds the same release for the other host:"
 WBUILD="$TMP/wbuild"
 WOUT="$TMP/wout"
 mkdir -p "$WBUILD/fused"
-for f in fused/pokeplatinum.exe platrevamp-view.exe platrevamp-launch.exe; do
+for f in fused/pokeplatinum.exe platrevamp-view.exe platrevamp-launch.exe SDL2.dll; do
     printf 'stub\n' > "$WBUILD/$f"
 done
-
-# SDL2.dll is in the input list and not an afterthought: a Windows release
-# without it is four programs and a window that will not open.
-if out=$("$PKG" --host windows --build "$WBUILD" --out "$WOUT" --version t --no-archive 2>&1); then
-    bad "a Windows tree with no SDL2.dll was packaged anyway"
-else
-    case "$out" in
-        *"SDL2.dll"*"Makefile.win viewer"*)
-            ok "a missing SDL2.dll is refused by name, with the target that copies it" ;;
-        *) bad "the refusal did not name SDL2.dll and its target: $out" ;;
-    esac
-fi
-printf 'stub\n' > "$WBUILD/SDL2.dll"
 
 if ! out=$("$PKG" --host windows --build "$WBUILD" --out "$WOUT" --version t --no-archive 2>&1); then
     bad "a complete Windows build tree was not packaged: $out"
@@ -234,10 +217,7 @@ WSTAGE="$WOUT/platrevamp"
 # The list, written here rather than read from the script that produced it --
 # the same rule the Linux list above is held to.
 WWANTED=$(printf '%s\n' \
-    revision.txt \
-    bin/SDL2.dll bin/platrevamp-launch.exe \
-    bin/platrevamp-view.exe bin/pokeplatinum.exe \
-    PlatRevamp.cmd res/launcher/bg.png res/launcher/wordmark.png | sort)
+    revision.txt PlatRevamp.exe res/launcher/bg.png res/launcher/wordmark.png | sort)
 WACTUAL=$(cd "$WSTAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WWANTED" = "$WACTUAL" ]; then
     ok "the Windows release holds exactly the files a Windows release holds"
@@ -248,28 +228,19 @@ else
     diff -u "$TMP/wwanted" "$TMP/wactual" | sed 's/^/    /' || true
 fi
 
-# No ELF name survives the crossing. A package that still says `platrevamp` at the
-# top, or `bin/pokeplatinum` with no suffix, is a Linux tree with .exe files in
-# it and would run nothing.
-if [ ! -e "$WSTAGE/platrevamp" ] && [ ! -e "$WSTAGE/bin/pokeplatinum" ]; then
-    ok "no unsuffixed program and no shell front door came along"
+# No ELF name survives the crossing, and nothing stands in front of the
+# program: PlatRevamp.exe is what a player double-clicks, with no .cmd or shortcut
+# to start it and no DLL beside it (SDL2 is linked in).
+if [ ! -e "$WSTAGE/platrevamp" ] && [ ! -e "$WSTAGE/PlatRevamp.cmd" ] &&
+   [ ! -e "$WSTAGE/bin" ]; then
+    ok "no unsuffixed program, no .cmd and no bin/ came along"
 else
-    bad "the Windows release carries a Linux program name"
+    bad "the Windows release carries a Linux name, a .cmd or a bin/"
 fi
-
-# The front door, which on this host is a batch file and is parsed a line at a
-# time by a program that has wanted CRLF since DOS.
-if [ -f "$WSTAGE/PlatRevamp.cmd" ] &&
-   grep -q 'bin\\platrevamp-launch\.exe' "$WSTAGE/PlatRevamp.cmd"; then
-    ok "the front door is a .cmd that starts the launcher out of bin"
+if cmp -s "$WSTAGE/PlatRevamp.exe" "$WBUILD/fused/pokeplatinum.exe"; then
+    ok "PlatRevamp.exe at the top is the program itself"
 else
-    bad "PlatRevamp.cmd does not start the launcher"
-fi
-if [ "$(tr -dc '\r' < "$WSTAGE/PlatRevamp.cmd" | wc -c)" -eq \
-     "$(wc -l < "$WSTAGE/PlatRevamp.cmd")" ]; then
-    ok "and every one of its lines ends CRLF"
-else
-    bad "PlatRevamp.cmd is not CRLF throughout"
+    bad "PlatRevamp.exe is not the fused program"
 fi
 
 # The Windows folder is the Linux one with the names changed and nothing added:
@@ -299,9 +270,6 @@ for d in rom mods logs; do
         bad "$d/ holds something: $(ls -A "$WSTAGE/$d" | tr '\n' ' ')"
     fi
 done
-grep -q 'PC_MODS_DIR=%~dp0mods' "$WSTAGE/PlatRevamp.cmd" \
-    && ok "the front door points the game at that mods/ with an absolute path" \
-    || bad "PlatRevamp.cmd does not set PC_MODS_DIR from %~dp0 -- a relative one loads nothing"
 
 # The zip is the directory, not a rearrangement of it -- the same claim the
 # tarball is held to, on the archive Explorer opens by double-clicking.

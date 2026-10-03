@@ -393,7 +393,339 @@
  void pc_view_set_aspect(int width)
  {
      view_aspect_mode = width;
-@@ -911,17 +1266,28 @@
+@@ -388,11 +743,276 @@
+ static uint32_t view_hd_buf[2][PC_VIEW_FRAME_WORDS];
+ 
+ /*
++ * platrevamp: THE HANDOFF INSIDE ONE PROCESS. A desktop release runs the window
++ * on a thread of this process (mmo/include/inproc.h), and there the page's
++ * pixel arrays are a copy nobody needs: the S-times frame is composed here,
++ * streamed into the page under the seqlock, and copied out again by the
++ * window under the same lock before it is uploaded -- two passes over 8.4 MB
++ * at hd3d 4 and 16:9 for a picture that never leaves the address space. On
++ * the owner's Windows machine (2026-10-02, 145 s of play at hd3d 4) the
++ * streaming copy was 9.1% of the game thread and memcpy the window thread's
++ * busiest function; headless here the copy was 0.83 ms of every frame.
++ *
++ * So a window in this process may claim the S-times frames instead. Three
++ * slots, the classic triple buffer: the game composes into the slot it owns
++ * and publishing swaps it into `ready`; the window swaps its own slot for
++ * `ready` when that holds a fresh frame and owns what it got until it swaps
++ * again. Neither side waits for the other, and neither ever writes a slot
++ * the other holds, which the seqlock could only promise by copying.
++ *
++ * Only the S-times compose travels this way. Every other frame -- native,
++ * wide, or kept for the GPU with its combine block -- is still the page's,
++ * and its slot says so (on_page), so `ready` always describes the newest
++ * frame and the window never puts an older picture from the other channel
++ * over a newer one. The page's header is still published every frame: seq,
++ * the frame counter, width and height, touch_wanted, upper_engine. Its pixel
++ * arrays go stale while S-times frames take this path; nothing in this
++ * process reads them then, and a page has one window.
++ *
++ * Slot 0 is view_hd_buf, where the compose has always written and still does
++ * when nothing has claimed. The other two are allocated by the game thread on
++ * its first frame after a claim, before any of this is live, and a failed
++ * allocation leaves it off for the run.
++ */
++#define VIEW_BOX_SLOT  3u               /* the slot bits of view_box_ready */
++#define VIEW_BOX_FRESH 4u               /* the window has not taken it yet */
++#define VIEW_BOX_LIVE  8u               /* the game has published one      */
++
++static uint32_t *view_box_pix[3][2] = {
++    { view_hd_buf[0], view_hd_buf[1] }, { NULL, NULL }, { NULL, NULL },
++};
++static struct view_box_slot {
++    uint32_t width, height, upper, seq;
++    int on_page;
++    uint64_t digest;                    /* PC_VIEW_INPROC_CHECK only */
++} view_box_slot[3] = {
++    { 0, 0, 0, 0, 1, 0 }, { 0, 0, 0, 0, 1, 0 }, { 0, 0, 0, 0, 1, 0 },
++};
++static uint32_t view_box_ready = 1u;    /* slot | FRESH | LIVE */
++static int view_box_want;               /* a window asked (any thread)     */
++static int view_box_on;                 /* the game thread's: live         */
++static int view_box_refused;            /* the slots could not be had      */
++static int view_box_check;              /* PC_VIEW_INPROC_CHECK            */
++static unsigned view_box_w;             /* the game's slot                 */
++static unsigned view_box_r = 2u;        /* the window's slot               */
++static char view_box_name[64];          /* PC_VIEW, past any leading '/'   */
++
++/* Where the S-times compose writes: the game's own slot. */
++static uint32_t *view_hd_out(int p)
++{
++    return view_box_pix[view_box_w][p];
++}
++
++static uint64_t view_fnv64(const uint32_t *w, size_t n);
++
++/* The game thread, at the top of a frame: the slots, once a window asked. */
++static void view_box_open(void)
++{
++    unsigned i;
++    int p;
++
++    if (view_box_on || view_box_refused
++        || !__atomic_load_n(&view_box_want, __ATOMIC_ACQUIRE)) {
++        return;
++    }
++    for (i = 1; i < 3; i++) {
++        for (p = 0; p < 2; p++) {
++            view_box_pix[i][p] = (uint32_t *)malloc(sizeof view_hd_buf[0]);
++            if (view_box_pix[i][p] == NULL) {
++                for (i = 1; i < 3; i++) {
++                    free(view_box_pix[i][0]);
++                    free(view_box_pix[i][1]);
++                    view_box_pix[i][0] = view_box_pix[i][1] = NULL;
++                }
++                view_box_refused = 1;
++                fprintf(stderr, "pc-view: no memory for the in-process"
++                                " handoff; the page carries every frame\n");
++                return;
++            }
++        }
++    }
++    view_box_on = 1;
++    fprintf(stderr, "pc-view: a window in this process takes the S-times"
++                    " frames; the page carries the rest\n");
++}
++
++/* The game thread, at the end of a frame: the slot it composed into goes to
++ * `ready`, and whatever was there becomes the next one it composes into. */
++static void view_box_publish(int on_page, uint32_t width, uint32_t height,
++                             uint32_t upper, uint32_t seq)
++{
++    struct view_box_slot *sl = &view_box_slot[view_box_w];
++
++    sl->width = width;
++    sl->height = height;
++    sl->upper = upper;
++    sl->seq = seq;
++    sl->on_page = on_page;
++    if (view_box_check && !on_page) {
++        sl->digest = view_fnv64(view_box_pix[view_box_w][0],
++                                (size_t)width * height)
++                     ^ view_fnv64(view_box_pix[view_box_w][1],
++                                  (size_t)width * height);
++    }
++    view_box_w = __atomic_exchange_n(&view_box_ready,
++                                     view_box_w | VIEW_BOX_FRESH
++                                                | VIEW_BOX_LIVE,
++                                     __ATOMIC_ACQ_REL) & VIEW_BOX_SLOT;
++}
++
++/*
++ * The window's two calls (one thread: the one that presents). The claim names
++ * the channel the window attached to, and is refused for any other -- a frame
++ * from this process's page must never be drawn in a window watching another.
++ * It is answered from the next frame on; until then, and whenever the newest
++ * frame is the page's, the take answers 0 and the window reads the page as it
++ * always has. A take of 1 hands over the newest S-times frame, which stays
++ * where it is until the next take, and the page's seq it was published under.
++ */
++int pc_view_inproc_claim(const char *name)
++{
++    if (name == NULL || view_box_name[0] == '\0') {
++        return 0;
++    }
++    if (name[0] == '/') {
++        name++;
++    }
++    if (strcmp(name, view_box_name) != 0) {
++        return 0;
++    }
++    __atomic_store_n(&view_box_want, 1, __ATOMIC_RELEASE);
++    return 1;
++}
++
++int pc_view_inproc_take(const uint32_t **pix0, const uint32_t **pix1,
++                        uint32_t *width, uint32_t *height, uint32_t *upper,
++                        uint32_t *seq)
++{
++    uint32_t v = __atomic_load_n(&view_box_ready, __ATOMIC_ACQUIRE);
++    const struct view_box_slot *sl;
++
++    if (!(v & VIEW_BOX_LIVE)) {
++        return 0;
++    }
++    if (v & VIEW_BOX_FRESH) {
++        view_box_r = __atomic_exchange_n(&view_box_ready,
++                                         view_box_r | VIEW_BOX_LIVE,
++                                         __ATOMIC_ACQ_REL) & VIEW_BOX_SLOT;
++    }
++    sl = &view_box_slot[view_box_r];
++    if (sl->on_page) {
++        return 0;
++    }
++    *pix0 = view_box_pix[view_box_r][0];
++    *pix1 = view_box_pix[view_box_r][1];
++    *width = sl->width;
++    *height = sl->height;
++    *upper = sl->upper;
++    *seq = sl->seq;
++    return 1;
++}
++
++/*
++ * PC_VIEW_INPROC_CHECK: the window's side of the handoff without a window --
++ * a thread of this process claims the channel, holds each frame it takes for
++ * a few milliseconds the way an upload would, and then checks the frame is
++ * still the one the game published into that slot. A slot written while it
++ * was held is the one failure a triple buffer can have, and on screen it is a
++ * picture torn between two frames that no screenshot reproduces. The verdict
++ * prints at exit; mmo/tests/inproc_view_test.sh reads it. Not on Windows,
++ * whose threads the suite does not drive.
++ *
++ * PC_VIEW_INPROC_CHECK=take is the same reader as a measurement: it takes a
++ * frame every refresh and checks nothing, so the game thread does exactly
++ * the work it does beside a window, and PC_BENCH can be read against a run
++ * with the variable unset.
++ */
++#if !defined(_WIN32) && !defined(__BIONIC__) && !defined(__3DS__)
++#include <pthread.h>
++
++static uint32_t view_check_taken, view_check_held, view_check_torn;
++
++static void *view_check_main(void *arg)
++{
++    const uint32_t *p0 = NULL, *p1 = NULL;
++    uint32_t w = 0, h = 0, up = 0, sq = 0, seed = 0x9E3779B9u;
++    unsigned last = 3u;
++
++    (void)arg;
++    for (;;) {
++        struct timespec hold = { 0, 0 };
++
++        if (!view_box_check) {
++            if (pc_view_inproc_take(&p0, &p1, &w, &h, &up, &sq)
++                && view_box_r != last) {
++                __atomic_add_fetch(&view_check_taken, 1, __ATOMIC_RELAXED);
++                last = view_box_r;
++            }
++            hold.tv_nsec = 16666667L;
++            view_sleep(&hold);
++            continue;
++        }
++        if (pc_view_inproc_take(&p0, &p1, &w, &h, &up, &sq)) {
++            const uint64_t want = view_box_slot[view_box_r].digest;
++
++            if (view_box_r != last) {
++                __atomic_add_fetch(&view_check_taken, 1, __ATOMIC_RELAXED);
++                last = view_box_r;
++            }
++            seed = seed * 1664525u + 1013904223u;
++            hold.tv_nsec = (long)(seed >> 8) % 6000000L;
++            view_sleep(&hold);
++            if ((view_fnv64(p0, (size_t)w * h) ^ view_fnv64(p1, (size_t)w * h))
++                != want) {
++                __atomic_add_fetch(&view_check_torn, 1, __ATOMIC_RELAXED);
++            }
++            __atomic_add_fetch(&view_check_held, 1, __ATOMIC_RELAXED);
++        } else {
++            hold.tv_nsec = 1000000L;
++            view_sleep(&hold);
++        }
++    }
++    return NULL;
++}
++
++static void view_check_report(void)
++{
++    fprintf(stderr, "pc-view: inproc check: %u frames taken, %u holds,"
++                    " %u changed while held\n",
++            __atomic_load_n(&view_check_taken, __ATOMIC_RELAXED),
++            __atomic_load_n(&view_check_held, __ATOMIC_RELAXED),
++            __atomic_load_n(&view_check_torn, __ATOMIC_RELAXED));
++}
++
++static void view_check_start(void)
++{
++    const char *e = getenv("PC_VIEW_INPROC_CHECK");
++    pthread_t th;
++
++    if (e == NULL) {
++        return;
++    }
++    view_box_check = strcmp(e, "take") != 0;
++    if (!pc_view_inproc_claim(view_box_name)
++        || pthread_create(&th, NULL, view_check_main, NULL) != 0) {
++        fprintf(stderr, "pc-view: inproc check: could not start\n");
++        return;
++    }
++    pthread_detach(th);
++    atexit(view_check_report);
++}
++#else
++static void view_check_start(void)
++{
++}
++#endif
++
++/*
+  * THE HD COMPOSE RIDES THE WORKER POOL. It is a per-pixel pass over the
+  * whole HD frame -- replicate the native 2D, present the rasterizer's
+  * margins, merge the panel row by row -- and serial it was the largest
+  * single piece of a published frame on the handheld (2 to 5 ms at scale 2).
+- * Rows are independent: each writes its own span of view_hd_buf and reads
++ * Rows are independent: each writes its own span of the game's slot and reads
+  * shared state that holds still for the frame, and the 3D rows are fetched
+  * through the re-entrant spelling into a per-thread scratch. The one order
+  * dependency is the render itself, which the first fetch triggers -- so one
+@@ -402,6 +1022,7 @@
+     uint32_t pw, s, hw, margin;
+     uint16_t mb;
+     int live;
++    uint32_t *out[2];
+ };
+ 
+ static volatile int32_t hd_cursor;
+@@ -427,8 +1048,8 @@
+         const uint32_t *n1 = &view_wide_buf[1][y * pw];
+ 
+         for (sy = 0; sy < s; sy++) {
+-            uint32_t *d0 = &view_hd_buf[0][(y * s + sy) * hw];
+-            uint32_t *d1 = &view_hd_buf[1][(y * s + sy) * hw];
++            uint32_t *d0 = &J->out[0][(y * s + sy) * hw];
++            uint32_t *d1 = &J->out[1][(y * s + sy) * hw];
+             const uint32_t *hd = NULL;
+             int hdw = 0, hds = 1;
+ 
+@@ -493,6 +1114,8 @@
+     J.hw = pw * s;
+     J.margin = (pw - PC_VIEW_W) / 2u;
+     J.mb = *(volatile uint16_t *)0x0400006Cu;
++    J.out[0] = view_hd_out(0);
++    J.out[1] = view_hd_out(1);
+     J.live = (powcnt & 1u) != 0
+              && ((dispcnt >> 16) & 3u) == 1u
+              && (dispcnt & (1u << 8)) != 0
+@@ -552,7 +1175,7 @@
+             y1 = y0 + VIEW_DIGEST_BAND;
+             if (y1 > PC_VIEW_H) y1 = PC_VIEW_H;
+             view_band_digest[p][b] =
+-                view_fnv64(&view_hd_buf[p][(size_t)y0 * s * hw],
++                view_fnv64(&view_hd_out(p)[(size_t)y0 * s * hw],
+                            (size_t)(y1 - y0) * s * hw);
+         }
+     }
+@@ -823,6 +1446,16 @@
+             name[0] == '/' ? name + 1 : name,
+             " (run build/pc/pcview to watch)");
+ #endif
++    /* The name a window in this process claims the handoff by. Too long to
++     * hold is too long to match, so it stays empty and nothing claims. */
++    {
++        const char *key = name[0] == '/' ? name + 1 : name;
++
++        if (strlen(key) < sizeof view_box_name) {
++            strcpy(view_box_name, key);
++        }
++    }
++    view_check_start();
+     return 0;
+ }
+ 
+@@ -911,17 +1544,30 @@
  
  static void view_publish_frame(uint64_t frame)
  {
@@ -407,7 +739,9 @@
 +     * refused frame is in the rows and takes the paths below as before.
 +     */
 +    const int kept = pc_gpu3d_gl_kept();
++    int boxed = 0;              /* this frame stays in the game's slot */
 +
++    view_box_open();
      {
          const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
                                                          : PC_VIEW_W);
@@ -425,7 +759,7 @@
              view_compose_hd(pw, (uint32_t)view_hd_s);
              if (view_digest_on()) {
                  view_digest_compose(pw * (uint32_t)view_hd_s,
-@@ -934,7 +1300,35 @@
+@@ -934,16 +1580,48 @@
      view_map->seq++;                    /* odd: writer busy */
      __sync_synchronize();
  
@@ -462,7 +796,23 @@
          const uint32_t pw = (uint32_t)(view_wide_w != 0 ? view_wide_w
                                                          : PC_VIEW_W);
          const size_t n = (size_t)pw * view_hd_s * PC_VIEW_H * view_hd_s;
-@@ -977,6 +1371,21 @@
+ 
+-        view_copy_stream(view_map->pix[0], view_hd_buf[0], n * sizeof view_hd_buf[0][0]);
+-        view_copy_stream(view_map->pix[1], view_hd_buf[1], n * sizeof view_hd_buf[1][0]);
++        /* A window in this process takes it from the slot instead. */
++        boxed = view_box_on;
++        if (!boxed) {
++            view_copy_stream(view_map->pix[0], view_hd_out(0), n * sizeof view_hd_buf[0][0]);
++            view_copy_stream(view_map->pix[1], view_hd_out(1), n * sizeof view_hd_buf[1][0]);
++        }
+         view_map->width = pw * (uint32_t)view_hd_s;
+         view_map->height = PC_VIEW_H * (uint32_t)view_hd_s;
+-        if (view_digest_on()) {
++        if (!boxed && view_digest_on()) {
+             view_digest_page(frame, pw * (uint32_t)view_hd_s,
+                              (uint32_t)view_hd_s);
+         }
+@@ -977,6 +1655,25 @@
      __sync_synchronize();
      view_map->seq++;                    /* even: stable */
      PC_BENCH_END(PC_BENCH_PUBLISH, bench_t);
@@ -479,12 +829,16 @@
 +                                  view_map->hd3d_u2,
 +                                  (const uint8_t *)view_map->hd3d_st,
 +                                  view_map->hd3d_bl, view_map->hd3d_ofs,
-+                                  view_map->hd3d_mb, view_hd_buf[0]);
++                                  view_map->hd3d_mb, view_hd_out(0));
++    }
++    if (view_box_on) {
++        view_box_publish(!boxed, view_map->width, view_map->height,
++                         view_map->upper_engine, view_map->seq);
 +    }
  }
  
  /*
-@@ -1048,6 +1457,28 @@
+@@ -1052,6 +1749,28 @@
          return;
      }
  
@@ -513,7 +867,7 @@
      /* Taken every frame, not only when traced: the pacer's skip decides on
       * the publish cost below, and a decision may not depend on whether a
       * diagnostic was asked for. */
-@@ -1098,6 +1529,17 @@
+@@ -1102,6 +1821,17 @@
          /* What dropping a picture would save, from the last frame that drew
           * one -- see where the skip is decided. */
          static unsigned long long picture_ns, render_mark;
@@ -531,7 +885,7 @@
  
          if (pace < 0) {
              const char *env = getenv("PC_PACE");
-@@ -1123,19 +1565,202 @@
+@@ -1127,19 +1857,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -737,7 +1091,7 @@
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1204,9 +1829,30 @@
+@@ -1226,9 +2139,30 @@
                      }
                  }
  
@@ -771,7 +1125,7 @@
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1220,8 +1866,8 @@
+@@ -1242,8 +2176,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -782,7 +1136,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1300,7 +1946,10 @@
+@@ -1322,7 +2256,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -794,7 +1148,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1308,8 +1957,8 @@
+@@ -1330,8 +2267,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -805,7 +1159,7 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1319,6 +1968,14 @@
+@@ -1341,6 +2278,14 @@
                      }
                  }
  
@@ -820,7 +1174,7 @@
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
-@@ -1361,6 +2018,16 @@
+@@ -1383,6 +2328,16 @@
                                              " %u pictures skipped)\n",
                                      dt > 0.0 ? since / dt : 0.0, dt,
                                      late, paced ? paced : since, skipped);
@@ -837,7 +1191,7 @@
                              fprintf(stderr, "pc-pace:   every frame  work"
                                              " %.2f (max %.2f)  publish %.2f"
                                              " (max %.2f)  slip %.2f (max"
-@@ -1432,7 +2099,8 @@
+@@ -1471,7 +2426,8 @@
                                  view_hd_s, paced, late, skipped,
                                  view_hd_s - 1);
                      }

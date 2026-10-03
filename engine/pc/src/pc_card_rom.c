@@ -187,6 +187,19 @@ static void rom_read(u32 src, void *dst, u32 len)
     PC_BENCH_BEGIN(bench_t);
     n = pread(sRomFd, dst, len, (off_t)src);
     PC_BENCH_END(PC_BENCH_IO, bench_t);
+    /* A single read that took over a millisecond, said with what it was:
+     * the late-frame autopsy can only say "card 4.8" for a frame, and the
+     * replay's reads average 5.5 us, so one of those is either a big read,
+     * a cold one, or one something on the host held up (an antivirus filter
+     * sits on this path on Windows). Only with --bench, which the front
+     * door turns on. */
+    if (pc_bench_on) {
+        unsigned long long ns = pc_bench_enter() - bench_t;
+
+        if (ns > 1000000ull)
+            fprintf(stderr, "pc_card_rom: a read of %u bytes at rom:%#x took "
+                            "%.2f ms\n", (unsigned)len, (unsigned)src, ns / 1e6);
+    }
     if (n != (ssize_t)len) {
         fprintf(stderr,
                 "pc_card_rom: read of %u bytes at rom:%#x returned %zd\n",

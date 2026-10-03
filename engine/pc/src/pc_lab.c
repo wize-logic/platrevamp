@@ -82,6 +82,7 @@
 #include "overlay006/wild_encounters.h"
 #include "field_task.h"
 #include "location.h"
+#include "camera.h"
 #include "party.h"
 #include "player_avatar.h"
 #include "applications/poketch/poketch_system.h"
@@ -1118,6 +1119,137 @@ static int sweep_frame(FieldSystem *fs, unsigned long long frame)
 }
 
 /*
+ * PC_LAB_CAMERA: once a recipe's warp has settled, hold the field camera at a
+ * list of poses before the save (a recipe with a `map` line; without one
+ * there is no warp to settle), so a station can look at a map from where
+ * the field camera never stands. The question it answers is whether a map
+ * built for a high camera looking north survives a low one looking anywhere
+ * -- what a battle drawn on the map itself would show.
+ *
+ * Poses are separated by ';', each "pitch dist fov yaw ahead lift [near]":
+ *   pitch  degrees below the horizon
+ *   dist   world units from camera to target (a tile is 16)
+ *   fov    vertical half-angle in degrees (the field's default is 8)
+ *   yaw    degrees turned from the player's facing; 0 looks the way they face
+ *   ahead  tiles in front of the player the target sits
+ *   lift   world units above the player's feet the target sits
+ *   near   optional: the near clip in world units (default 8), which can
+ *          cut away whatever stands between the camera and the player
+ * Each pose is held PC_LAB_CAMERA_HOLD frames (default 20), and the first
+ * stretch is the map's own camera with the objects hidden, for reference.
+ * PC_LAB_CAMERA_HIDE=1 hides every map object, the player included, as a
+ * battle drawn there would. The log names the frame each stretch starts on,
+ * which is what a PC_DUMP_FRAMES harness picks its pictures by.
+ */
+#define LAB_CAMERA_MAX 16
+
+struct lab_camera_pose { int pitch, dist, fov, yaw, ahead, lift, near; };
+
+static struct lab_camera_pose sCamPoses[LAB_CAMERA_MAX];
+static int sCamCount = -1;  /* -1 until PC_LAB_CAMERA has been read */
+static int sCamAt = -2;     /* -2 not started, -1 the reference stretch */
+static unsigned long long sCamSince;
+static unsigned long long sCamHold = 20;
+
+static u16 lab_camera_idx(int degrees)
+{
+    return (u16)((((degrees % 360) + 360) % 360) * 65536 / 360);
+}
+
+static void lab_camera_parse(void)
+{
+    const char *spec = getenv("PC_LAB_CAMERA");
+    const char *hold = getenv("PC_LAB_CAMERA_HOLD");
+    const char *p = spec;
+
+    sCamCount = 0;
+    if (hold != NULL && atoi(hold) > 0) sCamHold = (unsigned long long)atoi(hold);
+    while (p != NULL && *p != '\0' && sCamCount < LAB_CAMERA_MAX) {
+        struct lab_camera_pose *pose = &sCamPoses[sCamCount];
+        pose->near = 8;
+        if (sscanf(p, "%d %d %d %d %d %d %d", &pose->pitch, &pose->dist,
+                   &pose->fov, &pose->yaw, &pose->ahead, &pose->lift,
+                   &pose->near) < 6) {
+            fprintf(stderr, "pc_lab: PC_LAB_CAMERA pose %d is not six or seven"
+                            " numbers\n", sCamCount);
+            exit(2);
+        }
+        sCamCount++;
+        p = strchr(p, ';');
+        if (p != NULL) p++;
+    }
+}
+
+static void lab_camera_apply(FieldSystem *fs, const struct lab_camera_pose *pose)
+{
+    /* FACE_UP, FACE_DOWN, FACE_LEFT, FACE_RIGHT. Yaw 0 stands the camera on
+     * +z (south) looking north, and +90 on +x looking west. */
+    static const int faceYaw[4] = { 0, 180, 90, 270 };
+    static const int stepX[4] = { 0, 0, -1, 1 };
+    static const int stepZ[4] = { -1, 1, 0, 0 };
+    int face = PlayerAvatar_GetFacingDir(fs->playerAvatar) & 3;
+    VecFx32 target = *PlayerAvatar_GetPos(fs->playerAvatar);
+    CameraAngle angle = { 0 };
+    Camera *camera = fs->camera;
+
+    target.x += stepX[face] * pose->ahead * 16 * FX32_ONE;
+    target.z += stepZ[face] * pose->ahead * 16 * FX32_ONE;
+    target.y += pose->lift * FX32_ONE;
+    angle.x = lab_camera_idx(-pose->pitch);
+    angle.y = lab_camera_idx(faceYaw[face] + pose->yaw);
+
+    Camera_ReleaseTarget(camera);
+    Camera_SetTarget(&target, camera);
+    Camera_SetDistance(pose->dist * FX32_ONE, camera);
+    Camera_SetAngleAroundTarget(&angle, camera);
+    Camera_SetFOV(lab_camera_idx(pose->fov), camera);
+    /* The far plane wide open, so the picture shows everything the map has
+     * loaded rather than where a table chose to stop; and perspective even on
+     * the interior maps whose own camera is orthographic. */
+    /* The projection's 2*near*far term is fx32 and overflows past 2^19, so a
+     * pushed-out near plane pulls the far one in: 2500 is still far past
+     * the 64 tiles a field ever has loaded. */
+    Camera_SetClipping(pose->near * FX32_ONE,
+                       (pose->near > 60 ? 2500 : 4000) * FX32_ONE, camera);
+    Camera_ComputeProjectionMatrix(CAMERA_PROJECTION_PERSPECTIVE, camera);
+}
+
+static int lab_camera_frame(FieldSystem *fs, unsigned long long frame)
+{
+    if (sCamCount < 0) lab_camera_parse();
+    if (sCamCount == 0) return 0;
+
+    if (sCamAt == -2) {
+        const char *hide = getenv("PC_LAB_CAMERA_HIDE");
+        if (hide != NULL && hide[0] == '1') {
+            MapObject *obj = NULL;
+            int idx = 0;
+            while (MapObjectMan_FindObjectWithStatus(fs->mapObjMan, &obj, &idx,
+                                                     MAP_OBJ_STATUS_0)) {
+                MapObject_SetHidden(obj, TRUE);
+            }
+        }
+        sCamAt = -1;
+        sCamSince = frame;
+        fprintf(stderr, "pc_lab: camera reference from frame %llu\n", frame);
+        return 1;
+    }
+
+    if (frame < sCamSince + sCamHold) return 1;
+
+    sCamAt++;
+    if (sCamAt >= sCamCount) {
+        fprintf(stderr, "pc_lab: camera done at frame %llu\n", frame);
+        return 0;
+    }
+
+    lab_camera_apply(fs, &sCamPoses[sCamAt]);
+    sCamSince = frame;
+    fprintf(stderr, "pc_lab: camera pose %d from frame %llu\n", sCamAt, frame);
+    return 1;
+}
+
+/*
  * Every frame, from pc_video_frame_end. Does nothing until the frame the
  * recipe asked for; the wait exists because the field system's new-game
  * template needs to have run INIT_NEW_GAME and loaded the spawn map before
@@ -1181,6 +1313,8 @@ void pc_lab_frame(unsigned long long frame)
             return;
         }
     }
+
+    if (sWarpStarted && lab_camera_frame(fs, frame)) return;
 
     sApplied = 1;
     saveData = SaveData_Ptr();

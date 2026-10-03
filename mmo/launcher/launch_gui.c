@@ -534,8 +534,23 @@ static void browse_pick(mmo_launch_settings *s, int idx)
  * there. */
 static int rom_warn;
 
+/*
+ * Asked every frame by the login screen and the settings panel, and answering
+ * it opens two cartridge headers and scans the folder, opening every .nds in
+ * it. At sixty frames a second that was a tenth of the idle front door's CPU
+ * on Windows, most of it in the filesystem and the antivirus filter under it
+ * (measured 2026-10-02, `windows/dev.sh trace hot`). So the answer is kept,
+ * and asked again when one of the three paths changes or a second has passed:
+ * a cartridge copied into the folder still turns the line green unprompted.
+ */
 static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
 {
+    static char last_rom[MMO_LAUNCH_PATH], last_hg[MMO_LAUNCH_PATH],
+                last_bw[MMO_LAUNCH_PATH];
+    static char last_why[220];
+    static int last_ok = -1;
+    static double checked;
+    double now = GetTime();
     mmo_launch_roms roms;
     char err[220];
     const char *base;
@@ -545,14 +560,26 @@ static int rom_status(const mmo_launch_settings *s, char *out, size_t cap)
                            " Heart Gold and Black");
         return 0;
     }
-    if (mmo_launch_roms_resolve(s, &roms, err, sizeof err) != 0) {
-        snprintf(out, cap, "%s", err);
-        return 0;
+    if (last_ok >= 0 && now - checked < 1.0 && strcmp(s->rom, last_rom) == 0
+        && strcmp(s->rom_hg, last_hg) == 0 && strcmp(s->rom_bw, last_bw) == 0) {
+        snprintf(out, cap, "%s", last_why);
+        return last_ok;
     }
-    base = mmo_plat_last_sep(roms.platinum);
-    snprintf(out, cap, "Platinum, Heart Gold and Black ready: %s",
-             base != NULL ? base + 1 : roms.platinum);
-    return 1;
+    checked = now;
+    snprintf(last_rom, sizeof last_rom, "%s", s->rom);
+    snprintf(last_hg, sizeof last_hg, "%s", s->rom_hg);
+    snprintf(last_bw, sizeof last_bw, "%s", s->rom_bw);
+    if (mmo_launch_roms_resolve(s, &roms, err, sizeof err) != 0) {
+        snprintf(last_why, sizeof last_why, "%s", err);
+        last_ok = 0;
+    } else {
+        base = mmo_plat_last_sep(roms.platinum);
+        snprintf(last_why, sizeof last_why, "Platinum, Heart Gold and Black ready: %s",
+                 base != NULL ? base + 1 : roms.platinum);
+        last_ok = 1;
+    }
+    snprintf(out, cap, "%s", last_why);
+    return last_ok;
 }
 
 /*
@@ -2122,6 +2149,28 @@ static void first_launch_defaults(struct launch_gui_host *host)
     }
 }
 
+/* The vsync fallback. Past 30 frames of warm-up (textures and fonts load in
+ * the first ones), if most of the next 30 took under 1/240 s, nothing is
+ * holding the swap and the loop would draw a menu as fast as the GPU can: cap
+ * it. Decided once; a display that changes rate later is still paced by the
+ * swap. */
+static void frame_pacing(void)
+{
+    static int frames, fast;
+
+    if (frames < 0)
+        return;
+    if (++frames <= 30)
+        return;
+    if (GetFrameTime() < 1.0f / 240.0f)
+        fast++;
+    if (frames < 60)
+        return;
+    if (fast > 15)
+        SetTargetFPS(60);
+    frames = -1;
+}
+
 int launch_gui_run(struct launch_gui_host *host)
 {
     mmo_launch_settings *s;
@@ -2140,11 +2189,19 @@ int launch_gui_run(struct launch_gui_host *host)
     s = host->set;
     remember = s->pass[0] != '\0' || s->user[0] != '\0';
 
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+    /* ONE PACER. This used to be SetTargetFPS(60) over a swap the driver
+     * already holds to the display -- raylib sleeps most of a frame, the swap
+     * then waits for the next vblank, and the two beat: a fifth of the frames
+     * on Windows took two vblanks, and raylib's spin at the end of each sleep
+     * was 8% of the idle front door's CPU (2026-10-02, PresentMon and
+     * `windows/dev.sh trace hot`). The display paces it now; the cap is only
+     * the fallback for a driver that overrides vsync off, found by the first
+     * frames arriving faster than any display draws them (frame_pacing). */
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(WIN_W, WIN_H, "PlatRevamp");
     SetExitKey(KEY_NULL);
-    SetTargetFPS(60);
+    SetTargetFPS(0);
 
     /* The window is up, so there is a GL context to ask what this machine
      * draws with, and an install that has never been opened is still holding
@@ -2227,6 +2284,7 @@ int launch_gui_run(struct launch_gui_host *host)
             ctl_from_settings = view == VIEW_SETTINGS;
 
         EndDrawing();
+        frame_pacing();
         if (shot_left > 0 && --shot_left == 0) {
             TakeScreenshot(shot_path);
             break;

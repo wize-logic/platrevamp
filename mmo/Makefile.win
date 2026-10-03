@@ -5,8 +5,9 @@
 #   make -f Makefile.win viewer      # platrevamp-view.exe
 #   make -f Makefile.win launcher    # platrevamp-launch.exe
 #   make -f Makefile.win programs    # all three
-#   make -f Makefile.win fused       # pokeplatinum.exe (the game itself)
-#   make -f Makefile.win package     # all of it as one zip a person unpacks
+#   make -f Makefile.win fused       # pokeplatinum.exe: the game, with the
+#                                    # front door and the window inside it
+#   make -f Makefile.win package     # that one program as PlatRevamp.exe, zipped
 #
 # This is mmo/Makefile retargeted at i686-w64-mingw32 -- ONE pipeline, two
 # toolchains, which is the arrangement the engine's own pc/Makefile.win uses
@@ -142,6 +143,32 @@ RAYLIB_RPATH  :=
 # and audio device it opens through winmm.
 LAUNCHLINK     = $(RAYLIB_LIBS) -lopengl32 -lgdi32 -lwinmm -lcomdlg32 -mwindows -lm
 
+# ----------------------------------------------------------- the one program
+#
+# mmo/Makefile's ONEBIN, on this toolchain: the front door and the window are
+# compiled exactly as their own programs always were here -- NOT with the
+# guest's -mno-ms-bitfields -mno-align-double, because SDL's and raylib's
+# headers describe libraries built without them -- and SDL2 is linked static,
+# so the release is one file. Set before the include, because the base
+# makefile names some of these as prerequisites.
+ONEBIN_ABI        :=
+ONEBIN_SYMPFX     := _
+# The DS network stack defines _strlwr and _strupr (GameSpy's nonport.c),
+# weakly, and SDL reaches msvcrt's through their import pointers; pulling
+# msvcrt's import member in for SDL puts a second definition beside the
+# stack's and the link throws one away from under the stack's callers. The
+# window's two pointers are onebin.c's own instead.
+ONEBIN_REDEF      := --redefine-sym __imp___strlwr=__imp__mmo_front_strlwr \
+                     --redefine-sym __imp___strupr=__imp__mmo_front_strupr
+ONEBIN_OBJCOPY    := $(MINGW_TOOLS)-objcopy
+ONEBIN_DEPSTAMP   := $(WINDEPS)/.ok
+ONEBIN_SDL_CFLAGS  = $(if $(SDL2_MINGW),-I$(SDL2_MINGW)/include/SDL2)
+ONEBIN_SDL_LIBS    = $(SDL2_MINGW)/lib/libSDL2.a
+ONEBIN_FT_CFLAGS   = -I$(FREETYPE)/include/freetype2
+ONEBIN_FT_LIBS     = $(FREETYPE)/lib/libfreetype.a
+ONEBIN_RL_CFLAGS   = -I$(RAYLIB_DIR)/include
+ONEBIN_RL_LIBS     = $(RAYLIB_DIR)/lib/libraylib.a
+
 # ------------------------------------------------------------------- fused
 #
 # The game itself, on the other toolchain: the engine's own Windows build with
@@ -192,10 +219,29 @@ VIEWOPT  += -fno-omit-frame-pointer
 # and it lands after the engine's own `-Wl,-e,_mainCRTStartup`, which is what
 # makes it win. src/platform.c is the other half; if the symbol is renamed
 # there, this breaks loudly at the link and not quietly at boot.
+#
+# THE ONE PROGRAM'S LINK adds what static SDL2 and raylib reach Windows through
+# (SDL's own --static-libs, less its --dynamicbase, which would undo the
+# game's fixed image), main and exit taken over by launcher/onebin.c, and the
+# image layout that carries the console's addresses: the image based at
+# 0x01FF0000 and tools/onebin_lds.py's script putting .platrevamp_guest first.
+ONEBIN_LDS     := $(BUILD)/onebin/onebin.ld
+ONEBIN_WINLIBS := -lopengl32 -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 \
+                  -lwinmm -limm32 -lole32 -loleaut32 -lshell32 -lsetupapi \
+                  -lversion -luuid -ladvapi32 -lcomdlg32
+# Named before it goes inside $(if): its commas would be the if's own.
+ONEBIN_WINFLAGS := $(ONEBIN_WINLIBS) -Wl,--wrap=main -Wl,--wrap=exit \
+                   -Wl,--image-base=0x01FF0000 -Wl,-T,$(ONEBIN_LDS)
+ONEBIN_WINLINK := $(if $(ONEBIN_FUSED_OBJS),$(ONEBIN_WINFLAGS))
 FUSEDVARS := MODS_DIR=$(ROOT)/mods MODS=platrevamp \
-             EXTRA_OBJS='$(LIB) $(FUSED)/icon/pokeplatinum.res.o' \
-             LDLIBS='-lm -lws2_32 -lcomdlg32 -lwinpthread -Wl,-e,_platrevamp_pe_start' \
+             EXTRA_OBJS='$(LIB) $(FUSED)/icon/pokeplatinum.res.o $(ONEBIN_FUSED_OBJS)' \
+             LDLIBS='-lm -lws2_32 -lcomdlg32 -lwinpthread -Wl,-e,_platrevamp_pe_start $(ONEBIN_WINLINK)' \
              PC_MODS_DIR=$(PC_MODS_DIR) $(if $(PC_MODS),PC_MODS=$(PC_MODS))
+
+onebin: $(ONEBIN_LDS)
+$(ONEBIN_LDS): $(ROOT)/tools/onebin_lds.py
+	@mkdir -p $(dir $@)
+	@$(MINGW_TOOLS)-ld --verbose | python3 $(ROOT)/tools/onebin_lds.py > $@
 
 .PHONY: winlibs programs
 # A stamp rather than a phony, so a build that already has the three trees does

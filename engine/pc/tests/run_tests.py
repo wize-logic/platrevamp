@@ -934,11 +934,13 @@ def test_cli(tmp):
 
     # What the port really reads, from the port.
     reads = set()
-    for d in ("src", "hw"):
-        for path in glob.glob(os.path.join(ROOT, "pc", d, "*.c")):
+    # tools/armrec is the port's memory model at run time (armrec_rt.c), so
+    # what it reads is an input like any other.
+    for d in ("pc/src", "pc/hw", "tools/armrec"):
+        for path in glob.glob(os.path.join(ROOT, d, "*.c")):
             for m in re.finditer(r'getenv\("(PC_[A-Z0-9_]+)"\)', open(path).read()):
                 reads.add(m.group(1))
-    assert reads, "no getenv(\"PC_...\") found in pc/src or pc/hw"
+    assert reads, "no getenv(\"PC_...\") found in pc/src, pc/hw or tools/armrec"
 
     undocumented = sorted(reads - set(documented))
     assert not undocumented, (

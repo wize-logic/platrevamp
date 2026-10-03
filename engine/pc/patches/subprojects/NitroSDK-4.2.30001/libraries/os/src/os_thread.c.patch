@@ -1,6 +1,26 @@
 --- a/subprojects/NitroSDK-4.2.30001/libraries/os/src/os_thread.c
 +++ b/subprojects/NitroSDK-4.2.30001/libraries/os/src/os_thread.c
-@@ -351,6 +351,8 @@
+@@ -256,6 +256,19 @@
+     }
+ }
+ 
++/*
++ * No sibling calls out of here. OS_SaveContext parks this function's frame
++ * and resumes inside it later, so the frame has to outlive the switch; a
++ * tail call to OS_LoadContext pops it and lets OS_LoadContext push its own
++ * registers on top, and the resumed thread then restores those as its own.
++ * clang does exactly that on Android (the idle thread came back with r9 in
++ * r10 and faulted on its first frame).
++ */
++#if defined(__clang__)
++__attribute__((disable_tail_calls))
++#elif defined(__GNUC__)
++__attribute__((optimize("no-optimize-sibling-calls")))
++#endif
+ static void OSi_RescheduleThread (void)
+ {
+     if (OSi_RescheduleCount <= 0) {
+@@ -351,6 +364,8 @@
  
  #ifdef SDK_ARM9
      OS_GetSystemWork()->threadinfo_mainp = &OSi_ThreadInfo;
@@ -9,7 +29,7 @@
  #else
      OS_GetSystemWork()->threadinfo_subp = &OSi_ThreadInfo;
  #endif
-@@ -423,6 +425,10 @@
+@@ -423,6 +438,10 @@
  
      thread->context.r[0] = (u32)arg;
      thread->context.lr = (u32)OS_ExitThread;

@@ -160,6 +160,10 @@ endif
 # with the app's own ABI flags so its objects and tls.o agree on every struct.
 MBEDTLS_FLAGS := $(ABI) -O2 -std=gnu99 -w
 
+# The bare game: this toolchain's front door is its own, not the desktop's
+# one program (mmo/Makefile, ONEBIN).
+ONEBIN := 0
+
 include $(NROOT)/Makefile
 
 # --------------------------------------------------------------- the gate
@@ -450,7 +454,13 @@ EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) \
                     $(PLANOBJS) $(LIB) \
                     $(FT_ANDROID)/lib/libfreetype.a
 FUSED_NAME := libpokeplatinum.so
-FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN)'
+# --wrap=exit: every exit() in the library runs this library's own exit
+# handlers and no other's (__wrap_exit, android/src/mmo_android_main.c).
+# --build-id: how a profile finds this library's symbols (dev.sh hot hands
+# simpleperf the unstripped copy by build id, since the APK maps a stripped one
+# straight out of the archive) and how a tombstone's frames are matched to the
+# right build. sha1 of the contents, so a rebuild of the same tree is the same.
+FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN) -Wl,--wrap=exit -Wl,--build-id=sha1'
 # THE ONLY SYMBOL THE PLATFORM LOOKS UP IN THIS LIBRARY. NativeActivity
 # dlsyms it and calls it; everything else in here talks to everything else
 # in here, inside one link, and must stay invisible -- an exported name is a

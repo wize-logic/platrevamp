@@ -305,3 +305,20 @@ The two RSA-3072 keys the retail client trusts are in the tree at
 `mmo/tests/fixtures/feeds/pokemmo_keys.txt`, beside the feeds they verify; the C
 suite reads them from there rather than compiling a copy in, so if that list is
 ever corrected the suite follows it.
+
+## The one program, and installs from before it
+
+A release is one program now (`PlatRevamp.exe`, `platrevamp` on Linux, at the top of
+the folder; `PACKAGE.md`), and its feed lists that file where it used to list
+`bin/platrevamp-launch`, `bin/platrevamp-view`, `bin/pokeplatinum` and the front
+door script. The program updates itself the way the launcher always did: its
+own path relative to the install root is the self the update swaps by rename.
+
+An install from before that is NOT carried across by its own updater. Its
+launcher is `bin/platrevamp-launch`, which the new feed no longer names, so it
+fetches the new files beside its own and goes on starting the old game out of
+`bin/`; nothing in a feed can reach in and replace the program that is
+reading it under a name the feed does not list. Such an install is moved over
+by unpacking the new zip, once. Nothing in it is lost by that: settings live
+in `%APPDATA%\platrevamp` (`~/.config/platrevamp`), and `save/` and `mods/` can be
+copied across from the old folder.

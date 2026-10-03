@@ -694,6 +694,28 @@ void platrevamp_hud_publish_plates(void)
     platrevamp_hud_publish(g_hud, &g_last);
 }
 
+/*
+ * ONE REBUILD STEP THAT TOOK LONG, BY NAME. A frame of the owner's Windows
+ * session (2026-10-02) spent 1,040 ms here, on entering Jubilife from the
+ * lobby, and the frame report could only say "pages" -- this whole rebuild.
+ * A scripted join indoors never did it, so the next session has to name it:
+ * any one step over 50 ms says which, and for how long.
+ */
+static void hud_slow_step(const char *what, long long t0)
+{
+    long long ms = (mmo_plat_mono_ns() - t0) / 1000000;
+
+    if (ms >= 50)
+        printf("platrevamp: hud %s took %lld ms\n", what, ms);
+}
+
+#define HUD_STEP(what, stmt)                                                  \
+    do {                                                                      \
+        long long step_t0_ = mmo_plat_mono_ns();                              \
+        stmt;                                                                 \
+        hud_slow_step((what), step_t0_);                                      \
+    } while (0)
+
 void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
                              const char *reason, const char *compose,
                              int composing, const char *compose_to,
@@ -798,17 +820,17 @@ void platrevamp_hud_publish_now(platrevamp_client *c, uint32_t flags,
             && (++nth & 3u) != 0u)
             return;
     }
-    fill_chat(&snap, c);
-    fill_party(&snap, c, fs);
-    fill_friends(&snap, c);
-    fill_guild(&snap, c);
-    fill_map(&snap, c);
-    fill_objectives(&snap, c);
-    fill_gtl(&snap, c);
-    fill_mail(&snap, c);
-    fill_bag(&snap, c);
-    fill_net(&snap, c, flags, reason);
-    fill_plates(&snap);
+    HUD_STEP("chat", fill_chat(&snap, c));
+    HUD_STEP("party", fill_party(&snap, c, fs));
+    HUD_STEP("friends", fill_friends(&snap, c));
+    HUD_STEP("guild", fill_guild(&snap, c));
+    HUD_STEP("map", fill_map(&snap, c));
+    HUD_STEP("objectives", fill_objectives(&snap, c));
+    HUD_STEP("gtl", fill_gtl(&snap, c));
+    HUD_STEP("mail", fill_mail(&snap, c));
+    HUD_STEP("bag", fill_bag(&snap, c));
+    HUD_STEP("net", fill_net(&snap, c, flags, reason));
+    HUD_STEP("plates", fill_plates(&snap));
     if (g_have_last && memcmp(&g_last, &snap, sizeof snap) == 0)
         return;
     g_last = snap;
