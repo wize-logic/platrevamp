@@ -537,8 +537,10 @@ OBJ := $(BUILD)/obj
 
 # lib/ppwlobby is C++ and stays out, as on PC.
 # -H: src/ may be a link to the decompilation (PlatRevamp's engine/ overlay).
-GAME_SRCS := $(shell find -H $(ROOT)/src $(ROOT)/lib/crypto $(ROOT)/lib/gds \
-                          $(ROOT)/lib/spl -name '*.c' 2>/dev/null | sort)
+# Sources src/meson.build no longer lists stay out, as on PC (pc/gen_game_orphans.py).
+GAME_SRCS := $(filter-out $(shell $(PYTHON) $(ROOT)/pc/gen_game_orphans.py $(ROOT)/src), \
+               $(shell find -H $(ROOT)/src $(ROOT)/lib/crypto $(ROOT)/lib/gds \
+                          $(ROOT)/lib/spl -name '*.c' 2>/dev/null | sort))
 
 # The ARM7 exclusion list comes from the SDK's own meson files, not from a
 # filename pattern: rtc/src/control.c and pad/src/pad.c are ARM7 and say

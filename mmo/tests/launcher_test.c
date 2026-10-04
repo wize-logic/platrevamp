@@ -171,8 +171,8 @@ static void check_defaults(void)
           "3D detail at HD, a named step and never auto, and viewport auto");
     CHECK(s.camera == MMO_LAUNCH_CAMERA,
           "the camera stands where it is fixed, not where a player put it");
-    CHECK(s.lamps == 1 && s.water == 1 && s.grade == 1,
-          "the map's lamps, the water's sparkle and the season's colour are"
+    CHECK(s.lamps == 1 && s.water == 1 && s.grade == 1 && s.clouds == 1,
+          "the map's lamps, the water's sparkle, the season's colour and the clouds are"
           " on, as the producer draws them");
     CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
           strcmp(mmo_launch_field_hz_name(s.field_hz), "60") == 0 &&
@@ -780,6 +780,8 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "1") == 0, "and the water");
     v = env_of(&p, "PC_GPU3D_GRADE");
     CHECK(v != NULL && strcmp(v, "1") == 0, "and the season's colour");
+    v = env_of(&p, "PC_GPU3D_CLOUDS");
+    CHECK(v != NULL && strcmp(v, "1") == 0, "and the cloud shadows");
     v = env_of(&p, "PC_VIEW_DEPTH");
     CHECK(v != NULL && strcmp(v, "8") == 0,
           "and the 2D engine's fades and blends at eight bits");
@@ -1431,8 +1433,11 @@ static void check_menu_keys(void)
                      "OFF (DS LIGHTING)") == 0 &&
               strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_GRADE, scratch,
                                            sizeof scratch),
+                     "OFF (DS LIGHTING)") == 0 &&
+              strcmp(mmo_launch_menu_value(&m, MMO_LAUNCH_R_CLOUDS, scratch,
+                                           sizeof scratch),
                      "OFF (DS LIGHTING)") == 0,
-              "and all three read OFF at the DS's lighting, which is what"
+              "and all four read OFF at the DS's lighting, which is what"
               " they draw there whatever they hold");
         s.light = light_was;
     }

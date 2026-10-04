@@ -29,7 +29,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
        81, /* ball_seal_names */
        81, /* ball_seal_names_plural */
         6, /* main_menu_alerts */
-       34, /* unk_0015 */
+       34, /* wfc_facility_selector */
        44, /* battle_frontier_records */
         8, /* bg_events */
        80, /* pokemon_storage_system */
@@ -368,7 +368,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
        14, /* hall_of_fame */
         6, /* pc_hall_of_fame */
       123, /* unk_0353 */
-       51, /* unk_0354 */
+       51, /* trade_room */
         1, /* dummy_0355 */
        15, /* unk_0356 */
         4, /* egg_hatch */
@@ -554,7 +554,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
        81, /* battle_arcade_scene */
         6, /* safari_game */
         3, /* vs_seeker */
-       13, /* unk_0540 */
+       13, /* scratch_off_cards_app */
        16, /* scratch_off_cards */
        52, /* unk_0542 */
        39, /* unk_0543 */
@@ -689,7 +689,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
        37, /* unk_0672 */
       126, /* unk_0673 */
       151, /* unk_0674 */
-       62, /* unk_0675 */
+       62, /* pal_pad */
        25, /* country_region_names_argentina */
         8, /* country_region_names_australia */
        28, /* country_region_names_brazil */

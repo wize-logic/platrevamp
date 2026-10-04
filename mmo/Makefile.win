@@ -246,9 +246,10 @@ $(ONEBIN_LDS): $(ROOT)/tools/onebin_lds.py
 .PHONY: winlibs programs
 # A stamp rather than a phony, so a build that already has the three trees does
 # not re-run the script for every program. Delete build/win/deps/.ok to make it
-# look again.
+# look again; an edit to the script does that too, because the prefixes it
+# records are what the rest of this file reads.
 winlibs: $(WINDEPS)/.ok
-$(WINDEPS)/.ok:
+$(WINDEPS)/.ok: $(ROOT)/tools/win_deps.sh
 	@$(ROOT)/tools/win_deps.sh $(WINDEPS)
 	@touch $@
 

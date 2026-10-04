@@ -1554,7 +1554,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
      * between Fullscreen and Back), one row more for the season's colour
      * under the lighting's other two switches, and one for the textures
      * with the outlines beside them. */
-    float ww = 560.0f, wh = 524.0f;
+    float ww = 560.0f, wh = 556.0f;
     float wx, wy, y, lx, fx, fw, half;
     int rs, hd;
     Rectangle panel;
@@ -1645,6 +1645,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         bool lamps = lit && s->lamps != 0;
         bool water = lit && s->water != 0;
         bool grade = lit && s->grade != 0;
+        bool clouds = lit && s->clouds != 0;
 
         if (!lit)
             GuiDisable();
@@ -1652,6 +1653,8 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 },
                     "Water", &water);
         GuiCheckBox((Rectangle){ fx, y + 34, 22, 22 }, "Seasons", &grade);
+        GuiCheckBox((Rectangle){ fx, y + 98, 22, 22 }, "Cloud shadows",
+                    &clouds);
         {
             bool filt = lit && s->filter_world != 0;
 
@@ -1674,6 +1677,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
             s->lamps = lamps;
             s->water = water;
             s->grade = grade;
+            s->clouds = clouds;
         }
     }
     /* Beside them and never greyed: the 2D engine's fades and blends at
@@ -1685,7 +1689,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
                     "Smooth fades", &smooth);
         s->view_depth = smooth ? 8 : 6;
     }
-    y += 96;
+    y += 128;
 
     /*
      * And whether the game may take the level above away again. It can:

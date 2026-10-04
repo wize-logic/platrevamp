@@ -82,6 +82,12 @@ def copy_res_headers(outroot: Path, rombuild: Path) -> bool:
               file=sys.stderr)
         return False
     n = 0
+    # A .naix is also included by its bare name ("ending.naix" in
+    # end_credits/*.c since pret c248fb3f): meson puts a generated header's
+    # own folder on the include path. Mirror it flat while that name is
+    # unique under res/; a name two folders share stays path-only.
+    naix = [p.name for p in src.rglob("*.naix")]
+    flat = {name for name in naix if naix.count(name) == 1}
     for p in src.rglob("*"):
         if p.suffix not in (".naix", ".h"):
             continue
@@ -90,7 +96,10 @@ def copy_res_headers(outroot: Path, rombuild: Path) -> bool:
         # end_credits/strings.c, healthbox.c, frontier_scenes.c) drop the
         # res/ prefix -- the ROM build resolves both, so mirror each file at
         # both paths. Verified collision-free against include/ and pc/include.
-        for dst in (outroot / rel, outroot / p.relative_to(src)):
+        dsts = [outroot / rel, outroot / p.relative_to(src)]
+        if p.name in flat:
+            dsts.append(outroot / p.name)
+        for dst in dsts:
             if dst.exists() and dst.stat().st_mtime >= p.stat().st_mtime:
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)

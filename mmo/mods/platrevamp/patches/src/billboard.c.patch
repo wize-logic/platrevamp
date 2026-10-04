@@ -1,33 +1,6 @@
 --- a/src/billboard.c
 +++ b/src/billboard.c
-@@ -56,6 +56,9 @@
- static void SetBillboardModelSetAndAnimTexture(Billboard *billboard, const BillboardResources *resources);
- static void SetBillboardGfxSeqAndResetVRAMTransfer(Billboard *billboard, const BillboardResources *resources);
- 
-+/* platrevamp: mods/platrevamp/src/platrevamp_sprite3d.c */
-+int platrevamp_sprite3d_draw(Billboard *billboard);
-+
- static BillboardList *sBillboardLists = NULL;
- static int sBillboardListCount = 0;
- 
-@@ -266,7 +269,15 @@
-                 rotMatrix = &identityMatrix;
-             }
- 
--            Easy3D_DrawRenderObj(&billboard->renderObj, &billboard->pos, rotMatrix, &billboard->scale);
-+            /* platrevamp: a sheet the sprite3d package carved is drawn as its
-+             * shell, painted with this same frame from the camera it was
-+             * drawn for (mods/platrevamp/src/platrevamp_sprite3d.c); any other,
-+             * and any body a rotator turns, is the card. */
-+            if (billboard->state != BILLBOARD_STATE_ACTIVE
-+                || !platrevamp_sprite3d_draw(billboard)) {
-+                Easy3D_DrawRenderObj(&billboard->renderObj, &billboard->pos, rotMatrix, &billboard->scale);
-+            }
-+
-             ReleaseVRAMKeysAndModelSet(billboard);
-         }
- 
-@@ -570,9 +581,77 @@
+@@ -570,9 +570,77 @@
      return billboard->draw;
  }
  

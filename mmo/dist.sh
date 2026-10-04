@@ -321,8 +321,8 @@ check_dev_features() {  # check_dev_features <host>
            "$pin" | head -1)"
     if [[ "$dev" != 0 ]]; then
         bad "the $1 build compiled DEV_FEATURES=${dev:-<unset>}: this release"
-        bad "would carry the working build's screens -- the Pokegear button"
-        bad "and the Johto & Kanto trainer card."
+        bad "would carry the working build's screens -- the Pokegear button,"
+        bad "the Johto & Kanto trainer card and the boat to Olivine."
         bad "Its make was not given RELEASE=1 (mmo/dist.sh, build_host)."
         return 1
     fi

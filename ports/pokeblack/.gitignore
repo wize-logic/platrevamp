@@ -1,0 +1,124 @@
+# ports/pokeblack/ tracks only this project's own work on the pokeblack decompilation:
+# the files it adds and the few upstream files it edits. Everything else here
+# is decomp/pokeblack linked in by mmo/tools/engine_overlay.py (ports/README.md),
+# so it is ignored by allowlist. Below the allowlist are the fork's own rules,
+# which keep build outputs inside its own folders out of git.
+/*
+!/.gitignore
+!/UPSTREAM
+!/.overlay-descend
+!/common.mk
+!/lib/
+/lib/*
+!/lib/include/
+!/platform.mk
+!/rom.ini
+!/tools/
+/tools/*
+!/tools/compstatic/
+!/tools/ghidra/
+!/tools/makelcf/
+!/tools/nitrorom/
+!/tools/scripts/
+/tools/scripts/*
+!/tools/scripts/blz.py
+!/tools/scripts/disasm_module.py
+!/tools/scripts/extract_baserom.py
+!/tools/scripts/inject_lcf_syms.py
+!/tools/scripts/verify_module.py
+!/tools/scripts/verify_modules.py
+!/tools/setup_toolchain.sh
+
+# --- the fork's own .gitignore, its re-includes dropped (the allowlist decides) ---
+# Base ROM (provide your own)
+baserom.nds
+*.nds
+
+# Extracted ROM components
+extracted/
+overlay_*.bin
+overlay_*.asm
+overlay_dumps/
+
+# Build outputs
+build/
+.cache/
+*.o
+*.d
+*.elf
+*.sbin
+*.lcf
+*.map
+*.lst
+*.a
+*.bin
+
+# Reverse-engineering scratch
+asm_dumps/
+ghidra_projects/
+IRBO.yml
+tools/IRBO.yml
+asm/unk_02006EA4.s.backup
+
+# Tools 
+tools/*.exe
+tools/*.o
+tools/local
+tools/ndstool/
+tools/ndsdisasm/
+ndstool
+/tools/mwccarm
+tools/mwasmarm_patcher/mwasmarm_patcher
+tools/README.md
+
+# Proprietary SDK (cannot distribute)
+lib/NitroSDK/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.Python
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.sublime-*
+
+# OS / emulator junk
+.DS_Store
+Thumbs.db
+*.log
+melonDS_log.txt
+
+# Personal notes
+notes/
+
+# m2ctx output
+ctx.c
+
+# objdiff
+/tools/objdiff
+
+# metroskrew (large, installed by tools/setup_toolchain.sh)
+tools/metroskrew/
+tools/mwccarm/
+
+# makelcf build artifacts
+tools/makelcf/makelcf
+tools/makelcf/*.o
+tools/makelcf/*.tab.c
+tools/makelcf/*.tab.h
+
+# nitrorom build artifacts
+tools/nitrorom/nitrorom
+tools/nitrorom/src/**/*.o
+
+# The filesystem members and the build scripts are tracked, blanket rules above
+# notwithstanding.
+
+# mirror bookkeeping
+.mirror-last-sync

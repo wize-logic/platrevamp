@@ -53,12 +53,6 @@ sdl2() {
         printf '%s\n' "$SDL2_MINGW" > "$DEST/.sdl2-prefix"
         return 0
     fi
-    local port=$HOME/pokediamond/build/sdl2-mingw/SDL2-$SDL2_VER/$MINGW
-    if [ -d "$port" ]; then
-        say "SDL2: reusing the port's tree at $port"
-        printf '%s\n' "$port" > "$DEST/.sdl2-prefix"
-        return 0
-    fi
     if [ ! -d "$out/$MINGW" ]; then
         fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VER/SDL2-devel-$SDL2_VER-mingw.tar.gz" \
               "SDL2-devel-$SDL2_VER-mingw.tar.gz"

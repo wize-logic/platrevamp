@@ -20,9 +20,8 @@ The goal is it to provide a free and open-source alternative to the PokeMMO serv
 
 ## Building
 
-Game data is generated at build time from decompilation projects, and all of them
-arrive through **one** submodule: `decomp/pokediamond`, which carries the
-sibling trees as submodules of its own under `other_games/`. Clone recursively:
+Game data is generated at build time from decompilation projects, each a
+submodule under `decomp/` pointing at pret's own repository. Clone recursively:
 
 ```bash
 git clone --recurse-submodules <repo-url>
@@ -33,14 +32,11 @@ git submodule update --init --recursive
 That gives `pokeplatinum` (Sinnoh, and the engine this client renders with),
 `pokeheartgold`, `pokeemerald` and `pokefirered`. Without them the `:codegen`
 build fails, naming the tree it could not find. The Gen 5 item tables are not a
-checkout at all — they are two committed JSON files under `codegen/items/`,
-because the tree they came from is private and carries commits that are on no
-remote, so nothing that clones this repository could reconstruct it.
+checkout at all — they are two committed JSON files under `codegen/items/`.
 
-A machine that also works on those decompilations reads the working trees
-instead. Set `DECOMP_DIR` to the directory holding them (it defaults to
-`~/decomp`); a name found there wins and any name that is
-not falls back to the vendored copy. `./gradlew :codegen:printDecompTrees` prints
+A machine that also works on those decompilations elsewhere can set
+`DECOMP_DIR` to the directory holding them; a name found there wins and any name
+that is not falls back to its submodule. `./gradlew :codegen:printDecompTrees` prints
 the resolved path for each, and `mmo/tools/decomp_dir.sh <name>` answers the same
 question for the shell.
 

@@ -20,6 +20,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "LAMPS",        MMO_LAUNCH_ROW_CHOICE },
     { "WATER",        MMO_LAUNCH_ROW_CHOICE },
     { "SEASONS",      MMO_LAUNCH_ROW_CHOICE },
+    { "CLOUDS",       MMO_LAUNCH_ROW_CHOICE },
     { "FADES",        MMO_LAUNCH_ROW_CHOICE },
     { "TEXT",         MMO_LAUNCH_ROW_CHOICE },
     { "TEXTURES",     MMO_LAUNCH_ROW_CHOICE },
@@ -120,6 +121,7 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     case MMO_LAUNCH_R_LAMPS:      s->lamps = !s->lamps; break;
     case MMO_LAUNCH_R_WATER:      s->water = !s->water; break;
     case MMO_LAUNCH_R_GRADE:      s->grade = !s->grade; break;
+    case MMO_LAUNCH_R_CLOUDS:     s->clouds = !s->clouds; break;
     case MMO_LAUNCH_R_DEPTH:
         s->view_depth = s->view_depth == 8 ? 6 : 8;
         break;
@@ -194,6 +196,9 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_GRADE:
         return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
              : s->grade ? "ON" : "OFF";
+    case MMO_LAUNCH_R_CLOUDS:
+        return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
+             : s->clouds ? "ON" : "OFF";
     case MMO_LAUNCH_R_DEPTH:
         return s->view_depth == 8 ? "SMOOTH" : "DS (SIXTEEN STEPS)";
     case MMO_LAUNCH_R_SMOOTH2D:

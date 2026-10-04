@@ -40,7 +40,7 @@ set -eu
 ROOT=${1:?usage: mapformat_test.sh <mmo-root> [engine-dir]}
 REPO=$(CDPATH= cd -- "$ROOT/.." && pwd)
 ENGINE=${2:-${ENGINE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/engine}}
-SRC5="${PLATREVAMP_GEN5_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
+SRC5="${PLATREVAMP_GEN5_ROM:-$REPO/roms/pokeblack.nds}"
 # The Gen 4 image the porter reads. HeartGold and SoulSilver share these
 # archives byte for byte, so either answers.
 SRC4="${PLATREVAMP_GEN4_ROM:-$REPO/roms/pokesoulsilver.nds}"
@@ -51,7 +51,9 @@ DOC="$ROOT/docs/MAPFORMATS.md"
 # they are not; tools/decomp_dir.sh is the rule and the header line below says
 # which tree each count came out of, because a count with no path is how one
 # checkout's measurement became a claim about another.
-PL=$("$ROOT/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || echo "")
+# Platinum is read through engine/: the decompilation linked in beside the
+# port, plus the build/ its generated headers come out of.
+PL=$ENGINE
 HG=$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null || echo "")
 # A checkout that is not here still names itself in every path built out of it,
 # so a skipped block says which tree it wanted rather than naming a file at the

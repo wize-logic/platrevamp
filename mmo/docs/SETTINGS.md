@@ -37,7 +37,7 @@ is answered here:
 | `client.hotbar.*` | 21 | nothing: there is no hotbar. **Phase 8** when the bag has one |
 | `client.sound_engine.*` | 12 | `launcher.cfg`'s `audio`, `audio-device`, `music` and `sfx`. The last two are 0–100 (default 100) and scale the engine's sequence players — FIELD/BGM/ME versus SE/PV — through `Sound_SetPlayerVolume`. The engine's SOUND row is still stereo/mono. Retail defaults both volumes to 50 and also has a MIDI bank (a Java-synth GS/XG choice for its Gen 3 music, `client.sound_engine.midi.*`); our bank to choose is `soundtrack` — whose cartridge's music Sinnoh plays, composed per track rather than synthesized |
 | `client.mobile.*`, `client.android.*` | 9 | the app's on-screen pad, which is not retail's setting but answers the same question. A DS's twelve buttons are drawn on the glass when nothing else can send them: `PLATREVAMP_TOUCH_PAD` (auto — drawn until a real gamepad speaks, so a phone keeps it and a handheld with sticks drops it on the first press), `PLATREVAMP_TOUCH_ALPHA` (0–100), `PLATREVAMP_TOUCH_SIZE` (percent), and `PLATREVAMP_TOUCH_FACES` / `PLATREVAMP_TOUCH_DPAD` as `X,Y` or `X%,Y%`. `platrevamp.env` in the app's external directory is where an app with no command line reads them. ABXY is a diamond at the bottom right, riding above where one would naturally sit: the right-hand screen is the DS's touch panel, and because the pad claims a pointer before the pen sees it, a button over a menu is a menu that cannot be tapped at all. The lift is a default, not an answer — no position at the bottom right clears that panel, which is what the two position knobs are for |
-| `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports. A report is all a shipped build answers: the `PLATREVAMP_*` variables that change what the game does rather than what it says go through `platrevamp_dev_env` (`include/endpoint.h`, which holds the rule for choosing) and read as unset unless the build is one from this tree. The plain list, the launcher's handoff and the reports, is in `tests/settings_test.sh`, which reads every `PLATREVAMP_*` name the mod sources hold and fails on one that is on neither side. The same rule holds outside the game, on its own shorter list: the install's own directories and the window's face and theme are a player's, while the one-process page, the Discord identity and socket and the window's self-screenshot are a development build's. **Experimental:** `PLATREVAMP_SPRITE3D=1` (a development build's door, off by default) draws overworld bodies as the 3D shells `tools/sprite3d.py` carves into the `sprite3d` package, and `PLATREVAMP_SPRITE3D_TRACE` reports how many bodies were shells |
+| `client.dev.*` | 8 | the port's own `PC_*` flags and `PLATREVAMP_*` reports. A report is all a shipped build answers: the `PLATREVAMP_*` variables that change what the game does rather than what it says go through `platrevamp_dev_env` (`include/endpoint.h`, which holds the rule for choosing) and read as unset unless the build is one from this tree. The plain list, the launcher's handoff and the reports, is in `tests/settings_test.sh`, which reads every `PLATREVAMP_*` name the mod sources hold and fails on one that is on neither side. The same rule holds outside the game, on its own shorter list: the install's own directories and the window's face and theme are a player's, while the one-process page, the Discord identity and socket and the window's self-screenshot are a development build's. |
 | `client.gameplay.*` | 6 | `textspeed` is the engine's TEXT SPEED row (retail's scale is 0–4 with a default of 4; the engine's is three values); the rest are behaviours nothing here has |
 | `client.roms.*` | 5 | `launcher.cfg`'s `rom`: the Platinum image, or the folder that holds it; Heart Gold and Black are found beside it by header code (any file names) or named by `rom-hg` / `rom-bw`, and Play refuses until all three are there. Retail names five ROMs (`em`, `fr`, `nds`, `nds2`, `nds3`) because it reads its assets out of Gen 3 cartridges — `ASSETS.md` — and we read one |
 | `client.misc.*`, `client.mods.*` | 6 | `ignore_feed` is `launcher.cfg`'s `feed`/`feed-key` pair left unset — `FEED.md`. Runtime packages are `launcher.cfg`'s `mods` / `mods-dir` (`PC_MODS` / `PC_MODS_DIR`), not retail's zip-in-`data/mods/` |
@@ -186,13 +186,13 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 54 keys, eleven of them retired and four the handheld's own,
+`launcher.cfg`, 55 keys, eleven of them retired and four the handheld's own,
 all fifteen read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `hd3d-dynamic`, `pace`, `field-hz`, `light`, `lamps`,
-`water`, `grade`, `textures`, `haze`, `outlines`, `view-depth`, `view-2d`, `layout`,
+`water`, `grade`, `clouds`, `textures`, `haze`, `outlines`, `view-depth`, `view-2d`, `layout`,
 `filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
 `soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`,
 `ui-scale`, `touch`, `touch-alpha`, `touch-size`. The `feed` rows are the update
@@ -297,9 +297,9 @@ draws, and every one whose pool reaches the screen becomes a pool of warm
 light on the street,
 fading in through the hour after eighteen and out through the hour after
 five; a cave's stay on, and a lit window is a smaller glow on its own wall.
-lamps, water and grade are the three switches under that row
-(PC_GPU3D_LAMPS, PC_GPU3D_WATER, PC_GPU3D_GRADE, all on, all nothing at
-vanilla): the newest things in the picture, kept as switches so a player
+lamps, water, grade and clouds are the four switches under that row
+(PC_GPU3D_LAMPS, PC_GPU3D_WATER, PC_GPU3D_GRADE, PC_GPU3D_CLOUDS, all on,
+all nothing at vanilla): the newest things in the picture, kept as switches so a player
 can put any of them back the way the DS drew it and look at the two side by
 side. grade (the front door's Seasons) lays the season and the place over
 the world's colour and never over the text or the menus: the server's
@@ -357,7 +357,11 @@ chunk does not make it a second lamp. The water (the
 sea, a lake, a puddle, a waterfall, by their material names) sparkles on
 its own brightest ripples by the sun's height, leans toward the hour's sky
 and softens at its edge where the ground under it is near; PC_GPU3D_WATER=0
-puts the DS's water back. All of it is the gl producer's and only the gl
+puts the DS's water back. Outdoors, clouds (the front door's Cloud shadows)
+drift over the ground and roofs on a slow wind, each taking part of the
+sun off the patch under it; they are laid in the world, so they stay put
+under a walking player, and PC_GPU3D_CLOUDS=C,S sets the share of the sky
+covered and how much sun a cloud takes (default 0.45,0.45). All of it is the gl producer's and only the gl
 producer's, which the row asks for on every host it can be had on: the
 handheld's keep mode, a Linux desktop through EGL, and a Windows desktop
 through WGL since 2026-09-15. A machine whose driver will not give a

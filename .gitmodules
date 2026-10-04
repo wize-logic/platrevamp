@@ -1,20 +1,29 @@
-# Every decompilation this repository reads arrives through this one submodule.
-# pokediamond carries the sibling trees as submodules of its own under
-# other_games/ -- pokeplatinum (which is also the engine this client renders
-# with), pokeheartgold, pokeemerald and pokefirered -- so one
-# `git clone --recursive` restores all of them.
+# Every decompilation this repository reads is a submodule under decomp/, each
+# pret's own public repository at the commit recorded here: pokeplatinum (the
+# engine's decompilation, at mmo/ENGINE_COMMIT), pokeheartgold, pokeemerald and
+# pokefirered, plus pokemodding's pokeblack. pokeheartgold and pokeblack also
+# carry this project's own ports of them, in ports/ (ports/README.md).
+# `git submodule update --init` restores all of them.
 #
-# The branch is pc-port/static-recompiler, not master: master is the stale pret
-# mirror and the work is on the port branch.
-#
-# A machine that also works on those trees reads its own checkouts instead; set
-# DECOMP_DIR (mmo/tools/decomp_dir.sh, codegen/build.gradle.kts).
-[submodule "decomp/pokediamond"]
-	path = decomp/pokediamond
-	url = https://github.com/wize-logic/pokediamond
-	branch = pc-port/static-recompiler
+# A machine that also works on those trees elsewhere can point DECOMP_DIR at
+# its own checkouts (mmo/tools/decomp_dir.sh, codegen/build.gradle.kts).
 [submodule "mmo/third_party/mbedtls"]
 	path = mmo/third_party/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls
 	branch = mbedtls-3.6
 	shallow = true
+[submodule "decomp/pokeplatinum"]
+	path = decomp/pokeplatinum
+	url = https://github.com/pret/pokeplatinum
+[submodule "decomp/pokeheartgold"]
+	path = decomp/pokeheartgold
+	url = https://github.com/pret/pokeheartgold
+[submodule "decomp/pokeemerald"]
+	path = decomp/pokeemerald
+	url = https://github.com/pret/pokeemerald
+[submodule "decomp/pokefirered"]
+	path = decomp/pokefirered
+	url = https://github.com/pret/pokefirered
+[submodule "decomp/pokeblack"]
+	path = decomp/pokeblack
+	url = https://github.com/pokemodding/pokeblack

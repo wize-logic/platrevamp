@@ -46,6 +46,7 @@ import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
 import de.fiereu.platrevamp.server.game.storage.MONEY_MAX
 import de.fiereu.platrevamp.server.game.storage.SaveBlockRepository
+import de.fiereu.platrevamp.server.game.world.SeaLanes
 import de.fiereu.platrevamp.server.game.world.UndergroundExit
 import de.fiereu.platrevamp.server.game.world.UndergroundMap
 import de.fiereu.platrevamp.server.game.world.WarpNeighbours
@@ -399,7 +400,17 @@ constructor(
                 stored,
                 mapManager.getMap(regionId, cameFrom.positionBankId, cameFrom.positionMapId),
                 flyId)
-    if (destination !in reachable && !dynamicAllows && !flyAllows) {
+    // A boat is the sixth, and the graph cannot describe it either: the sailor's scene changes the
+    // map with no warp tile behind it. The trip itself is the check -- this harbour, that landing,
+    // that exact tile -- and Johto's harbour is one of them ([SeaLanes]).
+    val boatAllows =
+        regionId == Region.SINNOH.wireValue &&
+            SeaLanes.allows(
+                localMapKey(cameFrom.positionBankId.toInt(), cameFrom.positionMapId.toInt()),
+                msg.mapHeaderId,
+                msg.x.toInt(),
+                msg.y.toInt())
+    if (destination !in reachable && !dynamicAllows && !flyAllows && !boatAllows) {
       violations.record(
           characterId,
           ViolationLog.Kind.IMPOSSIBLE_POSITION,
@@ -417,7 +428,7 @@ constructor(
     if (samePlace) return
 
     log.debug {
-      "Character $characterId ${if (flyAllows) "flew" else "walked"} itself to" +
+      "Character $characterId ${if (flyAllows) "flew" else if (boatAllows) "sailed" else "walked"} itself to" +
           " $regionId:$bank:$map (${msg.x}, ${msg.y})"
     }
     // Descending is the one local warp whose ORIGIN the server has to keep: the way back up lives

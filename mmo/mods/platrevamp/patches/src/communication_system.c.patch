@@ -1,6 +1,6 @@
 --- a/src/communication_system.c
 +++ b/src/communication_system.c
-@@ -1146,18 +1146,69 @@
+@@ -1138,18 +1138,69 @@
      sCommunicationSystem->sendHeldKeys += newHeldKeys;
  }
  
@@ -70,7 +70,7 @@
      sCommunicationSystem->playerMovementState = MOVEMENT_STATE_NORMAL;
  }
  
-@@ -1315,6 +1366,14 @@
+@@ -1307,6 +1358,14 @@
  
  BOOL CommSys_SendDataHuge(int cmd, const void *data, int size)
  {
@@ -85,7 +85,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1332,6 +1391,14 @@
+@@ -1324,6 +1383,14 @@
  
  BOOL CommSys_SendData(int cmd, const void *data, int size)
  {
@@ -100,7 +100,7 @@
      if (!CommSys_IsPlayerConnected(CommSys_CurNetId()) && !CommSys_IsAlone()) {
          return FALSE;
      }
-@@ -1349,6 +1416,14 @@
+@@ -1341,6 +1408,14 @@
  
  BOOL CommSys_SendDataHugeServer(int cmd, const void *data, int size)
  {
@@ -115,7 +115,7 @@
      if (CommSys_CurNetId() != 0) {
          GF_ASSERT(FALSE);
          return FALSE;
-@@ -1375,6 +1450,14 @@
+@@ -1367,6 +1442,14 @@
  
  BOOL CommSys_SendDataServer(int cmd, const void *data, int size)
  {
@@ -130,7 +130,7 @@
      if (CommSys_CurNetId() != 0) {
          sub_020363BC();
  
-@@ -1407,6 +1490,12 @@
+@@ -1399,6 +1482,12 @@
  
  int CommSys_SendRingRemainingSize(void)
  {
@@ -143,9 +143,9 @@
      return CommRing_RemainingSize(&sCommunicationSystem->sendRing);
  }
  
-@@ -1545,6 +1634,19 @@
+@@ -1537,6 +1626,19 @@
  
- BOOL CommSys_IsPlayerConnected(u16 param0)
+ BOOL CommSys_IsPlayerConnected(u16 netId)
  {
 +    /* platrevamp: net id 0 is this client, and it is present. Asked by the
 +     * Underground's own per-frame sweep over the eight slots -- and, while a
@@ -153,17 +153,17 @@
 +     * ask this every frame, and answering FALSE is retail's own way of telling
 +     * them a peer has walked out. mmo/mods/platrevamp/src/platrevamp_underground.c. */
 +    if (platrevamp_contest_pipe_up()) {
-+        return platrevamp_contest_player_connected(param0);
++        return platrevamp_contest_player_connected(netId);
 +    }
 +
 +    if (platrevamp_ug_comm_up()) {
-+        return platrevamp_ug_player_connected(param0);
++        return platrevamp_ug_player_connected(netId);
 +    }
 +
      if (!sCommunicationSystem) {
          return FALSE;
      }
-@@ -1586,8 +1688,23 @@
+@@ -1578,8 +1680,23 @@
  
  int CommSys_ConnectedCount(void)
  {
@@ -187,7 +187,7 @@
      for (i = 0; i < (7 + 1); i++) {
          if (CommSys_IsPlayerConnected(i)) {
              v0++;
-@@ -1599,6 +1716,23 @@
+@@ -1591,6 +1708,23 @@
  
  BOOL CommSys_IsInitialized(void)
  {
@@ -211,7 +211,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              return TRUE;
-@@ -1610,11 +1744,27 @@
+@@ -1602,11 +1736,27 @@
  
  void CommSys_SetSendSpeed(u8 param0)
  {
@@ -239,7 +239,7 @@
      return sCommunicationSystem->recvSpeed[param0];
  }
  
-@@ -1657,6 +1807,11 @@
+@@ -1649,6 +1799,11 @@
  
  BOOL CommSys_WriteToQueueServer(int cmd, const void *data, int size)
  {
@@ -251,7 +251,7 @@
      if (CommSys_TransmissionType() == 1) {
          return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 1, 0);
      } else {
-@@ -1666,6 +1821,10 @@
+@@ -1658,6 +1813,10 @@
  
  BOOL CommSys_WriteToQueue(int cmd, const void *data, int size)
  {
@@ -262,7 +262,7 @@
      return CommQueue_Write(&sCommunicationSystem->commQueueManSend, cmd, (u8 *)data, size, 0, 0);
  }
  
-@@ -1738,6 +1897,31 @@
+@@ -1730,6 +1889,31 @@
  
  u16 CommSys_CurNetId(void)
  {
@@ -294,7 +294,7 @@
      if (sCommunicationSystem) {
          if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
              int netId = NintendoWFC_GetNetID();
-@@ -1816,6 +2000,14 @@
+@@ -1808,6 +1992,14 @@
  
  BOOL CommSys_IsAlone(void)
  {
@@ -309,7 +309,7 @@
      if (sCommunicationSystem) {
          return sCommunicationSystem->unk_6AE;
      }
-@@ -1847,11 +2039,28 @@
+@@ -1839,11 +2031,28 @@
  
  BOOL CommSys_IsCmdQueuedServer(int cmd)
  {
@@ -338,7 +338,7 @@
      return CommQueueMan_IsCmdInQueue(&sCommunicationSystem->commQueueManSend, cmd);
  }
  
-@@ -1904,6 +2113,12 @@
+@@ -1896,6 +2105,12 @@
  {
      int i;
  
@@ -351,7 +351,7 @@
      if (CommLocal_IsWifiGroup(CommManager_GetCommType())) {
          if (sCommunicationSystem->unk_65C == param0) {
              return;
-@@ -1936,6 +2151,13 @@
+@@ -1928,6 +2143,13 @@
  
  BOOL sub_020363A0(void)
  {
@@ -365,7 +365,7 @@
      if (sCommunicationSystem->unk_6A9) {
          return TRUE;
      }
-@@ -1945,6 +2167,13 @@
+@@ -1937,6 +2159,13 @@
  
  void sub_020363BC(void)
  {

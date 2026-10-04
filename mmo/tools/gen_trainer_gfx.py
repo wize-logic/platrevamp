@@ -150,7 +150,7 @@ def main(argv: list[str]) -> int:
     if engine is None:
         env = subprocess.run(["sh", "-c", 'echo "${ENGINE_DIR:-}"'],
                              capture_output=True, text=True).stdout.strip()
-        engine = Path(env) if env else decomp_dir("pokeplatinum")
+        engine = Path(env) if env else (MMO.parent / "engine")
     if hgdir is None:
         hgdir = decomp_dir("pokeheartgold")
     if engine is None or hgdir is None:

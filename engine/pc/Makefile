@@ -311,7 +311,10 @@ LINK_PREP ?= true
 # Game C: src/** plus the in-tree libraries. lib/ppwlobby is C++ and is
 # excluded for now.
 # -H: src/ may be a link to the decompilation (PlatRevamp's engine/ overlay).
-GAME_SRCS := $(shell find -H $(ROOT)/src $(ROOT)/lib/crypto $(ROOT)/lib/gds $(ROOT)/lib/spl -name '*.c' | sort)
+# A .c upstream retired but left in src/ is not game code: src/meson.build is
+# what the ROM compiles (pc/gen_game_orphans.py).
+GAME_SRCS := $(filter-out $(shell $(PYTHON) $(ROOT)/pc/gen_game_orphans.py $(ROOT)/src), \
+               $(shell find -H $(ROOT)/src $(ROOT)/lib/crypto $(ROOT)/lib/gds $(ROOT)/lib/spl -name '*.c' | sort))
 
 # SDK C: the four NitroSDK-family wraps' library sources. libvct ships only
 # prebuilt archives (no C), libsyscall only asm. NitroSDK/components is the
@@ -553,10 +556,13 @@ $(SHADOWSTAMP): $(shell find $(ROOT)/pc/include -type f | sort)
 
 # Stamped so 109 metang runs do not tax every build. gen_headers.py itself
 # skips up-to-date outputs; the stamp just avoids invoking python at all.
+# The ROM image is a prerequisite because the asset headers are copied out of
+# its build: a pin bump that renames a text bank rebuilds the ROM and nothing
+# under generated/, and without it the copy never reran.
 HDRSTAMP := $(GEN)/.stamp
 headers: $(HDRSTAMP)
 $(HDRSTAMP): $(wildcard $(ROOT)/generated/*.txt) $(ROOT)/generated/meson.build \
-             $(ROOT)/pc/gen_headers.py
+             $(ROOT)/pc/gen_headers.py $(wildcard $(ROOT)/build/rom/pokeplatinum.us.nds)
 	$(PYTHON) $(ROOT)/pc/gen_headers.py $(GEN) $(ROOT)/build/rom
 	@touch $@
 
@@ -800,6 +806,11 @@ $(TARGET): $(OBJS) $(OBJ)/pc/overlay_statics.o $(EXTRA_OBJS)
 	   for m in $$sk; do echo "  $${m%.skipped}.err"; \
 	     sed -n '1,4p' "$${m%.skipped}.err" 2>/dev/null | sed 's/^/    /'; done; \
 	   exit 1; fi
+	@# The link takes every object under $(OBJ), so a source upstream deleted
+	@# (a pin bump that folds ov88_0223B140.c into trade_room/) would go on
+	@# linking its old object. Game objects with no source left are dropped.
+	@for o in $(filter-out $(GAME_OBJS),$(shell find $(OBJ)/game/src -name '*.o' 2>/dev/null)); do \
+	   echo "  PRUNE   $${o#$(OBJ)/} (its source is gone)"; rm -f "$$o"; done
 	$(CC) $(LDFLAGS) -o $@ $$(find $(OBJ) -name '*.o' | sort) \
 	    $(EXTRA_OBJS) $(LDLIBS)
 	@$(POST_LINK)

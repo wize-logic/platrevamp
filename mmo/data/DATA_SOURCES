@@ -1,16 +1,10 @@
 # The data trees both halves of this game read, and which generator reads each.
 #
-# Every decompilation this repo reads has a maintained checkout somewhere on the
-# machine and a frozen copy inside the repo, and they are not equal:
-#
-#   * $DECOMP_DIR/<name> (default ~/decomp) is where the
-#     DS games are actually worked on. pokeplatinum's IS $ENGINE_DIR -- the port
-#     the client renders from -- so for Sinnoh the client's tree and the server's
-#     tree are one tree, and the drift this file was written about cannot happen.
-#   * decomp/pokediamond/other_games/<name>, the same trees vendored as
-#     submodules of one submodule. `git clone --recursive` restores all four
-#     from one remote; it is the fallback for a machine that does no decomp
-#     work. `pokediamond` itself resolves to that submodule's root.
+# Every decompilation this repo reads is a submodule at decomp/<name>, each
+# pret's own repository; $DECOMP_DIR/<name>, when DECOMP_DIR is set, wins for a
+# tree it holds. pokeplatinum's is the tree engine/ links in -- the one the
+# client renders from -- so for Sinnoh the client's tree and the server's tree
+# are one tree, and the drift this file was written about cannot happen.
 #
 # tools/decomp_dir.sh resolves one name to one path and says which kind it
 # picked; codegen/build.gradle.kts spells the same rule for Gradle and
@@ -20,6 +14,10 @@
 # the one pokediamond submodule, where the GBA trees moved forward to their own
 # upstream HEADs and exactly ONE generated file changed -- a pret typo fix in a
 # Kanto gym label. Sinnoh, the region this game hosts, did not move at all.
+# Measured 2026-10-03 on the move out of pokediamond into decomp/<name>
+# (HeartGold to pret 0985e871, the commit its recomp branch sat on; the others
+# at the commits they already had): all 5,344 generated files byte-identical
+# except the three Sinnoh text banks pret c248fb3f named.
 #
 # tools/data_surface.sh still runs, and there are two things it guards:
 #

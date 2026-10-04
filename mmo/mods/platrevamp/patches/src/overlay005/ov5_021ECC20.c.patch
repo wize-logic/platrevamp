@@ -1,8 +1,8 @@
 --- a/src/overlay005/ov5_021ECC20.c
 +++ b/src/overlay005/ov5_021ECC20.c
-@@ -99,6 +99,18 @@
+@@ -98,6 +98,18 @@
          v0++;
-     } while (v0->unk_00 != 0xffff);
+     } while (v0->graphicsID != 0xffff);
  
 +    /* platrevamp: a cooked id that wears an engine id's rows -- a composed
 +     * player look -- has that id's per-body info, not the youngster's

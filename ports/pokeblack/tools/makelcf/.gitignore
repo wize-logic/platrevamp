@@ -1,0 +1,5 @@
+makelcf
+*.tab.c
+*.tab.h
+*.yy.c
+!specfiles/*.template

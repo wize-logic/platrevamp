@@ -745,6 +745,13 @@ door), refusing one that lands outside. `MovePersonFacing` -- this game's
 (`ScrCmd_722`: the far platform's header and tile; its picture is an overlay
 in asm this port does not carry) lowers to a fade, the warp and a fade back,
 which is the shape both games' station scripts put around their own warps.
+The S.S. Aqua's boarding at Olivine (`ScrCmd_723` with port 0: the deck's
+header and tile, five operands as wide as this game's `PlayBoatCutscene`)
+lowers to the ship home to Canalave, exactly Platinum's `TakeShipToCanalave`:
+the deck is a cabin whose exit is `MoveWarp`, which nothing pairs, and
+Olivine's harbour is where Johto meets the sea to Sinnoh. Vermilion's boarding
+still refuses. The trip the other way is Eldritch's (`platrevamp_ferry.c`), and
+the server takes both landings (`SeaLanes.kt`).
 
 The train needs one more thing: its two platforms are run by FRAME TABLES over
 story vars (`VAR_UNK_411E`, `411F` -- set at the gate, cleared by the ride),

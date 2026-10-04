@@ -5,4 +5,4 @@
 # `make -C mmo pincheck` compares the surface. What a bump has to prove first:
 # mmo/mods/platrevamp/README.md, "When the pin moves". The history of every bump
 # is this file's git log.
-21f93dee0d5f38ef1dd5560d42065561b0826599
+c248fb3f8cc9934ded800e489567c5c0eeee92eb

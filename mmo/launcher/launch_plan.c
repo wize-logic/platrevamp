@@ -260,15 +260,12 @@ void mmo_launch_mods_list(const mmo_launch_settings *s, const char *modroot,
      * (mmo_speciescompose_ensure), so this names what that fill just wrote as
      * well as what somebody staged by hand -- the two are byte for byte the
      * same package. `looks` is the four player trainers composed the same
-     * way out of all three cartridges (lookcompose.c), and `sprite3d` the
-     * overworld shells carved out of the sheets (tools/sprite3d.py;
-     * experimental, and drawn only when a development build is run with
-     * PLATREVAMP_SPRITE3D=1). `hgss` is
+     * way out of all three cartridges (lookcompose.c). `hgss` is
      * deliberately NOT here: a world package changes
      * which region a player can walk into, and that is a choice somebody makes
      * on purpose in the `mods` row or on the app's World row, not one an
      * install makes for them. */
-    static const char *const content[] = { "imports", "looks", "sprite3d" };
+    static const char *const content[] = { "imports", "looks" };
     char path[MMO_LAUNCH_PATH + 32];
     char line[512];
     FILE *f;
@@ -403,6 +400,7 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->lamps        = 1;
     s->hd3d_dynamic = 1;
     s->water        = 1;
+    s->clouds       = 1;
     s->grade        = 1;
     /* Eight bits through the 2D engine's fades and blends (PC_VIEW_DEPTH,
      * pc/hw/pc_gpu2d.c): every pixel no effect touches is the DS's own, and
@@ -795,6 +793,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = int_field(&s->water, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "grade") == 0)
             rc = int_field(&s->grade, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "clouds") == 0)
+            rc = int_field(&s->clouds, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "textures") == 0)
             rc = enum_field(&s->filter_world, texture_filter_names, 2, v, line, key,
                             err, errcap);
@@ -908,6 +908,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "hd3d-dynamic %d\n", s->hd3d_dynamic);
     addf(out, cap, &at, "water %d\n", s->water);
     addf(out, cap, &at, "grade %d\n", s->grade);
+    addf(out, cap, &at, "clouds %d\n", s->clouds);
     addf(out, cap, &at, "view-depth %d\n", s->view_depth == 8 ? 8 : 6);
     addf(out, cap, &at, "view-2d %s\n", view_2d_names[s->smooth_2d ? 1 : 0]);
     addf(out, cap, &at, "textures %s\n", texture_filter_names[s->filter_world ? 1 : 0]);
@@ -1898,6 +1899,7 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_env(p, "PC_HD3D_DYNAMIC", s->hd3d_dynamic ? "1" : "0");
     bad |= push_env(p, "PC_GPU3D_WATER", s->water ? "1" : "0");
     bad |= push_env(p, "PC_GPU3D_GRADE", s->grade ? "1" : "0");
+    bad |= push_env(p, "PC_GPU3D_CLOUDS", s->clouds ? "1" : "0");
     bad |= push_env(p, "PC_VIEW_DEPTH", s->view_depth == 8 ? "8" : "6");
     bad |= push_env(p, "PC_VIEW_2D", view_2d_names[s->smooth_2d ? 1 : 0]);
     bad |= push_env(p, "PC_GPU3D_FILTER", s->filter_world ? "world" : "off");

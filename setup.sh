@@ -213,14 +213,14 @@ fi
 
 # --------------------------------------------------------------- submodules ---
 
-# A machine that keeps its own decomp checkouts reads those instead, exactly as
-# codegen/build.gradle.kts and mmo/tools/decomp_dir.sh decide it.
-decomp_root="${DECOMP_DIR:-$HOME/decomp}"
+# Every decompilation is a submodule at decomp/<name>, each pret's own public
+# repository. A machine that keeps its own checkouts elsewhere can point
+# DECOMP_DIR at them instead, exactly as codegen/build.gradle.kts and
+# mmo/tools/decomp_dir.sh decide it.
 have_trees=1
-for t in pokeemerald pokefirered pokeplatinum; do
-    [[ -e "$decomp_root/$t/.git" ]] && continue
-    [[ -d "decomp/pokediamond/other_games/$t" ]] \
-        && [[ -n "$(ls -A "decomp/pokediamond/other_games/$t" 2>/dev/null)" ]] && continue
+for t in pokeemerald pokefirered pokeheartgold pokeplatinum; do
+    [[ -n "${DECOMP_DIR:-}" && -e "$DECOMP_DIR/$t/.git" ]] && continue
+    [[ -n "$(ls -A "decomp/$t" 2>/dev/null)" ]] && continue
     have_trees=0
 done
 
@@ -229,26 +229,9 @@ if (( have_trees )); then
 elif (( CHECK )); then
     todo "clone the decomp submodules"
 else
-    say "cloning the decomp submodules (a few hundred MB)"
-    if ! git submodule update --init --recursive --depth 1; then
-        # decomp/pokediamond is private, and it carries pokeheartgold and
-        # pokeplatinum as submodules of itself, so one credential covers all of
-        # them. Without it git asks for a username on a stdin nobody is at.
-        die "could not clone decomp/pokediamond.
-
-       It is a PRIVATE repository, so this needs a github credential that can
-       read it -- that is what the 'could not read Username' above means. Give
-       git one and run this again:
-
-         git config --global credential.helper store
-         printf 'https://x-access-token:<TOKEN>@github.com\\n' > ~/.git-credentials
-         chmod 600 ~/.git-credentials
-
-       Or, if you already keep your own checkouts of the decompilations, point
-       DECOMP_DIR at the directory holding them and skip the submodule:
-
-         DECOMP_DIR=/path/to/other_games ./setup.sh"
-    fi
+    say "cloning the decomp submodules (about 1.9 GB)"
+    git submodule update --init --recursive --depth 1 \
+        || die "could not clone the decomp submodules (see the git error above)"
 fi
 
 # --------------------------------------------------------------------- env ---

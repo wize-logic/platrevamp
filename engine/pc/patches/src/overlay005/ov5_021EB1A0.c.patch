@@ -106,8 +106,8 @@
              Billboard_SetAnimFrameNum(v3, 0);
          }
  
--        Billboard_AdvanceAnim(v3, (FX32_ONE));
-+        Billboard_AdvanceAnim(v3, ((FX32_ONE)) / pc_tick_scale());
+-        Billboard_AdvanceAnim(v3, FX32_ONE );
++        Billboard_AdvanceAnim(v3, (FX32_ONE) / pc_tick_scale());
      } break;
      }
  

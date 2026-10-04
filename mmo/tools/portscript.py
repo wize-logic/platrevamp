@@ -490,6 +490,26 @@ PERSON_TO = "MovePersonFacing"
 TRAIN_RIDE = "ScrCmd_722"
 DIR_SOUTH = 1
 
+# THE SHIP OUT OF OLIVINE. HeartGold's ScrCmd_723 boards the S.S. Aqua: the
+# port it leaves (0 Olivine, 1 Vermilion), a spare byte, the ship's deck and
+# the tile on it (scr_seq_0153_P01R0102.s, scr_seq_0155_P01R0104.s). The deck
+# is a cabin this port cannot sail -- its exit is MoveWarp, which nothing
+# here pairs -- and Olivine's harbour is where Johto meets the sea to Sinnoh,
+# so the Olivine boarding lowers to this game's own ship home to Canalave:
+# PlayBoatCutscene with exactly the operands Platinum's TakeShipToCanalave
+# macro gives it (asm/macros/scrcmd.inc), the trip Iron Island's sailor
+# makes. The operand widths are the same five as 723's. Vermilion's boarding
+# still refuses: no sea lane leaves Kanto. The way back is the client's
+# (mods/platrevamp/src/platrevamp_ferry.c), and the server knows both trips
+# (server.game/.../world/SeaLanes.kt).
+SHIP_BOARD = "ScrCmd_723"
+SHIP_FROM_OLIVINE = 0
+SHIP_TO_CANALAVE_OP = 573         # SCRCMD_PLAYBOATCUTSCENE (include/data/scripts/scrcmd.h)
+BOAT_SOUTH_TO_NORTH = 0            # constants/boat_cutscene.h
+DIR_WEST = 2
+CANALAVE_HEADER = 33               # MAP_HEADER_CANALAVE_CITY
+CANALAVE_DOCK = (44, 750)
+
 # THE ONE QUESTION A FOLD MAY KEEP. HeartGold's GetMenuChoice IS the
 # yes/no ask: its body shows the fixed two-button touch prompt
 # (ov01_021F6ABC with 3, 3) and waits. There is no touch screen here, so
@@ -582,6 +602,10 @@ class Command:
         self.hg_name = hg_name
         self.pl_name = pl_name
         self.widths = widths
+
+
+SHIP_TO_CANALAVE = Command(None, SHIP_TO_CANALAVE_OP, ["value"] * 5, SHIP_BOARD,
+                           "PlayBoatCutscene", [1, 1, 2, 2, 2])
 
 
 def load_table(path: Path) -> dict[int, Command]:
@@ -992,6 +1016,14 @@ class Fold:
                                 % (cmd.hg_name, ops[1], ops[3], ox, oy))
                 out.append((cmd, [ops[0], ops[1] - ox, ops[2], ops[3] - oy,
                                   ops[4]], None))
+                pc = after
+                continue
+            if cmd.hg_name == SHIP_BOARD:
+                if ops[0] != SHIP_FROM_OLIVINE:
+                    return [], "the S.S. Aqua leaves Vermilion, and no sea lane does"
+                out.append((SHIP_TO_CANALAVE,
+                            [BOAT_SOUTH_TO_NORTH, DIR_WEST, CANALAVE_HEADER,
+                             CANALAVE_DOCK[0], CANALAVE_DOCK[1]], None))
                 pc = after
                 continue
             if cmd.hg_name == TRAIN_RIDE:

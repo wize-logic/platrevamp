@@ -423,7 +423,7 @@ def move_pairs(hg: Path, pl: Path) -> list[tuple[int, int, str]]:
 
 def main(argv: list[str]) -> int:
     hg = Path(argv[1]) if len(argv) > 1 else decomp_dir("pokeheartgold")
-    pl = Path(argv[2]) if len(argv) > 2 else decomp_dir("pokeplatinum")
+    pl = Path(argv[2]) if len(argv) > 2 else (MMO.parent / "engine")
     out = Path(argv[3]) if len(argv) > 3 else MMO / "data" / "SCRCMD"
     if hg is None or pl is None:
         die("need both checkouts; pass them or set DECOMP_DIR")

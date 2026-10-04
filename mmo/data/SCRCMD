@@ -410,9 +410,9 @@ hg   310    -  1         foreign                ScrCmd_310                      
 hg   311    -  1         foreign                ScrCmd_311                         -
 hg   312    -  -         plain                  BufferDaycareMonNicks              -
 hg   314    -  -         plain                  EcruteakGymInit                    -
-hg   315    -  -         plain                  ScrCmd_315                         -
-hg   316    -  -         plain                  ScrCmd_316                         -
-hg   317    -  1         foreign                ScrCmd_317                         -
+hg   315    -  -         plain                  BindEcruteakGymCandleToTrainerSprite -
+hg   316    -  -         plain                  UnbindEcruteakGymCandleFromTrainerSprite -
+hg   317    -  1         foreign                ExtinguishEcruteakGymCandle        -
 hg   318    -  -         plain                  CianwoodGymInit                    -
 hg   319    -  2         foreign                CianwoodGymTurnWinch               -
 hg   320    -  -         plain                  VermilionGymInit                   -

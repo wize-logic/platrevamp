@@ -153,6 +153,11 @@ include $(WROOT)/pc/Makefile
 GAME_CFLAGS += -DPC_HIDE_WIN32
 SDK_CFLAGS  += -DPC_HIDE_WIN32
 
+# pc_lab.c is port code that is all game: it reaches FieldSystem, whose header
+# carries the trade room's definition and with it dwc.h (pret c248fb3f), so it
+# meets the same winsock collision and has no _WIN32 path of its own to keep.
+$(OBJ)/pc/pc_lab.o: PCSRC_CFLAGS += -DPC_HIDE_WIN32
+
 # ------------------------------------------------------- the demoted nine
 #
 # SDK TUs whose own code calls a function pc/src overrides. On PE those
@@ -225,10 +230,10 @@ $(ICONDIR)/%.res.o: $(ICONDIR)/%.rc
 
 # ---------------------------------------------------------------- viewer
 #
-# pcview.exe against mingw SDL2. pokediamond's build already fetched the
-# SDL2-mingw development tree; reuse it rather than downloading again, and
-# ship SDL2.dll beside the exe -- the one DLL the -static exe cannot absorb.
-SDL2_MINGW ?= $(WROOT)/../../build/sdl2-mingw/SDL2-2.32.10/i686-w64-mingw32
+# pcview.exe against mingw SDL2: the development tree mmo/tools/win_deps.sh
+# fetches for the client, reused rather than downloaded again, and SDL2.dll
+# shipped beside the exe -- the one DLL the -static exe cannot absorb.
+SDL2_MINGW ?= $(WROOT)/../mmo/build/win/deps/sdl2/i686-w64-mingw32
 PCVIEW_EXE := $(BUILD)/pcview.exe
 
 # -mwindows alone, where this used to say `-mwindows -mconsole` and the last

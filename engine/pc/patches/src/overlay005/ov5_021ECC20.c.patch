@@ -1,7 +1,7 @@
 --- a/src/overlay005/ov5_021ECC20.c
 +++ b/src/overlay005/ov5_021ECC20.c
-@@ -11,9 +11,12 @@
- #include "overlay005/struct_ov5_021ECD10.h"
+@@ -10,9 +10,12 @@
+ #include "overlay005/ov5_021ECE40.h"
  #include "overlay005/struct_ov5_021ED0A4.h"
  
 +#include "generated/object_events_gfx.h"
@@ -13,9 +13,9 @@
  
  static void ov5_021ECCA4(MapObjectManager *param0);
  static void ov5_021ECCBC(MapObjectManager *param0);
-@@ -96,6 +99,10 @@
+@@ -95,6 +98,10 @@
          v0++;
-     } while (v0->unk_00 != 0xffff);
+     } while (v0->graphicsID != 0xffff);
  
 +    if (pc_modfs_billboard_nsbtx(param0) >= 0) {
 +        return ov5_021ECD10(OBJ_EVENT_GFX_YOUNGSTER);

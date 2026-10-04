@@ -50,27 +50,20 @@ val portedRegions = listOf("johto", "kanto")
 val portedHeaderBase = 594
 val portedRegionId = 3
 
-// Which checkout of a decompilation this build reads, per tree. The DS games are worked on
-// outside this repo -- $DECOMP_DIR holds their maintained checkouts, and pokeplatinum's is the
-// same tree the client's engine port lives in -- and every one of them is also
-// vendored under decomp/pokediamond. So: the maintained checkout when there is one, the vendored
-// copy when there is not. The rule
-// is mmo/tools/decomp_dir.sh; it is spelled a second time here because Gradle cannot shell out at
-// configuration time without losing the configuration cache. `printDecompTrees` prints what it
-// picked, because an unprinted tree is how one checkout's measurement became a claim about
-// another (mmo/data/DATA_SOURCES).
-val decompRoot =
-    providers
-        .environmentVariable("DECOMP_DIR")
-        .orElse(providers.systemProperty("user.home").map { "$it/decomp" })
-        .get()
+// Which checkout of a decompilation this build reads, per tree. Every one is a submodule at
+// decomp/<name>; $DECOMP_DIR, when set, names a directory of checkouts that wins for any tree it
+// holds. The rule is mmo/tools/decomp_dir.sh; it is spelled a second time here because Gradle
+// cannot shell out at configuration time without losing the configuration cache.
+// `printDecompTrees` prints what it picked, because an unprinted tree is how one checkout's
+// measurement became a claim about another (mmo/data/DATA_SOURCES).
+val decompRoot: String? = providers.environmentVariable("DECOMP_DIR").orNull
 
 fun decompDir(name: String): Directory {
-  val maintained = File(decompRoot, name)
-  return if (File(maintained, ".git").exists()) {
+  val maintained = decompRoot?.let { File(it, name) }
+  return if (maintained != null && File(maintained, ".git").exists()) {
     objects.directoryProperty().apply { set(maintained) }.get()
   } else {
-    rootProject.layout.projectDirectory.dir("decomp/pokediamond/other_games/$name")
+    rootProject.layout.projectDirectory.dir("decomp/$name")
   }
 }
 
@@ -232,26 +225,25 @@ tasks.register<JavaExec>("refreshDialogTable") {
   )
 }
 
-// What every generator above actually read, resolved the same way it was resolved. This exists
-// because the trees are no longer all in one place: the DS ones are maintained checkouts outside
-// the repo and the GBA ones are submodules inside it, and a build that does not say which is a
-// build whose output cannot be accounted for.
+// What every generator above actually read, resolved the same way it was resolved. A tree can come
+// from its submodule or from $DECOMP_DIR, and a build that does not say which is a build whose
+// output cannot be accounted for.
 tasks.register("printDecompTrees") {
   group = "platrevamp"
   description = "Print which checkout of each decomp this build reads"
   val root = decompRoot
   val itemTable = itemDataDir.asFile.absolutePath
   val trees =
-      (mapRegionSources.values + "pokeemerald" + "pokefirered").distinct().sorted().map { name ->
+      (mapRegionSources.values + portedMapSource + "pokeemerald" + "pokefirered").distinct().sorted().map { name ->
         val dir = decompDir(name).asFile
         "  %-14s %s%s"
             .format(
                 name,
                 dir.absolutePath,
-                if (dir.startsWith(rootDir)) "  (vendored)" else "  (maintained)")
+                if (dir.startsWith(rootDir)) "  (submodule)" else "  (DECOMP_DIR)")
       }
   doLast {
-    println("decomp trees, from DECOMP_DIR=$root:")
+    println("decomp trees" + (root?.let { ", DECOMP_DIR=$it" } ?: ", submodules") + ":")
     trees.forEach { println(it) }
     println("  %-14s %s  (committed tables, not a checkout)".format("gen 5 items", itemTable))
   }

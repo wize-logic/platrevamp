@@ -71,8 +71,8 @@ RECIPE="$PKG/port.recipe"
 FUSED="$BUILD/fused/pokeplatinum"
 CLIENT="$BUILD/platrevamp-client"
 ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
-SRC="${PLATREVAMP_IMPORT_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeheartgold/build/heartgold.us/pokeheartgold.us.nds}"
-SRC5="${PLATREVAMP_GEN5_ROM:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
+SRC="${PLATREVAMP_IMPORT_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokeheartgold.nds}"
+SRC5="${PLATREVAMP_GEN5_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokeblack.nds}"
 # The follower table's cartridge half wants any HGSS image; SoulSilver's map and
 # overworld archives are byte-identical to HeartGold's (mmo/data/CARTRIDGES), and it
 # is the one this repo has beside it. Same variable mapformat_test.sh uses.
@@ -1399,7 +1399,7 @@ fi
 # it. What is checked is that every sheet that lands reads as THIS game's
 # direction and not as the one it came from -- a sheet that still read as
 # Diamond's would load and draw a blank.
-DIA=${PLATREVAMP_DIAMOND_ROM:-$HOME/pokediamond/backup.nds}
+DIA=${PLATREVAMP_DIAMOND_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokediamond.nds}
 if [ ! -f "$DIA" ]; then
     echo "  SKIP (no Diamond cartridge at $DIA; set PLATREVAMP_DIAMOND_ROM)"
 elif porter_missing; then

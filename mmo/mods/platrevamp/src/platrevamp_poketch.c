@@ -14,7 +14,7 @@
  * screen this window never draws as the watch is. So the enable was doing
  * nothing for the picture, and it was doing something to the game.
  *
- * WHAT IT WAS DOING TO THE GAME. `ScrCmd_131`, the command in the middle of
+ * WHAT IT WAS DOING TO THE GAME. `ScrCmd_EnablePoketch`, the command in the middle of
  * JubilifeCity_GivePoketch, runs retail's "the device switches on" task: it
  * exits the unavailable screen -- Heap_Destroy(HEAP_ID_POKETCH_APP) -- and
  * builds a PoketchSystem in its place. With the device already on there is no

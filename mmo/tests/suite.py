@@ -505,7 +505,7 @@ def main():
     ekey = env_key()
     extra_ignore = (str(state) + "/",)
     anchors = (repo + "/", os.path.realpath(o.engine) + "/")
-    decomp_dir = os.environ.get("DECOMP_DIR", os.path.expanduser("~/decomp"))
+    decomp_dir = os.environ.get("DECOMP_DIR") or os.path.join(repo, "decomp")
     watch_roots = anchors + (os.path.realpath(decomp_dir) + "/",)
 
     def folder_inputs(dirs):

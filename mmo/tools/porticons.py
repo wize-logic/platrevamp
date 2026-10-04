@@ -125,7 +125,7 @@ def decomp_dir(name):
 
 
 def engine_dir(explicit):
-    return Path(explicit) if explicit else decomp_dir("pokeplatinum")
+    return Path(explicit) if explicit else (MMO.parent / "engine")
 
 
 def load_modport(engine):
@@ -167,20 +167,14 @@ def platinum_palette_table(engine):
 def decompressed_arm9(rom_path):
     """The ARM9 as the game runs it. The SDK stores it backward-LZ compressed.
 
-    Decoded by pokeblack's own `tools/scripts/blz.py` rather than by a decoder
-    written here. That one builds a byte-identical Black ROM, so it is the
-    checked implementation of this format on this machine, and a second one
-    would be a second unverified parser of a format that is easy to get subtly
-    wrong -- the same rule that sends every NARC read through the engine port's
-    NitroRom.
+    Decoded by tools/blz.py, the decoder our pokeblack native toolchain builds a
+    byte-identical Black ROM with, rather than by a second one written here: a
+    second unverified parser of a format that is easy to get subtly wrong is
+    the same thing the rule against reading NARCs outside the engine port's
+    NitroRom exists to prevent.
     """
-    tree = decomp_dir("pokeblack")
-    sys.path.insert(0, str(tree / "tools" / "scripts"))
-    try:
-        import blz
-    except ImportError:
-        die("%s has no tools/scripts/blz.py; the ARM9 cannot be decompressed "
-            "without it" % tree)
+    import blz  # tools/ is this script's own folder, first on sys.path
+
     data = rom_path.read_bytes()
     offset, _entry, _ram, size = struct.unpack_from("<IIII", data, 0x20)
     return blz.decode(data[offset:offset + size])

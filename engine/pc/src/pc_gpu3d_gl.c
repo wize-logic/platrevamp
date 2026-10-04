@@ -559,6 +559,8 @@ static unsigned long long ChkFrames, ChkPixels, ChkBad, ChkBadUnder,
  * flag, the material's four colours, the light set and mask. */
 #define GL3D_VF 32
 #define GL3D_LIGHT_SETS 8
+#define GL3D_CLOUD_CELL 96        /* world units a cloud octave's cell spans */
+#define GL3D_CLOUD_WIND 14.0      /* world units a second (a tile is 16) */
 
 /*
  * PC_GPU3D_LIGHT: vanilla is the DS's own per-vertex light, the diff
@@ -634,6 +636,23 @@ static int ShadowOn;
  */
 static float Sun[3];
 static int SunFixed;
+/*
+ * CLOUD SHADOWS (PC_GPU3D_CLOUDS). From this camera the screen is ground
+ * and roofs, so the one thing the sky can do to the picture is take the sun
+ * off a patch of it. A noise field lies in the WORLD's ground plane (the
+ * view position through the inverse of the frame's camera, pc_gpu3d.h), so
+ * a cloud's shadow stays put under a walking player and only the wind moves
+ * it; the drift runs on the VBlank count, so a replay draws the same
+ * clouds. Where a cloud stands the sun's share drops by the strength --
+ * the sun's own shadow already has none to lose, and indoors, at the
+ * switches and in vanilla there is no sun term for it to touch.
+ * CloudCov is the share of the sky covered, CloudStr how much sun a cloud
+ * takes away.
+ */
+static int CloudsOn = 1;
+static float CloudCov = 0.45f, CloudStr = 0.45f;
+static int UCloud = -1, UCloudM = -1;
+extern uint32_t pc_os_vblank_count;     /* src/pc_os_lite.c */
 static float ShadowDim = 0.6f;   /* the ground's tone in shadow, this frame */
 extern int pc_rtc_cached_hour(int *minute); /* src/rtc.c, patched */
 /*
@@ -923,6 +942,74 @@ static void gl_sun_now(void)
     }
 }
 
+/*
+ * The clouds into the lit program: the camera's inverse, so the shader can
+ * take a view position back to the world's ground plane, and the wind's
+ * offset, coverage and strength. A frame with no camera matrix has no
+ * world to lay them in and draws none.
+ */
+static void gl_clouds_bind(void)
+{
+    float m[16], o[4];
+    int32_t cm[16];
+    float B[3][3], inv[3][3], tb[3], det;
+    int i, j;
+
+    o[0] = o[1] = o[2] = o[3] = 0.0f;
+    if (!CloudsOn || CloudStr <= 0.0f || !pc_gpu3d_render_camera(cm)) {
+        p_glUniform4fv(UCloud, 1, o);
+        return;
+    }
+    for (j = 0; j < 3; j++) {
+        for (i = 0; i < 3; i++) {
+            B[i][j] = (float)cm[4 * j + i] / 4096.0f;
+        }
+        tb[j] = (float)cm[12 + j] / 4096.0f;
+    }
+    det = B[0][0] * (B[1][1] * B[2][2] - B[1][2] * B[2][1])
+        - B[0][1] * (B[1][0] * B[2][2] - B[1][2] * B[2][0])
+        + B[0][2] * (B[1][0] * B[2][1] - B[1][1] * B[2][0]);
+    if (det > -1.0e-6f && det < 1.0e-6f) {
+        p_glUniform4fv(UCloud, 1, o);
+        return;
+    }
+    inv[0][0] = (B[1][1] * B[2][2] - B[1][2] * B[2][1]) / det;
+    inv[0][1] = (B[0][2] * B[2][1] - B[0][1] * B[2][2]) / det;
+    inv[0][2] = (B[0][1] * B[1][2] - B[0][2] * B[1][1]) / det;
+    inv[1][0] = (B[1][2] * B[2][0] - B[1][0] * B[2][2]) / det;
+    inv[1][1] = (B[0][0] * B[2][2] - B[0][2] * B[2][0]) / det;
+    inv[1][2] = (B[0][2] * B[1][0] - B[0][0] * B[1][2]) / det;
+    inv[2][0] = (B[1][0] * B[2][1] - B[1][1] * B[2][0]) / det;
+    inv[2][1] = (B[0][1] * B[2][0] - B[0][0] * B[2][1]) / det;
+    inv[2][2] = (B[0][0] * B[1][1] - B[0][1] * B[1][0]) / det;
+    /* world = inv * (view - t), column-major for GL */
+    for (j = 0; j < 3; j++) {
+        for (i = 0; i < 3; i++) {
+            m[4 * j + i] = inv[i][j];
+        }
+        m[4 * j + 3] = 0.0f;
+    }
+    for (i = 0; i < 3; i++) {
+        m[12 + i] = -(inv[i][0] * tb[0] + inv[i][1] * tb[1]
+                    + inv[i][2] * tb[2]);
+    }
+    m[15] = 1.0f;
+    /* THE WIND: a breeze from the west-north-west at GL3D_CLOUD_WIND units
+     * a second, wrapped at the noise's own period so the offset never
+     * grows past a float's comfort and the wrap lands on the same clouds. */
+    {
+        const double period = 64.0 * GL3D_CLOUD_CELL;
+        double d = (double)pc_os_vblank_count / 60.0 * GL3D_CLOUD_WIND;
+
+        o[0] = (float)-fmod(d * 0.92, period);
+        o[1] = (float)-fmod(d * 0.38, period);
+    }
+    o[2] = CloudCov;
+    o[3] = CloudStr;
+    p_glUniformMatrix4fv(UCloudM, 1, 0, m);
+    p_glUniform4fv(UCloud, 1, o);
+}
+
 /* The frame's daylight into the lit program, which must be current:
  * outdoors the hour's ambient, its sun and the sun's direction; anywhere
  * else ambient one and no sun, so a room, a cave, a battle and the title
@@ -945,11 +1032,15 @@ static void gl_daylight_bind(void)
         p_glUniform3fv(UAmb, 1, DayAmb);
         p_glUniform3fv(USunCol, 1, DaySun);
         p_glUniform3fv(USunV, 1, v);
+        gl_clouds_bind();
         gl_lights_bind(1);
     } else {
+        static const float kNoCloud[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
         p_glUniform3fv(UAmb, 1, kOne);
         p_glUniform3fv(USunCol, 1, kNone);
         p_glUniform3fv(USunV, 1, kNone);
+        p_glUniform4fv(UCloud, 1, kNoCloud);
         gl_lights_bind(0);
     }
 }
@@ -2233,6 +2324,21 @@ static int gl_fbo_up(void)
                 LampsOn = !(lp != NULL && lp[0] == '0');
                 lp = getenv("PC_GPU3D_WATER");
                 WaterOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_CLOUDS");
+                if (lp != NULL && lp[0] != '\0') {
+                    float c, st;
+
+                    if (sscanf(lp, "%f,%f", &c, &st) == 2 && c >= 0.0f
+                        && c <= 1.0f && st >= 0.0f && st <= 1.0f) {
+                        CloudCov = c;
+                        CloudStr = st;
+                    } else if (strcmp(lp, "0") == 0 || strcmp(lp, "1") == 0) {
+                        CloudsOn = lp[0] == '1';
+                    } else {
+                        fprintf(stderr, "pc-gpu3d: PC_GPU3D_CLOUDS=%s is not"
+                                        " 0, 1 or C,S; clouds stay on\n", lp);
+                    }
+                }
                 lp = getenv("PC_LAMPS_VIEW");
                 if (lp != NULL && atoi(lp) == 2) {
                     LampsOn = 0;        /* the atlas tags every material */
@@ -2261,6 +2367,14 @@ static int gl_fbo_up(void)
             if (!WaterOn) {
                 fprintf(stderr, "pc-gpu3d: the water is the DS's"
                                 " (PC_GPU3D_WATER=0)\n");
+            }
+            if (CloudsOn) {
+                fprintf(stderr, "pc-gpu3d: clouds -- %.0f%% of the sky, each"
+                                " taking %.0f%% of the sun off the ground"
+                                " under it\n",
+                        CloudCov * 100.0f, CloudStr * 100.0f);
+            } else {
+                fprintf(stderr, "pc-gpu3d: no clouds (PC_GPU3D_CLOUDS=0)\n");
             }
             {
                 const char *gv = getenv("PC_GPU3D_GRADE");
@@ -2615,10 +2729,31 @@ static int gl_program_lit_up(void)
         "uniform int uWDepOn;\n"
         "uniform float uWNear;\n"
         "uniform int uWaterOn;\n"
+        "uniform vec4 uCloud;\n"
+        "uniform mat4 uCloudM;\n"
         "uniform float uWZa;\n"
         "uniform float uWZb;\n"
         "layout(location = 0) out vec4 oCol;\n"
         "layout(location = 1) out vec4 oId;\n"
+        /* Value noise on an integer lattice that repeats every 64 cells of
+         * the coarsest octave, so the wind's offset can wrap at exactly that
+         * period without a seam, and the hash is integer arithmetic, exact
+         * on any GPU. */
+        "float cloudHash(ivec2 c, int m) {\n"
+        "  uvec2 q = uvec2(c & ivec2(m));\n"
+        "  uint h = q.x * 0x8da6b343u ^ q.y * 0xd8163841u;\n"
+        "  h = (h ^ (h >> 13)) * 0x5bd1e995u;\n"
+        "  return float((h ^ (h >> 15)) & 0xffffu) / 65535.0;\n"
+        "}\n"
+        "float cloudNoise(vec2 p, int m) {\n"
+        "  vec2 i = floor(p);\n"
+        "  vec2 f = p - i;\n"
+        "  ivec2 c = ivec2(i);\n"
+        "  f = f * f * (3.0 - 2.0 * f);\n"
+        "  return mix(mix(cloudHash(c, m), cloudHash(c + ivec2(1, 0), m), f.x),\n"
+        "             mix(cloudHash(c + ivec2(0, 1), m),"
+        " cloudHash(c + ivec2(1, 1), m), f.x), f.y);\n"
+        "}\n"
         "void main() {\n"
         "  vec4 t = texture(uTex, vTex);\n"
         "  /* the surface's tangents, taken before any branch: a derivative"
@@ -2664,6 +2799,18 @@ static int gl_program_lit_up(void)
         "    oId = vec4(uId.x, 0.0, 0.0, uId.y);\n"
         "    return;\n"
         "  }\n"
+        "  /* the clouds: two octaves over the ground plane, in world"
+        " units from uCloudM, a soft edge round each one */\n"
+        "  float cl = 1.0;\n"
+        "  if (uCloud.w > 0.0) {\n"
+        "    vec2 g = ((uCloudM * vec4(vView, 1.0)).xz + uCloud.xy)"
+        " / " GL3D_STR(GL3D_CLOUD_CELL) ".0;\n"
+        "    float n = cloudNoise(g, 63) * 0.7 + cloudNoise(g * 2.0, 127)"
+        " * 0.3;\n"
+        "    float e = 1.0 - uCloud.z;\n"
+        "    cl = 1.0 - uCloud.w * smoothstep(e - 0.12, e + 0.12, n);\n"
+        "  }\n"
+        "  sh *= cl;\n"
         "  /* THE HOUR'S DAYLIGHT (DayTab). A sprite is lit from above"
         " whatever way the sun is; a lit polygon has the DS's normal; an"
         " unlit one is flat, so its normal is the plane its view positions"
@@ -2742,7 +2889,7 @@ static int gl_program_lit_up(void)
         "    float high = max(dot(Nw, uSunV), 0.0);\n"
         "    vec3 sky = uAmb * 0.6 + uSunCol * 0.5;\n"
         "    oCol.rgb = mix(oCol.rgb, sky, 0.12)"
-        " + uSunCol * pow(ripple, 3.0) * high * 0.8;\n"
+        " + uSunCol * pow(ripple, 3.0) * high * 0.8 * cl;\n"
         "    if (uWDepOn != 0) {\n"
         "      float sd = texelFetch(uWDep, ivec2(gl_FragCoord.xy), 0).r;\n"
         "      float fw = -vView.z;\n"
@@ -2801,6 +2948,8 @@ static int gl_program_lit_up(void)
     UWDepOn = p_glGetUniformLocation(ProgLit, "uWDepOn");
     UWNear = p_glGetUniformLocation(ProgLit, "uWNear");
     UWaterOn = p_glGetUniformLocation(ProgLit, "uWaterOn");
+    UCloud = p_glGetUniformLocation(ProgLit, "uCloud");
+    UCloudM = p_glGetUniformLocation(ProgLit, "uCloudM");
     UWZa = p_glGetUniformLocation(ProgLit, "uWZa");
     UWZb = p_glGetUniformLocation(ProgLit, "uWZb");
     {
@@ -5135,11 +5284,9 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             return -1;
         }
         filt = 0;
-        if (FilterOn && tex >= 0 && p->Lamp != 7) {
+        if (FilterOn && tex >= 0) {
             /* A sprite is a polygon whose corners share a view depth -- the
-             * same test gl_sprite() makes of a caster. Kind 7 is a body drawn
-             * as a shell instead of a card: its texels are the card's frame,
-             * so it stays exact the way the card would have. */
+             * same test gl_sprite() makes of a caster. */
             unsigned k;
             int32_t z0 = p->Vertices[0] != NULL ? p->Vertices[0]->ViewPos[2] : 0;
 

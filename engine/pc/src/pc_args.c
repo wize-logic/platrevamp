@@ -191,6 +191,11 @@ static const struct pc_opt PC_OPTS[] = {
       " puddle, a waterfall, by their material names) takes the sun's glint"
       " on the texture's own light and dark, a tint toward the hour's sky,"
       " and a shore where the ground under it is near (default 1)" },
+    { "--gpu3d-clouds",   "PC_GPU3D_CLOUDS",   "0|1|C,S",
+      "with --gpu3d-light soft or full, outdoors: clouds drift over the"
+      " ground on the wind and take the sun off the patch under each; C is"
+      " the share of the sky covered and S how much sun a cloud takes, both"
+      " 0..1 (default 1 = 0.45,0.45)" },
     { "--gpu3d-filter",   "PC_GPU3D_FILTER",   "off|world",
       "with --gpu3d gl: world samples every textured polygon that is not a"
       " sprite trilinearly with the driver's best anisotropy, its"

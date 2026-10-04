@@ -229,6 +229,8 @@ typedef struct {
      */
     int  hd3d_dynamic;
     int  water;                         /* PC_GPU3D_WATER, default 1 */
+    int  clouds;                        /* PC_GPU3D_CLOUDS, default 1: cloud
+                                         * shadows drifting over the ground */
     int  grade;                         /* PC_GPU3D_GRADE, default 1: the
                                          * season and the place over the
                                          * world's colour */
@@ -479,7 +481,7 @@ void mmo_launch_paths(const char *argv0, char *port, size_t pcap,
  * plan that runs out refuses to start the game at all -- which is what the
  * twenty-ninth did, the frame the 3D scaler's own row was added, and the
  * offline plan is the fullest so it was the one that would not print. */
-#define MMO_LAUNCH_MAX_ENV  36
+#define MMO_LAUNCH_MAX_ENV  40
 #define MMO_LAUNCH_ARENA    6144
 
 /* ------------------------------------------------------------------ */

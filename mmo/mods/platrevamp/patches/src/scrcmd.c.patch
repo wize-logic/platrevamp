@@ -1,9 +1,6 @@
 --- a/src/scrcmd.c
 +++ b/src/scrcmd.c
-@@ -811,139 +811,140 @@
- static BOOL ScrCmd_Dummy1F9(ScriptContext *ctx)
- {
-     u16 dummy = ScriptContext_GetVar(ctx);
+@@ -814,68 +814,69 @@
      return FALSE;
  }
  
@@ -107,11 +104,7 @@
  static u32 Compare(u16 value0, u16 value1)
  {
      if (value0 < value1) {
-         return FALSE;
-     } else if (value0 == value1) {
-         return TRUE;
-     } else {
-         return 2;
+@@ -887,60 +888,60 @@
      }
  }
  
@@ -202,13 +195,7 @@
  static BOOL ScrCmd_CompareVarToValue(ScriptContext *ctx)
  {
      u16 value0 = *ScriptContext_GetVarPointer(ctx);
-     u16 value1 = ScriptContext_ReadHalfWord(ctx);
-     ctx->comparisonResult = Compare(value0, value1);
-     return FALSE;
-@@ -954,25 +955,21 @@
-     u16 *var0 = ScriptContext_GetVarPointer(ctx);
-     u16 *var1 = ScriptContext_GetVarPointer(ctx);
-     ctx->comparisonResult = Compare(*var0, *var1);
+@@ -957,19 +958,15 @@
      return FALSE;
  }
  
@@ -233,13 +220,7 @@
  static BOOL ScrCmd_CallCommonScript(ScriptContext *ctx)
  {
      FieldSystem *fieldSystem = ctx->fieldSystem;
-     u8 *subCtxActive = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_SUB_CONTEXT_ACTIVE);
-     u8 *numActiveContexts = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_NUM_ACTIVE_CONTEXTS);
-     ScriptContext **commonScriptCtx = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_SUB_CONTEXT);
-@@ -1013,55 +1010,39 @@
-      * same shape GoToIf/CallIf already have. */
-     s32 offset = ScriptContext_ReadWord(ctx);
-     ScriptContext_Jump(ctx, ctx->scriptPtr + offset);
+@@ -1016,49 +1013,33 @@
      return FALSE;
  }
  
@@ -304,13 +285,41 @@
  static BOOL ScrCmd_Call(ScriptContext *ctx)
  {
      /* pc port: same unsequenced-evaluation repair as ScrCmd_GoTo above. */
-     s32 offset = ScriptContext_ReadWord(ctx);
-     ScriptContext_Call(ctx, ctx->scriptPtr + offset);
-     return FALSE;
-@@ -2188,16 +2180,27 @@
-     MapObject **objectPtr = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_TARGET_OBJECT);
+@@ -1853,10 +1834,16 @@
+     FieldMenuManager **fieldMenuMan = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_FIELD_MENU_MANAGER);
  
-     if (*objectPtr == NULL) {
+     u8 entryStringID = ScriptContext_ReadByte(ctx);
+     u8 entryIndex = ScriptContext_ReadByte(ctx);
+ 
++    /* platrevamp: Eldritch's Olivine row goes in ahead of EXIT
++     * (mods/platrevamp/src/platrevamp_ferry.c). */
++    {
++        extern void platrevamp_ferry_menu_entry(void *fieldSystem, void *menuManager, unsigned entryStringID);
++        platrevamp_ferry_menu_entry(fieldSystem, *fieldMenuMan, entryStringID);
++    }
+     FieldMenuManager_AddMenuEntry(*fieldMenuMan, entryStringID, entryIndex);
+     return FALSE;
+ }
+ 
+ static BOOL ScrCmd_AddMenuEntry(ScriptContext *ctx)
+@@ -1889,10 +1876,16 @@
+ 
+     if (*selectedOptionPtr == LIST_MENU_NO_SELECTION_YET) {
+         return FALSE;
+     }
+ 
++    /* platrevamp: an Olivine pick is answered as the Iron Island row
++     * (mods/platrevamp/src/platrevamp_ferry.c). */
++    {
++        extern void platrevamp_ferry_menu_selected(unsigned short *selected);
++        platrevamp_ferry_menu_selected(selectedOptionPtr);
++    }
+     return TRUE;
+ }
+ 
+ static BOOL ScrCmd_ShowUnionRoomMenu(ScriptContext *ctx)
+ {
+@@ -2191,10 +2184,21 @@
          MapObjectManager *mapObjMan = fieldSystem->mapObjMan;
          MapObjectMan_PauseAllMovement(mapObjMan);
  
@@ -332,13 +341,7 @@
              && MapObject_IsMoving(object) != FALSE) {
  
              MapObject_SetPauseMovementOff(object);
-             ScriptContext_Pause(ctx, sub_020410CC);
-             return TRUE;
-         }
-@@ -2467,25 +2470,21 @@
-     *destVarX = PlayerAvatar_GetXPos(fieldSystem->playerAvatar);
-     *destVarZ = PlayerAvatar_GetZPos(fieldSystem->playerAvatar);
- 
+@@ -2470,19 +2474,15 @@
      return FALSE;
  }
  
@@ -363,13 +366,7 @@
  static BOOL ScrCmd_GetPlayerDir(ScriptContext *ctx)
  {
      u16 *destVar = ScriptContext_GetVarPointer(ctx);
-     *destVar = PlayerAvatar_GetFacingDir(ctx->fieldSystem->playerAvatar);
- 
-     return FALSE;
-@@ -2519,16 +2518,26 @@
-     return FALSE;
- }
- 
+@@ -2522,10 +2522,20 @@
  static BOOL ScrCmd_SetMovementType(ScriptContext *ctx)
  {
      MapObject *mapObj = MapObjMan_LocalMapObjByIndex(ctx->fieldSystem->mapObjMan, ScriptContext_GetVar(ctx));
@@ -390,13 +387,7 @@
  }
  
  static BOOL ScrCmd_GetMovementType(ScriptContext *ctx)
- {
-     u16 *destVar = ScriptContext_GetVarPointer(ctx);
- 
-@@ -2539,20 +2548,21 @@
-         *destVar = MapObject_GetMovementType(mapObj);
-     }
- 
+@@ -2542,14 +2552,15 @@
      return FALSE;
  }
  
@@ -416,13 +407,7 @@
  static BOOL ScrCmd_CountUniqueSealsInSealCase(ScriptContext *ctx)
  {
      u16 *destVar = ScriptContext_GetVarPointer(ctx);
- 
-     SealCase *sealCase = SaveData_GetSealCase(ctx->fieldSystem->saveData);
-     *destVar = SealCase_CountUniqueSeals(sealCase);
-@@ -3815,16 +3825,27 @@
- static BOOL ScrCmd_StartBattleClient(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
+@@ -3818,10 +3829,21 @@
      u16 commType = ScriptContext_GetVar(ctx);
      u16 v2 = ScriptContext_GetVar(ctx);
      u16 v3 = ScriptContext_GetVar(ctx);
@@ -444,13 +429,7 @@
      ScriptContext_Pause(ctx, sub_02042F74);
  
      return TRUE;
- }
- 
- static BOOL sub_02042F74(ScriptContext *ctx)
-@@ -3845,16 +3866,27 @@
- static BOOL ScrCmd_StartBattleServer(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
+@@ -3848,10 +3870,21 @@
      u16 commType = ScriptContext_GetVar(ctx);
      u16 v2 = ScriptContext_GetVar(ctx);
      u16 v3 = ScriptContext_GetVar(ctx);
@@ -472,13 +451,7 @@
      ScriptContext_Pause(ctx, sub_0204300C);
  
      return TRUE;
- }
- 
- static BOOL sub_0204300C(ScriptContext *ctx)
-@@ -4007,46 +4039,86 @@
- }
- 
- static BOOL ScrCmd_StartWildBattle(ScriptContext *ctx)
+@@ -4010,40 +4043,80 @@
  {
      int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(ctx->fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
      u16 species = ScriptContext_GetVar(ctx);
@@ -559,17 +532,11 @@
  }
  
  static BOOL ScrCmd_StartFirstBattle(ScriptContext *ctx)
- {
-     FieldSystem *fieldSystem = ctx->fieldSystem;
-     int *battleResultMaskPtr = FieldSystem_GetScriptMemberPtr(fieldSystem, SCRIPT_MANAGER_BATTLE_RESULT);
-@@ -4140,16 +4212,34 @@
-     u16 *destVar = ScriptContext_GetVarPointer(ctx);
- 
-     *destVar = SaveData_MiscSaveBlock_InitFlag(ctx->fieldSystem->saveData);
+@@ -4143,10 +4216,28 @@
      return FALSE;
  }
  
- static BOOL ScrCmd_131(ScriptContext *ctx)
+ static BOOL ScrCmd_EnablePoketch(ScriptContext *ctx)
  {
 +    /* platrevamp: the device may already be on, and then this must not run.
 +     *
@@ -589,18 +556,33 @@
 +        return FALSE;
 +    }
 +
-     ov5_021DDBC8(ctx->task);
+     FieldSystem_EnablePoketch(ctx->task);
      return TRUE;
  }
  
  static BOOL ScrCmd_CheckPoketchEnabled(ScriptContext *ctx)
- {
-     Poketch *poketch = SaveData_GetPoketch(ctx->fieldSystem->saveData);
-     u16 *destVar = ScriptContext_GetVarPointer(ctx);
-@@ -6364,26 +6454,40 @@
+@@ -5580,10 +5671,20 @@
+     u8 exitDir = ScriptContext_ReadByte(ctx);
+     enum MapHeaderID mapHeaderID = ScriptContext_ReadHalfWord(ctx);
+     int x = ScriptContext_ReadHalfWord(ctx);
+     int z = ScriptContext_ReadHalfWord(ctx);
+ 
++    /* platrevamp: a ship bound for Olivine sails there
++     * (mods/platrevamp/src/platrevamp_ferry.c). */
++    {
++        extern void platrevamp_ferry_course(int *mapHeaderID, int *x, int *z, int *exitDir);
++        int header = mapHeaderID, dir = exitDir;
++
++        platrevamp_ferry_course(&header, &x, &z, &dir);
++        mapHeaderID = header;
++        exitDir = (u8)dir;
++    }
+     FieldSystem_PlayBoatCutscene(ctx->fieldSystem, travelDir, exitDir, mapHeaderID, x, z);
+     return TRUE;
  }
  
- static BOOL ScrCmd_StartDestroyObstacleAnimation(ScriptContext *ctx)
+ static BOOL ScrCmd_GetGameVersion(ScriptContext *ctx)
+@@ -6367,20 +6468,34 @@
  {
      u16 obstacle = ScriptContext_GetVar(ctx);
      u16 *destVar = ScriptContext_GetVarPointer(ctx);
@@ -634,7 +616,4 @@
          GF_ASSERT(FALSE);
          break;
      }
- 
-     return TRUE;
- }
  

@@ -1,6 +1,6 @@
 --- a/src/overlay005/ov5_021ECE40.c
 +++ b/src/overlay005/ov5_021ECE40.c
-@@ -538,6 +538,24 @@
+@@ -529,6 +529,24 @@
          }
      }
  
@@ -8,16 +8,16 @@
 +     * an appended member, past this table's own 0..22. The MODEL table needs
 +     * no hook beside it -- 32x32 and 64x64 are engine constants that already
 +     * have rows, and OBJ_EVENT_GFX_REGIGIGAS is the 64x64 one walking. */
-+    if (start == Unk_ov5_021FB5BC) {
++    if (start == gObjectEventGfxFrameSeqsTable) {
 +        extern int platrevamp_billboard_seq_member(int seq_id);
 +
 +        member = platrevamp_billboard_seq_member(param0);
 +
 +        if (member >= 0) {
-+            static UnkStruct_ov5_021ED2D0 extra_seq;
++            static ObjectEventGfxFileEntry extra_seq;
 +
-+            extra_seq.unk_00 = param0;
-+            extra_seq.unk_04 = member;
++            extra_seq.id = param0;
++            extra_seq.narcIdx = member;
 +            return &extra_seq;
 +        }
 +    }
@@ -25,9 +25,9 @@
      return NULL;
  }
  
-@@ -1318,6 +1336,43 @@
+@@ -1309,6 +1327,43 @@
          v0++;
-     } while (v0->unk_00 != 0xffff);
+     } while (v0->graphicsID != 0xffff);
  
 +    /* A cooked row that wears an engine id's whole renderer row -- a composed
 +     * player look, laid out frame for frame like the sheet it stands in for
@@ -52,15 +52,15 @@
 +    {
 +        extern int platrevamp_billboard_row(int gfx_id, int *model, int *seq,
 +                                         const BillboardAnim **anims);
-+        static UnkStruct_ov5_021EDD04 cooked;
++        static ObjectEventGfxModelAnimEntry cooked;
 +        int model, seq;
 +        const BillboardAnim *anims;
 +
 +        if (platrevamp_billboard_row(param0, &model, &seq, &anims)) {
-+            cooked.unk_00 = param0;
-+            cooked.unk_04 = model;
-+            cooked.unk_06 = seq;
-+            cooked.unk_08 = anims;
++            cooked.graphicsID = param0;
++            cooked.modelID = model;
++            cooked.frameSeqID = seq;
++            cooked.animations = anims;
 +            return &cooked;
 +        }
 +    }
@@ -69,7 +69,7 @@
      if (pc_modfs_billboard_nsbtx(param0) >= 0) {
          return ov5_021EDD04(OBJ_EVENT_GFX_YOUNGSTER);
      }
-@@ -1470,11 +1525,36 @@
+@@ -1461,11 +1516,36 @@
      v1.y += 0;
      v1.z += (FX32_ONE * 6);
  
@@ -106,22 +106,3 @@
  void ov5_021EDED8(MapObject *param0, Billboard *param1)
  {
      int v0 = 1;
-@@ -1633,11 +1713,18 @@
-     v2->unk_04 = 0;
- }
- 
-+/* platrevamp: mods/platrevamp/src/platrevamp_sprite3d.c */
-+void platrevamp_sprite3d_note(const void *res_tex, const void *file);
-+
- static void ov5_021EE0E8(UnkStruct_ov5_021ED0A4 *param0, int param1, void *param2, int param3)
- {
-     TextureResource *v0 = TextureResourceManager_AddTextureAndAllocVRam(param0->unk_F0, param2, param1, 1, HEAP_ID_FIELD1);
- 
-     GF_ASSERT(v0 != NULL);
-+
-+    /* platrevamp: the sheet's pixels are still in memory here and are thrown
-+     * away after the upload, so this is where a shell is matched to it. */
-+    platrevamp_sprite3d_note(TextureResource_GetUnderlyingResource(v0), param2);
-     ov5_021EE134(param0, param1);
- 
-     if (param3 == 0) {

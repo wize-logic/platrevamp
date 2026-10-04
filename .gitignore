@@ -72,9 +72,6 @@ docker-compose.override.yml
 # mmo/mods/looks is written whole by the launcher (lookcompose.c) or
 # tools/portlooks.py out of three cartridges; nothing in it is ours to commit.
 /mmo/mods/looks/
-# mmo/mods/sprite3d is carved out of the player's own sheets by
-# tools/sprite3d.py; like looks, none of it is ours to commit.
-/mmo/mods/sprite3d/
 
 # The composed sound packages: one per soundtrack/soundfont pair
 # (sound_<tracks>_<font>, slugs pt/hg/bw), each tracking only its mod.toml.
@@ -90,18 +87,6 @@ docker-compose.override.yml
 # it never enters the repository (mmo/publish.sh, mmo/docs/FEED.md).
 feed_private.pem
 *feed_private*.pem
-
-### Stray decomp checkouts (never committed)
-# Four upstream trees cloned directly under decomp/. Nothing reads them:
-# mmo/tools/decomp_dir.sh resolves every name to $DECOMP_DIR/<name> or to
-# decomp/pokediamond/other_games/<name>, and both of those exist. They are
-# listed rather than wildcarded so a fifth one shows up in `git status`
-# until someone decides it is ignorable -- and until then they are what
-# makes an otherwise clean tree build `-dirty`.
-/decomp/pokeemerald/
-/decomp/pokefirered/
-/decomp/pokeheartgold/
-/decomp/pokeplatinum/
 
 
 # clangd's compile database, generated from the real build lines.

@@ -258,7 +258,7 @@ def pl_names(tree: Path) -> list[str]:
 def main(argv: list[str]) -> int:
     out_path = Path(argv[0]) if argv else MMO / "data" / "TRAINER_CLASS"
     hg = decomp_dir("pokeheartgold")
-    pl = decomp_dir("pokeplatinum")
+    pl = (MMO.parent / "engine")
     print("gen_trainer_class: heartgold %s" % hg)
     print("gen_trainer_class: platinum  %s" % pl)
 

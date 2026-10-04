@@ -202,8 +202,8 @@ done
 # import tests already read; SKIPs when a piece is missing.
 LAUNCH="$BUILD/platrevamp-launch"
 PT_SRC="${PLATREVAMP_SOUND_PT:-$ENGINE/build/rom/res/sound/pl_sound_data.sdat}"
-HG_SRC="${PLATREVAMP_SOUND_HG:-${DECOMP_DIR:-$HOME/decomp}/pokeheartgold/files/data/sound/gs_sound_data.sdat}"
-BW_SRC="${PLATREVAMP_SOUND_BW:-${DECOMP_DIR:-$HOME/decomp}/pokeblack/baserom.nds}"
+HG_SRC="${PLATREVAMP_SOUND_HG:-$("$ROOT/tools/decomp_dir.sh" pokeheartgold 2>/dev/null)/files/data/sound/gs_sound_data.sdat}"
+BW_SRC="${PLATREVAMP_SOUND_BW:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokeblack.nds}"
 PYPKG="$ROOT/mods/sound_hg_bw/replace/data/sound/pl_sound_data.sdat"
 if [ ! -x "$LAUNCH" ] || [ ! -f "$PT_SRC" ] || [ ! -f "$HG_SRC" ] \
    || [ ! -f "$BW_SRC" ] || [ ! -f "$PYPKG" ] || [ -z "$FUSED" ]; then

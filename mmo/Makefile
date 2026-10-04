@@ -192,8 +192,8 @@ SERVER_SETTABLE   ?= 1
 SERVER_ROOT_KEY   ?= 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
 
 # DEV_FEATURES is the other seam. A release is a Sinnoh client: the screens
-# that belong to the ported regions -- HeartGold's Pokegear and the Johto
-# and Kanto card -- are in the working build for the
+# that belong to the ported regions -- HeartGold's Pokegear, the Johto and
+# Kanto card, and Eldritch's boat to Olivine -- are in the working build for the
 # people porting them and in no release. 1 here, 0 under RELEASE=1 (which is
 # what mmo/dist.sh builds), and then the window has no button for them and
 # the guest refuses their command; nothing at run time turns them back on.
@@ -1359,13 +1359,13 @@ enginecheck:
 	   behind=`git -C $(ENGINE_GIT) rev-list --count $$head..$$pin 2>/dev/null`; \
 	   if [ -z "$$ahead" ]; then \
 	     echo "enginecheck: the pinned commit is not in this engine checkout at all"; \
-	     echo "  (it has never fetched it; pull-engines.sh brings it up)."; \
+	     echo "  (it has never fetched it; git submodule update --init decomp/pokeplatinum)."; \
 	   elif [ "$$ahead" -gt 0 ]; then \
 	     echo "enginecheck: engine is $$ahead commit(s) past the pin"; \
 	     echo "  and none of them reached this build's surface -- context, not an action."; \
 	   else \
 	     echo "enginecheck: engine is $$behind commit(s) BEHIND the pin -- a parked or older checkout"; \
-	     echo "  (pull-engines.sh brings it up; none of them reached this build's surface)."; \
+	     echo "  (git submodule update decomp/pokeplatinum; none of them reached this build's surface)."; \
 	   fi; \
 	 else \
 	   echo "======================================================================"; \
@@ -1400,10 +1400,11 @@ pincheck:
 # for the same reason a sha cannot name one. The fused build and its boot
 # checks are still yours to run before this -- see the README's "What a bump
 # has to prove" -- and the commit is yours to make: this leaves the two files
-# changed in the tree and prints the diff.
+# changed in the tree and prints the diff, with the decomp/pokeplatinum gitlink
+# beside them -- commit all three, so a fresh clone checks out the pin.
 pin: patchcheck abicheck
 	@$(ROOT)/tools/engine_surface.sh --engine $(ENGINE) --root $(ROOT) --update
-	@git -C $(ROOT) --no-pager diff --stat -- ENGINE_COMMIT ENGINE_SURFACE
+	@git -C $(ROOT) --no-pager diff --stat -- ENGINE_COMMIT ENGINE_SURFACE ../decomp/pokeplatinum
 
 # The same question one level out, and the opposite answer about where it runs:
 # pokeplatinum is checked out twice -- the engine the client renders from and the

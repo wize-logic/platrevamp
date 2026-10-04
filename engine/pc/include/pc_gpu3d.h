@@ -360,9 +360,7 @@ int pc_gpu3d_render_fresh(void);
  * names as a model draws (pc/src/pc_map_lamps.c, an NNS G3D material
  * callback set on every map and prop render object) and says here which
  * kind the polygons that follow belong to: 0 none, 1 a lamp lit by night,
- * 2 a light lit at every hour, 3 a lit window, 4 water, and 7 a body
- * drawn as a 3D shell in its card's place, whose texels are the card's
- * frame and so are never filtered. Every polygon
+ * 2 a light lit at every hour, 3 a lit window, and 4 water. Every polygon
  * submitted while a kind is set
  * carries it on its caster (PcGxCaster.Lamp); a material bind of any kind
  * clears it, so a model drawn without the watch never inherits one. The

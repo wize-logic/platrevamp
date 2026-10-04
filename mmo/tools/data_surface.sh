@@ -62,7 +62,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$decomp" ] || decomp=$("$root/tools/decomp_dir.sh" pokeplatinum 2>/dev/null || true)
-[ -n "$decomp" ] || decomp=$repo/decomp/pokediamond/other_games/pokeplatinum
+[ -n "$decomp" ] || decomp=$repo/decomp/pokeplatinum
 [ -n "$sources" ] || sources=$root/data/DATA_SOURCES
 [ -n "$gradle" ] || gradle=$repo/codegen/build.gradle.kts
 
