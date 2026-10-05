@@ -84,9 +84,12 @@ else
 fi
 
 # A second synthesizer would have to live in the window or the mod.
-# The ring reader is the host surface; it is not a player.
-if grep -Eiq 'vorbis|libogg|\.ogg|openal|sseqj|agbplay' \
-        "$ROOT/viewer"/*.c "$ROOT/mods/platrevamp/src"/*.c 2>/dev/null; then
+# The ring reader is the host surface; it is not a player. The development
+# Quake mode's two sound files are the one written exception
+# (ENGINE_LIMITS.md, section 14), and only those two.
+SOURCES=$(ls "$ROOT/viewer"/*.c "$ROOT/mods/platrevamp/src"/*.c 2>/dev/null \
+          | grep -v -e '/platrevamp_quake_sound\.c$' -e '/platrevamp_quake_vorbis\.c$')
+if [ -n "$SOURCES" ] && grep -Eiq 'vorbis|libogg|\.ogg|openal|sseqj|agbplay' $SOURCES; then
     bad "there is still no second synthesizer" \
         "viewer or mod sources name a foreign player"
 else

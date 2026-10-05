@@ -198,6 +198,13 @@ void pc_gpu3d_reset(void);
  * margins -- every instrument (frame dumps, the differential trace) reads
  * the native centre.
  */
+/* Draw every polygon from both sides (shadow volumes excepted) while on;
+ * for a camera the maps were not authored for. */
+void pc_gpu3d_two_sided(int on);
+/* Stand the maps' leant-back see-through cards upright, facing the eye;
+ * (southX, southZ) is world south in the camera's level view space and
+ * (pitchSin, pitchCos) the camera's look up from level, all 1.0 = 4096. */
+void pc_gpu3d_stand_cards(int on, int32_t southX, int32_t southZ, int32_t pitchSin, int32_t pitchCos);
 void pc_gpu3d_set_wide(int width);
 int  pc_gpu3d_wide_width(void);
 

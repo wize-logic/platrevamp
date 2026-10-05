@@ -89,6 +89,7 @@
 #include "../../../include/charcode.h"
 #include "../../../include/endpoint.h"
 #include "../../../include/client.h"
+#include "platrevamp_fps.h"
 
 extern int platrevamp_underground_enter(FieldSystem *fs, FieldTask *caller);
 extern int platrevamp_underground_leave(FieldSystem *fs, FieldTask *caller);
@@ -126,6 +127,7 @@ enum DebugScreen {
     SCREEN_CONTEST_TYPE,
     SCREEN_CONTEST_SLOT,
     SCREEN_UNDERGROUND,
+    SCREEN_MODS,
     SCREEN_NOTE,
 };
 
@@ -134,6 +136,7 @@ enum {
     ROOT_FLAGS,
     ROOT_CONTEST,
     ROOT_UNDERGROUND,
+    ROOT_MODS,
     ROOT_CLOSE,
     ROOT_ROWS
 };
@@ -675,7 +678,14 @@ static int paint_screen(FieldSystem *fs, DebugMenu *d)
         labels[ROOT_FLAGS] = "Story flags";
         labels[ROOT_CONTEST] = "Contest";
         labels[ROOT_UNDERGROUND] = "Underground";
+        labels[ROOT_MODS] = "Mods";
         labels[ROOT_CLOSE] = "Close";
+        /* Mods only behind the launcher's "Developer mods" setting
+         * (platrevamp_fps.c platrevamp_mods_gate); otherwise its row is Close. */
+        if (!platrevamp_mods_gate()) {
+            labels[ROOT_MODS] = "Close";
+            return paint_menu(fs, d, labels, ROOT_ROWS - 1, 14);
+        }
         return paint_menu(fs, d, labels, ROOT_ROWS, 14);
 
     case SCREEN_WARP:
@@ -751,6 +761,23 @@ static int paint_screen(FieldSystem *fs, DebugMenu *d)
         labels[UG_GIVE_KIT] = "Set Explorer Kit flag";
         labels[UG_BACK] = "Back";
         return paint_menu(fs, d, labels, UG_ROWS, 22);
+
+    case SCREEN_MODS: {
+        /* The three development mods (platrevamp_fps.c), each row its state.
+         * The two that need the grid to themselves say so online. */
+        static char modLabel[PLATREVAMP_MOD_COUNT][32];
+
+        for (i = 0; i < PLATREVAMP_MOD_COUNT; i++) {
+            snprintf(modLabel[i], sizeof modLabel[i], "%s: %s",
+                     platrevamp_mod_name(i),
+                     !platrevamp_mod_on(i) && !platrevamp_mod_allowed(i)
+                         ? "offline only"
+                         : (platrevamp_mod_on(i) ? "ON" : "OFF"));
+            labels[i] = modLabel[i];
+        }
+        labels[PLATREVAMP_MOD_COUNT] = "Back";
+        return paint_menu(fs, d, labels, PLATREVAMP_MOD_COUNT + 1, 24);
+    }
 
     case SCREEN_NOTE:
         return paint_message(fs, d, d->note);
@@ -974,6 +1001,14 @@ static BOOL debug_task(FieldTask *task)
             case ROOT_UNDERGROUND:
                 screen_enter(fs, d, SCREEN_UNDERGROUND);
                 break;
+            case ROOT_MODS:
+                if (platrevamp_mods_gate()) {
+                    screen_enter(fs, d, SCREEN_MODS);
+                    break;
+                }
+                printf("platrevamp: debug menu closed\n");
+                debug_free(d);
+                return TRUE;
             default:
                 printf("platrevamp: debug menu closed\n");
                 debug_free(d);
@@ -1055,6 +1090,21 @@ static BOOL debug_task(FieldTask *task)
                 return FALSE;
             }
             note(fs, d, "The contest would not start.");
+            break;
+
+        case SCREEN_MODS:
+            if ((int)choice >= 0 && (int)choice < PLATREVAMP_MOD_COUNT) {
+                int mod = (int)choice;
+
+                if (!platrevamp_mod_allowed(mod)) {
+                    note(fs, d, "That mod is offline only.");
+                    break;
+                }
+                platrevamp_mod_set(mod, !platrevamp_mod_on(mod));
+                screen_enter(fs, d, SCREEN_MODS);
+            } else {
+                screen_enter(fs, d, SCREEN_ROOT);
+            }
             break;
 
         case SCREEN_UNDERGROUND:

@@ -209,6 +209,49 @@ int view_input_event(struct view_input *in, const SDL_Event *ev)
 {
     int typing = view_input_typing(in);
 
+    /*
+     * A GAME THAT ASKED FOR THE KEYBOARD AND MOUSE (the development
+     * first-person mods). While the pointer is held, its motion is look and
+     * its buttons are fire, never a pen; the wheel changes weapon; and while
+     * the mods are on at all, Escape is the game's menu key (read as a level
+     * in view_input_publish) and does not end the session.
+     */
+    if (!typing && (in->fps & PLATREVAMP_VIEW_FPS_MODS)) {
+        switch (ev->type) {
+        case SDL_MOUSEMOTION:
+            if (in->grabbed) {
+                in->fps_dx += ev->motion.xrel;
+                in->fps_dy += ev->motion.yrel;
+                return 1;
+            }
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if (in->grabbed)
+                return 1;
+            break;
+        case SDL_MOUSEWHEEL:
+            if (in->fps & PLATREVAMP_VIEW_FPS_KEYS) {
+                in->fps_wheel += ev->wheel.y;
+                return 1;
+            }
+            break;
+        case SDL_KEYDOWN:
+            if (ev->key.keysym.sym == SDLK_ESCAPE)
+                return 1;
+            /* Tab lets the pointer go -- to click the chat, a window, the
+             * touch screen -- and takes it back. The keys keep working. */
+            if (ev->key.keysym.sym == SDLK_TAB && (in->fps & PLATREVAMP_VIEW_FPS_MOUSE)) {
+                if (!ev->key.repeat)
+                    in->released = !in->released;
+                return 1;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
     switch (ev->type) {
     case SDL_MOUSEBUTTONDOWN:
         if (ev->button.button == SDL_BUTTON_LEFT) in->mouse_down = 1;
@@ -360,6 +403,84 @@ void view_input_publish(struct view_input *in, struct platrevamp_view_shm *shm,
      * letters, so it keeps driving the game underneath one. */
     keys = (typing ? 0u : view_keys_to_pad(in, state, nkeys, alt))
          | view_controller_to_pad(in->gc);
+
+    /*
+     * THE KEYBOARD AND MOUSE PAST THE PAD. The game says what it wants in
+     * out_fps; the answer is written every frame it asks. In free play the
+     * pad's letter keys (W is R, A is Y, S is X...) give way to Quake's own
+     * binds, and only the arrows, Return and Backspace stay the pad's; with
+     * the mods on at all, Escape is the game's: its menu in free play, back
+     * out of a menu otherwise.
+     */
+    in->fps = shm->out_fps;
+    {
+        int want = (in->fps & PLATREVAMP_VIEW_FPS_MOUSE) && !typing && !in->released
+                   && SDL_GetKeyboardFocus() != NULL;
+
+        if (want != in->grabbed) {
+            SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
+            in->grabbed = want;
+        }
+    }
+    if ((in->fps & PLATREVAMP_VIEW_FPS_MODS) && !typing) {
+        int esc = SDL_SCANCODE_ESCAPE < nkeys && state[SDL_SCANCODE_ESCAPE];
+
+        if (in->fps & PLATREVAMP_VIEW_FPS_KEYS) {
+            static const struct { SDL_Scancode sc; uint32_t fk; } FK[] = {
+                { SDL_SCANCODE_W, PLATREVAMP_VIEW_FK_FORWARD },
+                { SDL_SCANCODE_S, PLATREVAMP_VIEW_FK_BACK },
+                { SDL_SCANCODE_A, PLATREVAMP_VIEW_FK_LEFT },
+                { SDL_SCANCODE_D, PLATREVAMP_VIEW_FK_RIGHT },
+                { SDL_SCANCODE_SPACE, PLATREVAMP_VIEW_FK_JUMP },
+                { SDL_SCANCODE_LCTRL, PLATREVAMP_VIEW_FK_FIRE },
+                { SDL_SCANCODE_RCTRL, PLATREVAMP_VIEW_FK_FIRE },
+                { SDL_SCANCODE_LSHIFT, PLATREVAMP_VIEW_FK_WALK },
+                { SDL_SCANCODE_RSHIFT, PLATREVAMP_VIEW_FK_WALK },
+                { SDL_SCANCODE_E, PLATREVAMP_VIEW_FK_USE },
+                { SDL_SCANCODE_RIGHTBRACKET, PLATREVAMP_VIEW_FK_NEXT },
+                { SDL_SCANCODE_LEFTBRACKET, PLATREVAMP_VIEW_FK_PREV },
+                { SDL_SCANCODE_LALT, PLATREVAMP_VIEW_FK_STRAFE },
+                { SDL_SCANCODE_RALT, PLATREVAMP_VIEW_FK_STRAFE },
+            };
+            uint32_t fk = 0, mb;
+            int i;
+
+            for (i = 0; i < (int)(sizeof FK / sizeof FK[0]); i++)
+                if ((int)FK[i].sc < nkeys && state[FK[i].sc]) fk |= FK[i].fk;
+            for (i = 0; i < 8; i++)
+                if (SDL_SCANCODE_1 + i < nkeys && state[SDL_SCANCODE_1 + i])
+                    fk |= PLATREVAMP_VIEW_FK_WEAPON1 << i;
+            mb = SDL_GetMouseState(NULL, NULL);
+            if (in->grabbed) {
+                if (mb & SDL_BUTTON(SDL_BUTTON_LEFT)) fk |= PLATREVAMP_VIEW_FK_MOUSE1;
+                if (mb & SDL_BUTTON(SDL_BUTTON_RIGHT)) fk |= PLATREVAMP_VIEW_FK_MOUSE2;
+                if (mb & SDL_BUTTON(SDL_BUTTON_MIDDLE)) fk |= PLATREVAMP_VIEW_FK_MOUSE3;
+            }
+            shm->in_fps_keys = fk;
+            shm->in_fps_dx = in->fps_dx;
+            shm->in_fps_dy = in->fps_dy;
+            shm->in_fps_wheel = in->fps_wheel;
+
+            /* The pad: arrows, Return and Backspace from the keyboard, the
+             * gamepad whole, and Escape as X, the field's menu. */
+            keys = view_controller_to_pad(in->gc);
+            if (SDL_SCANCODE_UP < nkeys && state[SDL_SCANCODE_UP]) keys |= PLATREVAMP_VIEW_KEY_UP;
+            if (SDL_SCANCODE_DOWN < nkeys && state[SDL_SCANCODE_DOWN]) keys |= PLATREVAMP_VIEW_KEY_DOWN;
+            if (SDL_SCANCODE_LEFT < nkeys && state[SDL_SCANCODE_LEFT]) keys |= PLATREVAMP_VIEW_KEY_LEFT;
+            if (SDL_SCANCODE_RIGHT < nkeys && state[SDL_SCANCODE_RIGHT]) keys |= PLATREVAMP_VIEW_KEY_RIGHT;
+            if (!alt && SDL_SCANCODE_RETURN < nkeys && state[SDL_SCANCODE_RETURN]) keys |= PLATREVAMP_VIEW_KEY_START;
+            if (SDL_SCANCODE_BACKSPACE < nkeys && state[SDL_SCANCODE_BACKSPACE]) keys |= PLATREVAMP_VIEW_KEY_SELECT;
+            if (esc) keys |= PLATREVAMP_VIEW_KEY_X;
+        } else {
+            shm->in_fps_keys = 0;
+            if (esc) keys |= PLATREVAMP_VIEW_KEY_B;
+        }
+        /* The game reads the page only once a window has spoken. */
+        if (shm->in_seq == 0) {
+            __sync_synchronize();
+            shm->in_seq++;
+        }
+    }
 
     /*
      * NOTHING PUBLISHES `in_turbo`. Tab and the shoulder triggers used to hold

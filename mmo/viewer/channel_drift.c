@@ -204,6 +204,11 @@ int main(void)
     CMP_OFF(hd3d_st);
     CMP_OFF(hd3d_bl);
     CMP_OFF(hd3d_ofs);
+    CMP_OFF(out_fps);
+    CMP_OFF(in_fps_keys);
+    CMP_OFF(in_fps_dx);
+    CMP_OFF(in_fps_dy);
+    CMP_OFF(in_fps_wheel);
 
     cmp_aspect();
     cmp_audio_read();

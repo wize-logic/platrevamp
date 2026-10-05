@@ -746,6 +746,8 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
             rc = hd3d_field(&s->hd3d, v, line, key, err, errcap);
         else if (strcmp(key, "fullscreen") == 0)
             rc = int_field(&s->fullscreen, v, 0, 1, line, key, err, errcap);
+        else if (strcmp(key, "dev-mods") == 0)
+            rc = int_field(&s->dev_mods, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "audio") == 0)
             rc = int_field(&s->audio, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "discord") == 0)
@@ -933,6 +935,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "outlines %s\n", outline_names[s->outlines_ds ? 1 : 0]);
     addf(out, cap, &at, "button-mode %s\n", button_names[s->button_mode]);
     addf(out, cap, &at, "fullscreen %d\n", s->fullscreen);
+    addf(out, cap, &at, "dev-mods %d\n", s->dev_mods);
     addf(out, cap, &at, "audio %d\n", s->audio);
     addf(out, cap, &at, "discord %d\n", s->discord);
     addf(out, cap, &at, "music %d\n", s->music);
@@ -1902,6 +1905,13 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
          * camera farther out than that, everywhere, for everybody. */
         snprintf(buf, sizeof buf, "%d", s->camera);
         bad |= push_env(p, "PLATREVAMP_CAMERA_DISTANCE", buf);
+    }
+    /* The development mods' gate: without it the game will not turn any of
+     * them on, from its debug menu or the environment. Off unless asked. */
+    if (s->dev_mods) {
+        bad |= push_env(p, "PLATREVAMP_DEV_MODS", "1");
+        /* And the debug menu, where the mods' own screen is (SELECT, Mods). */
+        bad |= push_env(p, "PLATREVAMP_DEBUG_MENU", "1");
     }
     /* The pacer is always the console's from here (launch_plan.h). */
     bad |= push_env(p, "PC_PACE", "1");

@@ -1843,6 +1843,14 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         GuiCheckBox((Rectangle){ fx, y, 22, 22 }, "Fullscreen", &fs);
         s->fullscreen = fs;
     }
+    /* A development build's own: the first-person, free-movement and Quake
+     * mods, off until ticked; a release has no row and no gate to open. */
+    if (platrevamp_dev_features()) {
+        bool dm = s->dev_mods != 0;
+
+        GuiCheckBox((Rectangle){ fx + 160.0f, y, 22, 22 }, "Developer mods", &dm);
+        s->dev_mods = dm;
+    }
 
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
         return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;

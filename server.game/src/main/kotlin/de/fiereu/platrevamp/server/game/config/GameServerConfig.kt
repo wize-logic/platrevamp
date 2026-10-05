@@ -15,6 +15,8 @@ data class GameServerConfig(
     /** Where the online-count endpoint answers; loopback because the website is its one caller. */
     val statusHost: String = "127.0.0.1",
     val statusPort: Int = 7779,
+    /** The connection guard's ceiling for one remote address. */
+    val maxConnectionsPerAddress: Int = 24,
 ) {
   override fun equals(other: Any?): Boolean =
       other is GameServerConfig &&
@@ -28,7 +30,8 @@ data class GameServerConfig(
           sessionTokenMaxAge == other.sessionTokenMaxAge &&
           db == other.db &&
           statusHost == other.statusHost &&
-          statusPort == other.statusPort
+          statusPort == other.statusPort &&
+          maxConnectionsPerAddress == other.maxConnectionsPerAddress
 
   override fun hashCode(): Int {
     var h = host.hashCode()
@@ -42,6 +45,7 @@ data class GameServerConfig(
     h = h * 31 + db.hashCode()
     h = h * 31 + statusHost.hashCode()
     h = h * 31 + statusPort
+    h = h * 31 + maxConnectionsPerAddress
     return h
   }
 }

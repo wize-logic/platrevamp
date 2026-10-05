@@ -282,6 +282,13 @@ unsigned pc_audio_read(int16_t *dst, unsigned frames);
  * NULL (the default) means nobody is listening between frames. */
 void pc_audio_set_sink(void (*sink)(void));
 
+/* Host PCM laid over the console's mix on its way into the ring: `fn` adds
+ * `frames` stereo frames at `rate` Hz into `dst` (saturating is its job). It
+ * runs on the guest's thread from pc_audio_commit, after the PCM hash is
+ * taken, so a run with no overlay -- or one that adds nothing -- publishes
+ * exactly the console's samples. NULL (the default) is no overlay. */
+void pc_audio_set_overlay(void (*fn)(int16_t *dst, unsigned frames, uint32_t rate));
+
 /* How many stereo frames the sink has taken, and how many it overwrote for
  * want of a reader. */
 uint64_t pc_audio_frames(void);

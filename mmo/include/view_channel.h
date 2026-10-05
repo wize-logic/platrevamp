@@ -59,8 +59,9 @@ extern "C" {
  * patch (mods/platrevamp/patches/pc/include/pc_view.h.patch) and the kept-3D
  * block appended; a vanilla 7 page has smaller pixel arrays and is refused on
  * sight rather than read skewed, and a 1007 reader would miss the block.
+ * 1009 appends the keyboard-and-mouse block after it (out_fps, in_fps_*).
  */
-#define PLATREVAMP_VIEW_VERSION 1008u
+#define PLATREVAMP_VIEW_VERSION 1009u
 
 /* One DS screen, natively. */
 #define PLATREVAMP_VIEW_W 256
@@ -114,6 +115,33 @@ extern "C" {
 #define PLATREVAMP_VIEW_KEY_L      0x0200u
 #define PLATREVAMP_VIEW_KEY_X      0x0400u
 #define PLATREVAMP_VIEW_KEY_Y      0x0800u
+
+/* What the game wants of the keyboard and mouse (out_fps), set while the
+ * client's development first-person mods are on. MODS: Escape is the game's
+ * menu key rather than the window's quit. KEYS: the field is in free play and
+ * takes WASD and the rest (in_fps_keys) in place of the pad's letter keys.
+ * MOUSE: grab the pointer and send its motion as look (in_fps_dx/dy). */
+#define PLATREVAMP_VIEW_FPS_MODS  0x1u
+#define PLATREVAMP_VIEW_FPS_KEYS  0x2u
+#define PLATREVAMP_VIEW_FPS_MOUSE 0x4u
+
+/* in_fps_keys: levels, Quake's default binds. The mouse buttons ride above
+ * bit 24 (left, right, middle) so one word carries every level. */
+#define PLATREVAMP_VIEW_FK_FORWARD  (1u << 0)   /* W */
+#define PLATREVAMP_VIEW_FK_BACK     (1u << 1)   /* S */
+#define PLATREVAMP_VIEW_FK_LEFT     (1u << 2)   /* A */
+#define PLATREVAMP_VIEW_FK_RIGHT    (1u << 3)   /* D */
+#define PLATREVAMP_VIEW_FK_JUMP     (1u << 4)   /* Space */
+#define PLATREVAMP_VIEW_FK_FIRE     (1u << 5)   /* Ctrl */
+#define PLATREVAMP_VIEW_FK_WALK     (1u << 6)   /* Shift */
+#define PLATREVAMP_VIEW_FK_USE      (1u << 7)   /* E */
+#define PLATREVAMP_VIEW_FK_WEAPON1  (1u << 8)   /* 1..8 are bits 8..15 */
+#define PLATREVAMP_VIEW_FK_NEXT     (1u << 16)  /* ] or the wheel up */
+#define PLATREVAMP_VIEW_FK_PREV     (1u << 17)  /* [ */
+#define PLATREVAMP_VIEW_FK_STRAFE   (1u << 18)  /* Alt */
+#define PLATREVAMP_VIEW_FK_MOUSE1   (1u << 24)
+#define PLATREVAMP_VIEW_FK_MOUSE2   (1u << 25)
+#define PLATREVAMP_VIEW_FK_MOUSE3   (1u << 26)
 
 struct platrevamp_view_shm {
     uint32_t magic;
@@ -202,6 +230,18 @@ struct platrevamp_view_shm {
     uint32_t hd3d_st[PLATREVAMP_VIEW_H * PLATREVAMP_VIEW_W / 4];
     uint32_t hd3d_bl[PLATREVAMP_VIEW_H * 4];
     uint32_t hd3d_ofs[PLATREVAMP_VIEW_H];
+
+    /* THE KEYBOARD AND MOUSE PAST THE PAD. `out_fps` is the game's
+     * (PLATREVAMP_VIEW_FPS_*); the rest the window's, written every frame while
+     * the game asks: the levels (PLATREVAMP_VIEW_FK_*), and the pointer's
+     * relative motion and the wheel as running totals, so a sample the game
+     * misses is late rather than lost. Appended after the kept-3D block so
+     * every offset above is page 1008's. */
+    volatile uint32_t out_fps;
+    volatile uint32_t in_fps_keys;
+    volatile int32_t in_fps_dx;
+    volatile int32_t in_fps_dy;
+    volatile int32_t in_fps_wheel;
 };
 
 /*

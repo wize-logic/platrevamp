@@ -65,12 +65,41 @@ static const struct { const char *name; u16 mask; } sButtons[] = {
     { "DEBUG",  0x2000 },
 };
 
+/*
+ * THE KEYBOARD AND MOUSE BEYOND THE PAD. A DS has twelve buttons and a pen;
+ * a game mode that wants a desktop's keyboard and mouse (the client's
+ * development first-person mods) reads them here, beside the pad, from the
+ * same two producers: the window, through pc_input_fps_live, and a script:
+ *
+ *   600 fps W FIRE dx=4 dy=0   # W and fire held, the mouse moving 4 a frame
+ *   640 fps none wheel=1       # all up, and one notch of the wheel
+ *
+ * Keys are level-held like `keys`; dx/dy are motion per frame while the line
+ * stands; a wheel is a one-shot. The bits are the window's own
+ * (PLATREVAMP_VIEW_FK_* in the client's view_channel.h, mirrored below).
+ */
+static const struct { const char *name; u32 mask; } sFpsKeys[] = {
+    { "W", 1u << 0 }, { "S", 1u << 1 }, { "A", 1u << 2 }, { "D", 1u << 3 },
+    { "JUMP", 1u << 4 }, { "FIRE", 1u << 5 }, { "WALK", 1u << 6 }, { "USE", 1u << 7 },
+    { "1", 1u << 8 }, { "2", 1u << 9 }, { "3", 1u << 10 }, { "4", 1u << 11 },
+    { "5", 1u << 12 }, { "6", 1u << 13 }, { "7", 1u << 14 }, { "8", 1u << 15 },
+    { "NEXT", 1u << 16 }, { "PREV", 1u << 17 }, { "STRAFE", 1u << 18 },
+    { "MOUSE1", 1u << 24 }, { "MOUSE2", 1u << 25 }, { "MOUSE3", 1u << 26 },
+};
+
 typedef struct PcInputLine {
     unsigned long long frame;
-    enum { PC_IN_KEYS, PC_IN_TOUCH, PC_IN_RELEASE } kind;
+    enum { PC_IN_KEYS, PC_IN_TOUCH, PC_IN_RELEASE, PC_IN_FPS } kind;
     u16 keys;           /* PAD_Read-positive mask for PC_IN_KEYS */
     u16 x, y;           /* PC_IN_TOUCH */
+    u32 fpsKeys;        /* PC_IN_FPS: keys in the low 24 bits, buttons above */
+    s32 dx, dy, wheel;  /* PC_IN_FPS */
 } PcInputLine;
+
+static u32 sFpsKeysHeld, sFpsButtons;
+static s32 sFpsTotX, sFpsTotY, sFpsTotWheel;   /* running totals */
+static s32 sFpsReadX, sFpsReadY, sFpsReadWheel; /* where the reader stopped */
+static s32 sFpsScriptDx, sFpsScriptDy;          /* per frame, scripted */
 
 static PcInputLine *sScript;
 static int sScriptLen;
@@ -195,6 +224,28 @@ static int parse_script(const char *path)
             ent.y = (u16)y;
         } else if (strcmp(word, "release") == 0) {
             ent.kind = PC_IN_RELEASE;
+        } else if (strcmp(word, "fps") == 0) {
+            const char *p = line + off;
+
+            ent.kind = PC_IN_FPS;
+            for (;;) {
+                int n = 0, i, hit = 0, v;
+
+                if (sscanf(p, " %31s%n", word, &n) != 1) break;
+                p += n;
+                if (strcmp(word, "none") == 0) continue;
+                if (sscanf(word, "dx=%d", &v) == 1) { ent.dx = v; continue; }
+                if (sscanf(word, "dy=%d", &v) == 1) { ent.dy = v; continue; }
+                if (sscanf(word, "wheel=%d", &v) == 1) { ent.wheel = v; continue; }
+                for (i = 0; i < (int)(sizeof sFpsKeys / sizeof *sFpsKeys); i++) {
+                    if (strcmp(word, sFpsKeys[i].name) == 0) {
+                        ent.fpsKeys |= sFpsKeys[i].mask;
+                        hit = 1;
+                        break;
+                    }
+                }
+                if (!hit) goto bad;
+            }
         } else {
             goto bad;
         }
@@ -268,6 +319,40 @@ void pc_input_live(unsigned keys, int touch_on, unsigned x, unsigned y)
     set_touch(touch_on ? 1 : 0, x, y);
 }
 
+/* The window's keyboard-and-mouse state: the keys and buttons as levels, the
+ * motion and the wheel as running totals it keeps, so a sample missed is
+ * motion delayed rather than lost. */
+void pc_input_fps_live(u32 keys, u32 buttons, s32 totX, s32 totY, s32 totWheel)
+{
+    static int seen;
+
+    if (!seen) {
+        /* The window's totals start wherever it started; read from here. */
+        seen = 1;
+        sFpsReadX = totX;
+        sFpsReadY = totY;
+        sFpsReadWheel = totWheel;
+    }
+    sFpsKeysHeld = keys;
+    sFpsButtons = buttons;
+    sFpsTotX = totX;
+    sFpsTotY = totY;
+    sFpsTotWheel = totWheel;
+}
+
+/* What the game reads: the levels, and the motion since its last read. */
+void pc_input_fps_read(u32 *keys, u32 *buttons, s32 *dx, s32 *dy, s32 *wheel)
+{
+    if (keys) *keys = sFpsKeysHeld;
+    if (buttons) *buttons = sFpsButtons;
+    if (dx) *dx = sFpsTotX - sFpsReadX;
+    if (dy) *dy = sFpsTotY - sFpsReadY;
+    if (wheel) *wheel = sFpsTotWheel - sFpsReadWheel;
+    sFpsReadX = sFpsTotX;
+    sFpsReadY = sFpsTotY;
+    sFpsReadWheel = sFpsTotWheel;
+}
+
 /* Apply every script line due at or before `frame`. Called from OS_Halt
  * before the VBlank handler is dispatched. */
 /*
@@ -311,7 +396,16 @@ void pc_input_frame(unsigned long long frame)
         case PC_IN_RELEASE:
             set_touch(0, 0, 0);
             break;
+        case PC_IN_FPS:
+            sFpsKeysHeld = ent->fpsKeys & 0xFFFFFFu;
+            sFpsButtons = ent->fpsKeys >> 24;
+            sFpsScriptDx = ent->dx;
+            sFpsScriptDy = ent->dy;
+            sFpsTotWheel += ent->wheel;
+            break;
         }
     }
+    sFpsTotX += sFpsScriptDx;
+    sFpsTotY += sFpsScriptDy;
     record_tick(frame);
 }

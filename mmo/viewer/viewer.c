@@ -75,6 +75,8 @@ struct view_opts {
                                * bar button that would have to ask one */
     const char *audio_device;
     const char *shot;         /* write one composed frame here and exit */
+    const char *record;       /* --record PATH: every game frame, composed, raw */
+    const char *clicks;       /* --clicks PATH: scripted pointer presses */
     const char *shots;        /* where F12 writes; NULL means here */
     const char *bind;         /* --bind PAD=KEY[,...], applied once SDL is up */
     int wait_ms;              /* how long to wait for the game before giving up */
@@ -652,6 +654,140 @@ static void view_list_audio_devices(void)
 /* ------------------------------------------------------------------ */
 /* Screenshots                                                         */
 /* ------------------------------------------------------------------ */
+
+/*
+ * --clicks PATH: a pointer script for a window nobody is sitting at. One press
+ * a line, "MS X Y" -- milliseconds after the window opened, window pixels --
+ * posted as a move, a left press and a release, so the bar's keyless buttons
+ * (Community, the GTL, Mail) can be raised for a capture under the dummy
+ * driver. "MS wheel N" scrolls N notches where the pointer last was.
+ */
+#define VIEW_CLICKS_MAX 256
+static struct { Uint64 at; int x, y, wheel; } view_clicks[VIEW_CLICKS_MAX];
+static int view_clicks_n, view_clicks_next;
+
+static void view_clicks_load(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char line[128];
+
+    if (f == NULL) {
+        fprintf(stderr, "platrevamp-view: --clicks %s: %s\n", path, strerror(errno));
+        return;
+    }
+    while (fgets(line, sizeof line, f) != NULL && view_clicks_n < VIEW_CLICKS_MAX) {
+        unsigned long long at;
+        int x, y, n;
+
+        if (sscanf(line, "%llu wheel %d", &at, &n) == 2) {
+            view_clicks[view_clicks_n].at = at;
+            view_clicks[view_clicks_n].wheel = n;
+            view_clicks_n++;
+        } else if (sscanf(line, "%llu %d %d", &at, &x, &y) == 3) {
+            view_clicks[view_clicks_n].at = at;
+            view_clicks[view_clicks_n].x = x;
+            view_clicks[view_clicks_n].y = y;
+            view_clicks[view_clicks_n].wheel = 0;
+            view_clicks_n++;
+        }
+    }
+    fclose(f);
+}
+
+static void view_clicks_post(Uint64 elapsed)
+{
+    static int px, py;
+
+    while (view_clicks_next < view_clicks_n && view_clicks[view_clicks_next].at <= elapsed) {
+        SDL_Event e;
+        int i = view_clicks_next++;
+
+        memset(&e, 0, sizeof e);
+        if (view_clicks[i].wheel != 0) {
+            e.type = SDL_MOUSEWHEEL;
+            e.wheel.y = view_clicks[i].wheel;
+            SDL_PushEvent(&e);
+            continue;
+        }
+        px = view_clicks[i].x;
+        py = view_clicks[i].y;
+        e.type = SDL_MOUSEMOTION;
+        e.motion.x = px;
+        e.motion.y = py;
+        SDL_PushEvent(&e);
+        memset(&e, 0, sizeof e);
+        e.type = SDL_MOUSEBUTTONDOWN;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.state = SDL_PRESSED;
+        e.button.clicks = 1;
+        e.button.x = px;
+        e.button.y = py;
+        SDL_PushEvent(&e);
+        e.type = SDL_MOUSEBUTTONUP;
+        e.button.state = SDL_RELEASED;
+        SDL_PushEvent(&e);
+    }
+}
+
+/*
+ * --record PATH: the composed window, once per GAME frame, as raw 32-bit
+ * pixels (ffmpeg's bgr0) at the renderer's output size -- the picture a
+ * player sees, plates, chat and bar included, for capture and trailers.
+ * A game frame this loop did not get round to presenting is written as the
+ * last picture again, so the stream runs at the game's own clock whatever
+ * the window's rate was; a gap of more than half a second is not padded.
+ * PATH may be a FIFO feeding an encoder.
+ */
+static void view_record_frame(SDL_Renderer *ren, const struct platrevamp_view_shm *shm,
+                              const char *path)
+{
+    static FILE *rf;
+    static SDL_Surface *sf;
+    static uint32_t last;
+    static int have, failed;
+    uint32_t frame = shm->frame_lo;
+    unsigned n, i;
+    int ow = 0, oh = 0;
+
+    if (failed || (have && frame == last))
+        return;
+    SDL_GetRendererOutputSize(ren, &ow, &oh);
+    if (sf == NULL) {
+        sf = SDL_CreateRGBSurfaceWithFormat(0, ow, oh, 32, SDL_PIXELFORMAT_XRGB8888);
+        rf = sf != NULL ? fopen(path, "wb") : NULL;
+        if (rf == NULL) {
+            fprintf(stderr, "platrevamp-view: --record %s: %s\n", path,
+                    sf == NULL ? SDL_GetError() : strerror(errno));
+            failed = 1;
+            return;
+        }
+        fprintf(stderr, "platrevamp-view: recording %dx%d bgr0 to %s from game frame %u\n",
+                ow, oh, path, (unsigned)frame);
+    }
+    if (ow != sf->w || oh != sf->h) {
+        fprintf(stderr, "platrevamp-view: the window changed size; recording stops\n");
+        failed = 1;
+        return;
+    }
+    if (SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_XRGB8888,
+                             sf->pixels, sf->pitch) != 0) {
+        fprintf(stderr, "platrevamp-view: readback failed: %s\n", SDL_GetError());
+        failed = 1;
+        return;
+    }
+    n = have ? frame - last : 1;
+    if (n == 0 || n > 30)
+        n = 1;
+    for (i = 0; i < n; i++) {
+        int y;
+
+        for (y = 0; y < oh; y++)
+            fwrite((const char *)sf->pixels + (size_t)y * sf->pitch, 4, (size_t)ow, rf);
+    }
+    fflush(rf);
+    last = frame;
+    have = 1;
+}
 
 /*
  * The presented frame at the renderer's REAL output size, not the logical one:
@@ -1875,9 +2011,14 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
     view_audio_log_open();
     view_msg_lines(&msg, ATTACH_NO_CHANNEL, vw, o, scratch);
 
+    if (o->clicks != NULL)
+        view_clicks_load(o->clicks);
+
     while (running) {
         SDL_Event ev;
 
+        if (view_clicks_n > 0)
+            view_clicks_post(SDL_GetTicks64() - t0);
         while (SDL_PollEvent(&ev)) {
             /* Input first, and it says whether it took the event: while a text
              * field is open Escape cancels the field rather than ending the
@@ -2377,7 +2518,11 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
              * and a stale last frame under it says nothing. */
             if (view_msg_over(&msg, vw, scratch))
                 viewer_present_message(vw, o, &msg);
-            else if (vw->shm->seq >= 2) viewer_present(vw, o, frame);
+            else if (vw->shm->seq >= 2) {
+                viewer_present(vw, o, frame);
+                if (o->record != NULL)
+                    view_record_frame(vw->ren, vw->shm, o->record);
+            }
             else {
                 view_msg_lines(&msg, ATTACH_OK, vw, o, scratch);
                 viewer_present_message(vw, o, &msg);
@@ -2551,6 +2696,11 @@ static void usage(const char *argv0)
            "                 no Community, PvP, Trade or Mail on the bar\n"
            "  --shots DIR    where F12 screenshots go (default: here)\n"
            "  --hud-dump     print each hud-page snapshot as it arrives\n"
+           "  --record PATH  write the composed window once per game frame,\n"
+           "                 raw 32-bit pixels (ffmpeg -pix_fmt bgr0) at\n"
+           "                 the window's size; a FIFO feeds an encoder\n"
+           "  --clicks PATH  a pointer script, one \"MS X Y\" press a line\n"
+           "                 (or \"MS wheel N\"), for a window nobody sits at\n"
            "  --shot PATH    write one composed frame as a binary PPM and\n"
            "                 exit; works under SDL_VIDEODRIVER=dummy, which\n"
            "                 is how a test reads this program's output\n"
@@ -2721,6 +2871,10 @@ int main(int argc, char **argv)
             o.shots = argv[++i];
         } else if (strcmp(a, "--shot") == 0 && i + 1 < argc) {
             o.shot = argv[++i];
+        } else if (strcmp(a, "--record") == 0 && i + 1 < argc) {
+            o.record = argv[++i];
+        } else if (strcmp(a, "--clicks") == 0 && i + 1 < argc) {
+            o.clicks = argv[++i];
         } else if (strcmp(a, "--wait") == 0 && i + 1 < argc) {
             o.wait_ms = atoi(argv[++i]);
         } else if (strcmp(a, "--ui-screen") == 0 && i + 1 < argc) {

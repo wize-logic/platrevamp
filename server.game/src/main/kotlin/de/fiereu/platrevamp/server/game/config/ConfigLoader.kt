@@ -66,6 +66,10 @@ object ConfigLoader {
         port = config.getInt("server.port"),
         statusHost = config.getString("server.statusHost"),
         statusPort = config.getInt("server.statusPort"),
+        maxConnectionsPerAddress =
+            config.getInt("server.maxConnectionsPerAddress").also {
+              require(it > 0) { "server.maxConnectionsPerAddress must be positive" }
+            },
         checksumSize = config.getInt("server.checksumSize"),
         rootKeyResource = config.getString("server.rootKeyResource"),
         rootKey = config.stringOrNull("server.rootKey"),

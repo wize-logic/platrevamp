@@ -49,6 +49,14 @@ struct view_input {
     char text_name[128];
     int typing;              /* SDL_StartTextInput is on and keys are letters */
     unsigned long units;     /* code units sent this session */
+
+    /* The keyboard and mouse past the pad, while the game asks for them
+     * (PLATREVAMP_VIEW_FPS_*): what it last asked, whether the pointer is held,
+     * and the motion and wheel totals the page carries. */
+    uint32_t fps;
+    int grabbed;
+    int released;            /* Tab let the pointer go, to click on things */
+    int32_t fps_dx, fps_dy, fps_wheel;
 };
 
 /* The defaults, the empty state, no page. Also the initializer. */

@@ -308,10 +308,38 @@ void pc_audio_mix(int16_t *dst, unsigned steps)
     }
 }
 
+static void (*audio_overlay)(int16_t *dst, unsigned frames, uint32_t rate);
+
+void pc_audio_set_overlay(void (*fn)(int16_t *dst, unsigned frames, uint32_t rate))
+{
+    audio_overlay = fn;
+}
+
 void pc_audio_commit(const int16_t *src, unsigned steps)
 {
+    static int16_t over[AUDIO_STAGE * 2];
+    static int overlaid;
     uint32_t was = wav_frames;
     unsigned i;
+
+    /* The overlay mixes into a copy, a stage at a time, so `src` (which the
+     * offload may still own) is never written; each stage then goes through
+     * the ordinary commit below, ring, dump and sink alike. */
+    if (audio_overlay != NULL && steps > 0 && !overlaid) {
+        unsigned done = 0;
+
+        overlaid = 1;
+        while (done < steps) {
+            unsigned n = steps - done < AUDIO_STAGE ? steps - done : AUDIO_STAGE;
+
+            memcpy(over, src + done * 2, n * 2 * sizeof(int16_t));
+            audio_overlay(over, n, pc_spu_rate());
+            pc_audio_commit(over, n);
+            done += n;
+        }
+        overlaid = 0;
+        return;
+    }
 
     /*
      * The SPU's own bits, published before the guest runs again. The mix is

@@ -42,7 +42,7 @@
      Heap_Destroy(HEAP_ID_FIELD2);
      Heap_Destroy(HEAP_ID_FIELD3);
  }
-@@ -254,7 +271,29 @@
+@@ -263,7 +280,29 @@
              FieldInput_Process_Underground(&fieldInput, fieldSystem);
          }
  
@@ -73,3 +73,25 @@
          break;
  
      case MAP_LOAD_TYPE_COLOSSEUM:
+@@ -313,13 +352,20 @@
+ 
+     default:
+         if (processInput) {
++            /* platrevamp: the development mods over the field -- free movement,
++             * first person, the Quake mode -- see this frame's input first and
++             * may rewrite it; non-zero means they moved the player themselves
++             * and the walk below is not run (mods/platrevamp/src/platrevamp_fps.c). */
++            extern int platrevamp_fps_field_input(FieldSystem *fieldSystem, FieldInput *input);
++            int modMoved = platrevamp_fps_field_input(fieldSystem, &fieldInput);
++
+             if (FieldInput_Process(&fieldInput, fieldSystem) == TRUE) {
+                 MapNamePopUp_Hide(fieldSystem->unk_04->mapPopup);
+                 Signpost_DoCommand(fieldSystem, SIGNPOST_CMD_REMOVE);
+                 PlayerAvatar_ClearMoveState(fieldSystem->playerAvatar);
+                 ov5_021E0EEC(fieldSystem->playerAvatar);
+                 FieldSystem_SendPoketchEvent(fieldSystem, POKETCH_EVENT_SLEEP, 1);
+-            } else {
++            } else if (!modMoved) {
+                 if (gSystem.pressedKeys & PAD_BUTTON_A) {
+                     MapNamePopUp_Hide(fieldSystem->unk_04->mapPopup);
+                 }

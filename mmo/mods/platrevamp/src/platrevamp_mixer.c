@@ -23,6 +23,7 @@
 #define MIX_PCT_MAX 100
 
 static int sMusic = -1; /* 0..SOUND_VOLUME_MAX, -1 unread */
+static int sMusicOff;   /* a development mod's own music is playing */
 static int sSfx   = -1;
 
 static int pct_from_env(const char *e)
@@ -71,9 +72,26 @@ void platrevamp_mix_player_volume(int playerID, int volume)
         volume = SOUND_VOLUME_MIN;
     if (volume > SOUND_VOLUME_MAX)
         volume = SOUND_VOLUME_MAX;
-    scale = mix_is_music(playerID) ? sMusic : sSfx;
+    scale = mix_is_music(playerID) ? (sMusicOff ? 0 : sMusic) : sSfx;
     NNS_SndPlayerSetPlayerVolume(playerID,
         (volume * scale) / SOUND_VOLUME_MAX);
+}
+
+/* The cartridge's music off while a development mod plays its own (the Quake
+ * mode's soundtrack, platrevamp_quake_sound.c), and back after. Through the
+ * same scale every music volume passes, so a scene's own volume change
+ * cannot bring it back early; the players playing now are set at once. */
+void platrevamp_mixer_music_override(int on)
+{
+    static const int players[] = { PLAYER_FIELD, PLAYER_BGM, PLAYER_ME };
+    unsigned i;
+
+    mix_load();
+    if (sMusicOff == (on ? 1 : 0))
+        return;
+    sMusicOff = on ? 1 : 0;
+    for (i = 0; i < sizeof players / sizeof players[0]; i++)
+        NNS_SndPlayerSetPlayerVolume(players[i], on ? 0 : sMusic);
 }
 
 /* Every player to zero, for the ended-session notice: the field keeps ticking

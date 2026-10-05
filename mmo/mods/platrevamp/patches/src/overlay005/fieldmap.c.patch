@@ -13,7 +13,20 @@
          GF_ASSERT(fieldSystem->unk_04 == NULL);
  
          fieldSystem->unk_04 = Heap_Alloc(HEAP_ID_FIELD1, sizeof(FieldSystem_sub2));
-@@ -464,6 +468,9 @@
+@@ -280,6 +284,12 @@
+ 
+     switch (*param1) {
+     case 0:
++        /* platrevamp: the mods let go of the player and the camera before the
++         * position is read back and anything is freed (platrevamp_fps.c). */
++        {
++            extern void platrevamp_fps_field_leaving(FieldSystem *fieldSystem);
++            platrevamp_fps_field_leaving(fieldSystem);
++        }
+         DynamicMapFeatures_Free(fieldSystem);
+         LandDataManager_ForgetTrackedTarget(fieldSystem->landDataMan);
+ 
+@@ -464,6 +474,9 @@
  
      fieldSystem->location->mapHeaderID = mapHeaderID;
  
@@ -23,7 +36,45 @@
      MapHeaderData_Load(fieldSystem, mapHeaderID);
      FieldMapChange_UpdateGameDataDistortionWorld(fieldSystem, 1);
  
-@@ -828,7 +835,9 @@
+@@ -703,6 +716,11 @@
+ 
+     G3_ResetG3X();
+ 
++    /* platrevamp: first person takes the camera to the player's eyes before the
++     * view is made (mods/platrevamp/src/platrevamp_fps.c). */
++    extern void platrevamp_fps_camera(FieldSystem *fieldSystem);
++    platrevamp_fps_camera(fieldSystem);
++
+     if (fieldSystem->unk_20 == 1) {
+         if (FieldMap_InDistortionWorld(fieldSystem) == TRUE) {
+             DistWorld_UpdateCameraAngle(fieldSystem);
+@@ -728,7 +746,12 @@
+         v2 = NNS_G3dGlbGetProjectionMtx();
+         v0 = *v2;
+         v1 = v0;
+-        v1._32 += FX_Mul(v1._22, 4 * FX32_ONE);
++        /* platrevamp: the pull that keeps a sprite's feet over the grass is
++         * four units against retail's 150-unit near plane; first person's
++         * near plane is two, where four would drag every person through
++         * the wall in front of them (mods/platrevamp/src/platrevamp_fps.c). */
++        extern fx32 platrevamp_fps_billboard_bias(void);
++        v1._32 += FX_Mul(v1._22, platrevamp_fps_billboard_bias());
+ 
+         NNS_G3dGlbSetProjectionMtx(&v1);
+         NNS_G3dGlbFlush();
+@@ -746,6 +769,11 @@
+         NNS_G3dGlbFlush();
+     }
+ 
++    /* platrevamp: the Quake mode's pickups, missiles, weapon and status bar, in
++     * the same 3D frame (mods/platrevamp/src/platrevamp_quake.c). */
++    extern void platrevamp_fps_draw(FieldSystem *fieldSystem);
++    platrevamp_fps_draw(fieldSystem);
++
+     ov5_021D1B18(fieldSystem->unk_04->unk_04);
+     G3_RequestSwapBuffers(GX_SORTMODE_AUTO, gBufferMode);
+ }
+@@ -828,7 +856,9 @@
      fieldSystem->fieldEffMan = FieldEffectManager_New(fieldSystem, FIELD_EFFECT_RENDERER_COUNT, HEAP_ID_FIELD1);
  
      {

@@ -1,6 +1,21 @@
 --- a/src/overlay005/ov5_021EB1A0.c
 +++ b/src/overlay005/ov5_021EB1A0.c
-@@ -254,7 +254,12 @@
+@@ -26,6 +26,14 @@
+  * (pc/src/pc_tick.c). */
+ extern int pc_tick_scale(void);
+ 
++/* platrevamp: every frame this file picks, it picks by the way the person faces
++ * as the one overhead camera sees them. A development mod's first-person eye
++ * looks from anywhere, so the facing is taken relative to that eye instead,
++ * and a person walking away shows their back (mods/platrevamp/src/platrevamp_fps.c).
++ * The engine's own facing is untouched; only what is drawn turns. */
++extern int platrevamp_fps_drawn_dir(MapObject *mapObj);
++#define MapObject_GetFacingDir(mapObj) platrevamp_fps_drawn_dir(mapObj)
++
+ typedef struct {
+     s16 unk_00;
+     s8 unk_02;
+@@ -254,7 +262,12 @@
      v0 = MapObject_GetFacingDir(mapObj);
      v1 = sub_02062A14(mapObj);
  
@@ -14,7 +29,7 @@
      Unk_ov5_021FF3D4[v1](mapObj, v3, v2, v0);
  
      v2->unk_02 = v0;
-@@ -794,7 +799,9 @@
+@@ -794,7 +807,9 @@
      v0 = MapObject_GetFacingDir(mapObj);
      v1 = sub_02062A14(mapObj);
  
@@ -25,7 +40,7 @@
      Unk_ov5_021FF3F8[v1](mapObj, v3, v2, v0);
  
      v2->unk_00 = v0;
-@@ -1050,7 +1057,9 @@
+@@ -1050,7 +1065,9 @@
      v0 = MapObject_GetFacingDir(mapObj);
      v1 = sub_02062A14(mapObj);
  

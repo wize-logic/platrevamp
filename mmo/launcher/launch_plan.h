@@ -255,6 +255,11 @@ typedef struct {
     int  fit;
     int  button_mode;
     int  fullscreen;
+    int  dev_mods;                      /* 0/1, off by default: the development
+                                         * build's first-person, free-movement
+                                         * and Quake mods may be turned on
+                                         * (PLATREVAMP_DEV_MODS); a release build
+                                         * ignores it either way */
     int  audio;                         /* 0 emits --no-audio */
     /* Whether Discord is told where the player is and who they are. On by
      * default, the way a game with a presence line normally ships; the game

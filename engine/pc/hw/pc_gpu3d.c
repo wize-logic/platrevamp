@@ -34,6 +34,7 @@
  * GPU3D.cpp when rebasing and check that is still true of the new code.
  */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -483,6 +484,144 @@ static void hd_masks(void)
     for (m = gx_mask_y; m != 0; m >>= 1) gx_sortshift++;
 }
 
+/* Every polygon drawn from both sides until turned off. The cartridge's
+ * maps cull what its fixed overhead camera cannot see, so a camera that
+ * looks the other way -- a development mod's first person -- meets hollow
+ * buildings without this. Off is the hardware's own behaviour. */
+static int sTwoSided;
+
+void pc_gpu3d_two_sided(int on)
+{
+    sTwoSided = on ? 1 : 0;
+}
+
+/* Cards stood up, for the same camera. The cartridge draws its trees,
+ * bushes and fences as see-through cards leant back to face its one
+ * overhead camera, and from eye height a leant-back card is a smear. While
+ * this is on (pc_gpu3d_stand_cards), a card -- a textured polygon whose
+ * palette's first colour is clear, or an alpha format, tilted toward that
+ * camera's side of the sky -- is stood upright on its own bottom edge and
+ * turned to face the eye, in view space, before it is projected. Everything
+ * else -- walls, roofs, ground, the people's own billboards -- is untouched.
+ * `sSouth` is the world's south in view space, x and z. */
+static int sStandCards;
+static float sSouthX, sSouthZ, sPitchS, sPitchC = 1.0f;
+
+void pc_gpu3d_stand_cards(int on, int32_t southX, int32_t southZ, int32_t pitchSin, int32_t pitchCos)
+{
+    sStandCards = on ? 1 : 0;
+    sSouthX = (float)southX / 4096.0f;
+    sSouthZ = (float)southZ / 4096.0f;
+    sPitchS = (float)pitchSin / 4096.0f;
+    sPitchC = (float)pitchCos / 4096.0f;
+}
+
+static void stand_card(int nverts)
+{
+    u32 fmt = (gx.tex_param >> 26) & 7;
+    float v[4][3], c[3] = { 0, 0, 0 }, e1[3], e2[3], n[3], len, h[3], u[3];
+    float a[4], b[4], bmin, base[3], r[3], hz, hdot;
+    int i, k;
+
+    if (fmt == 0)
+        return;                          /* untextured */
+    if (!(fmt == 1 || fmt == 6 || ((fmt >= 2 && fmt <= 4) && (gx.tex_param & (1u << 29)))))
+        return;                          /* nothing in it can be see-through */
+
+    /* Into level view space -- the camera's yaw, without its pitch -- so
+     * "up" is the world's. */
+    for (i = 0; i < nverts; i++) {
+        float vy = (float)gx.temp_vtx[i].ViewPos[1] / 4096.0f;
+        float vz = (float)gx.temp_vtx[i].ViewPos[2] / 4096.0f;
+
+        v[i][0] = (float)gx.temp_vtx[i].ViewPos[0] / 4096.0f;
+        v[i][1] = vy * sPitchC - vz * sPitchS;
+        v[i][2] = vy * sPitchS + vz * sPitchC;
+        for (k = 0; k < 3; k++)
+            c[k] += v[i][k] / nverts;
+    }
+    for (k = 0; k < 3; k++) {
+        e1[k] = v[1][k] - v[0][k];
+        e2[k] = v[2][k] - v[0][k];
+    }
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (len < 1e-6f)
+        return;
+    for (k = 0; k < 3; k++)
+        n[k] /= len;
+    if (n[1] < 0)
+        for (k = 0; k < 3; k++)
+            n[k] = -n[k];
+    /* Leant back toward the south sky: neither a wall (upright) nor a floor
+     * (flat), and its face turned south. */
+    if (n[1] < 0.2f || n[1] > 0.93f)
+        return;
+    hz = sqrtf(n[0] * n[0] + n[2] * n[2]);
+    if ((n[0] * sSouthX + n[2] * sSouthZ) / hz < 0.6f)
+        return;
+
+    /* The card's own axes: across (horizontal, in its plane) and up (in its
+     * plane, rising). */
+    h[0] = n[2] / hz;
+    h[1] = 0;
+    h[2] = -n[0] / hz;
+    u[0] = n[1] * h[2] - n[2] * h[1];
+    u[1] = n[2] * h[0] - n[0] * h[2];
+    u[2] = n[0] * h[1] - n[1] * h[0];
+    if (u[1] < 0)
+        for (k = 0; k < 3; k++)
+            u[k] = -u[k];
+
+    bmin = 1e30f;
+    for (i = 0; i < nverts; i++) {
+        float d[3] = { v[i][0] - c[0], v[i][1] - c[1], v[i][2] - c[2] };
+
+        a[i] = d[0] * h[0] + d[1] * h[1] + d[2] * h[2];
+        b[i] = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        if (b[i] < bmin)
+            bmin = b[i];
+    }
+    for (k = 0; k < 3; k++)
+        base[k] = c[k] + bmin * u[k];
+
+    /* Across the line of sight, keeping the texture the right way round. */
+    len = sqrtf(base[0] * base[0] + base[2] * base[2]);
+    if (len < 1e-3f)
+        return;
+    r[0] = -base[2] / len;
+    r[1] = 0;
+    r[2] = base[0] / len;
+    hdot = h[0] * r[0] + h[2] * r[2];
+    if (hdot < 0)
+        for (k = 0; k < 3; k += 2)
+            r[k] = -r[k];
+
+    for (i = 0; i < nverts; i++) {
+        PcGxVertex *vt = &gx.temp_vtx[i];
+        s64 p[4];
+
+        float ly = base[1] + (b[i] - bmin), lz = base[2] + a[i] * r[2];
+
+        /* And back out of level space into the pitched view. */
+        p[0] = (s64)((base[0] + a[i] * r[0]) * 4096.0f);
+        p[1] = (s64)((ly * sPitchC + lz * sPitchS) * 4096.0f);
+        p[2] = (s64)((-ly * sPitchS + lz * sPitchC) * 4096.0f);
+        p[3] = 0x1000;
+        vt->ViewPos[0] = (s32)p[0];
+        vt->ViewPos[1] = (s32)p[1];
+        vt->ViewPos[2] = (s32)p[2];
+        vt->Position[0] = (s32)((p[0] * gx.proj[0] + p[1] * gx.proj[4] + p[2] * gx.proj[8] + p[3] * gx.proj[12]) >> 12);
+        if (gx_wide_w != 0)
+            vt->Position[0] = (s32)(((s64)vt->Position[0] * gx_wide_f12) >> 12);
+        vt->Position[1] = (s32)((p[0] * gx.proj[1] + p[1] * gx.proj[5] + p[2] * gx.proj[9] + p[3] * gx.proj[13]) >> 12);
+        vt->Position[2] = (s32)((p[0] * gx.proj[2] + p[1] * gx.proj[6] + p[2] * gx.proj[10] + p[3] * gx.proj[14]) >> 12);
+        vt->Position[3] = (s32)((p[0] * gx.proj[3] + p[1] * gx.proj[7] + p[2] * gx.proj[11] + p[3] * gx.proj[15]) >> 12);
+    }
+}
+
 void pc_gpu3d_set_wide(int width)
 {
     if (width <= 256) {
@@ -727,6 +866,11 @@ static void submit_polygon(void)
     v0 = &gx.temp_vtx[0];
     v1 = &gx.temp_vtx[1];
     v2 = &gx.temp_vtx[2];
+
+    /* Separate triangles and quads only: a strip's polygons share vertices,
+     * and moving one polygon's would move its neighbour's. */
+    if (sStandCards && gx.polygon_mode <= 1)
+        stand_card(nverts);
 
     /* The caster: the polygon whole, before the facing test drops a back
      * face and the clipper cuts or drops it -- a shadow is cast by the
@@ -1651,6 +1795,11 @@ static void execute_command(u32 cmd, const u32 *params)
         gx.num_consecutive_polygons = 0;
         gx.last_strip_polygon = NULL;
         gx.cur_polygon_attr = gx.polygon_attr;
+        /* Both faces, when a camera the scene was never authored for asks
+         * (pc_gpu3d_two_sided). Not a shadow volume's: its two passes are
+         * the culling. */
+        if (sTwoSided && (gx.cur_polygon_attr & 0x30) != 0x30)
+            gx.cur_polygon_attr |= (1u << 6) | (1u << 7);
         break;
 
     case 0x41:  /* END_VTXS -- no effect on hardware either */

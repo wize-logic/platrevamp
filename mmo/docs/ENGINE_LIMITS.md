@@ -1011,8 +1011,20 @@ sequence id changes. A mixer a player can set is **music and sfx 0–100**
 (default 100) on those players, composed with ducking, via
 `platrevamp_mixer.c` and `PLATREVAMP_MUSIC` / `PLATREVAMP_SFX`.
 
+**The one exception (owner, 2026-10-05): the development build's Quake
+mode.** The owner asked for that joke mode to be completely Quake, its
+sounds and soundtrack included, so `platrevamp_quake_sound.c` (with its Ogg
+decoder in `platrevamp_quake_vorbis.c`) mixes Quake's effects and music out of
+the tester's own install on the host, laid over the console's mix as it
+enters the ring (`pc_audio_set_overlay`). It runs only while that mode is on,
+in a development build, offline, and its music mutes FIELD/BGM/ME through the
+mixer's own scale while it plays. The game's sound is still the engine's
+sequence mixer and nothing else; the exception is those two files and is not
+a precedent for anything outside them.
+
 `tests/sound_test.sh` is the check: it re-reads those bounds, refuses a
-foreign player, and runs the audio lab at default, music=0 and sfx=0.
+foreign player anywhere but those two files, and runs the audio lab at
+default, music=0 and sfx=0.
 
 **What would reopen it:** the SPU no longer 16 channels, the archive no
 longer 8 players / 1013 named sequences, pan no longer 0–127, a second

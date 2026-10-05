@@ -8,8 +8,8 @@
 +/* platrevamp: 1008 is engine page 7 with PC_VIEW_WIDE_MAX raised below and
 + * the kept-3D block appended (hd3d_*); a vanilla 7 page has smaller pixel
 + * arrays and must be refused on sight, and a 1007 reader would miss the
-+ * block. */
-+#define PC_VIEW_VERSION 1008u
++ * block. 1009 appends the keyboard-and-mouse block after it. */
++#define PC_VIEW_VERSION 1009u
  
  /*
   * The audio ring — diamond's design, whole (see that tree's pc_view.h for
@@ -25,7 +25,7 @@
  
  /*
   * Internal resolution. The 3D layer can be rasterized at this many times the
-@@ -211,6 +218,35 @@
+@@ -211,6 +218,49 @@
      volatile uint32_t audio_rate;
      volatile uint32_t audio_head;           /* stereo frames ever written */
      uint32_t audio[PC_VIEW_AUDIO_FRAMES];   /* left in the low half       */
@@ -58,6 +58,20 @@
 +    uint32_t hd3d_st[PC_VIEW_H * PC_VIEW_W / 4];
 +    uint32_t hd3d_bl[PC_VIEW_H * 4];
 +    uint32_t hd3d_ofs[PC_VIEW_H];
++
++    /*
++     * platrevamp: THE KEYBOARD AND MOUSE PAST THE PAD, for the client's
++     * development first-person mods. out_fps is the game's: what it wants of
++     * the window (the client's PLATREVAMP_VIEW_FPS_*). The rest is the window's,
++     * written every frame while asked: the key and button levels
++     * (PLATREVAMP_VIEW_FK_*), and the pointer's relative motion and the wheel as
++     * running totals. pc/src/pc_input.c is where the game reads them.
++     */
++    volatile uint32_t out_fps;
++    volatile uint32_t in_fps_keys;
++    volatile int32_t in_fps_dx;
++    volatile int32_t in_fps_dy;
++    volatile int32_t in_fps_wheel;
  };
  
  /*

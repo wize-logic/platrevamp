@@ -10,7 +10,30 @@
  #include "pc_workers.h"
  
  #include <errno.h>
-@@ -109,6 +111,8 @@
+@@ -61,12 +63,22 @@
+ 
+ extern void pc_input_live(unsigned keys, int touch_on,
+                           unsigned x, unsigned y);
++/* platrevamp: the keyboard and mouse past the pad (pc/src/pc_input.c). */
++extern void pc_input_fps_live(uint32_t keys, uint32_t buttons, int32_t totX, int32_t totY, int32_t totWheel);
+ extern unsigned pc_audio_read(int16_t *dst, unsigned frames);
+ extern void pc_audio_set_sink(void (*sink)(void));
+ extern uint32_t pc_spu_rate(void);
+ 
+ static struct pc_view_shm *view_map;
+ 
++/* platrevamp: what the game wants of the window's keyboard and mouse (the
++ * client's PLATREVAMP_VIEW_FPS_*); a run with no page keeps nothing. */
++void pc_view_fps_want(unsigned flags)
++{
++    if (view_map != NULL)
++        view_map->out_fps = flags;
++}
++
+ /* Is that process still running? The two spellings of one question. */
+ static int pc_view_pid_alive(unsigned pid)
+ {
+@@ -109,6 +121,8 @@
  static int view_wide_debug;         /* PC_WIDE_DEBUG: report the gate     */
  static int view_wide_w;             /* the width in force: 0 = native    */
  static int view_hd_s = 1;           /* internal resolution: 1..HD_MAX    */
@@ -19,7 +42,7 @@
  
  static void view_apply_width(int w)
  {
-@@ -127,11 +131,14 @@
+@@ -127,11 +141,14 @@
  }
  
  /*
@@ -38,7 +61,7 @@
  {
      view_hd_s = (scale >= 2 && scale <= (int)PC_VIEW_HD_MAX) ? scale : 1;
      pc_gpu3d_set_hd(view_hd_s);
-@@ -142,6 +149,354 @@
+@@ -142,6 +159,354 @@
      pc_gpu2d_set_hd(view_hd_s);
  }
  
@@ -393,7 +416,7 @@
  void pc_view_set_aspect(int width)
  {
      view_aspect_mode = width;
-@@ -388,11 +743,276 @@
+@@ -388,11 +753,276 @@
  static uint32_t view_hd_buf[2][PC_VIEW_FRAME_WORDS];
  
  /*
@@ -671,7 +694,7 @@
   * shared state that holds still for the frame, and the 3D rows are fetched
   * through the re-entrant spelling into a per-thread scratch. The one order
   * dependency is the render itself, which the first fetch triggers -- so one
-@@ -403,6 +1023,7 @@
+@@ -403,6 +1033,7 @@
      uint16_t mb;
      int live;
      int smooth;                 /* PC_VIEW_2D=smooth */
@@ -679,7 +702,7 @@
  };
  
  static volatile int32_t hd_cursor;
-@@ -495,8 +1116,8 @@
+@@ -495,8 +1126,8 @@
          const uint32_t *n1 = &view_wide_buf[1][y * pw];
  
          for (sy = 0; sy < s; sy++) {
@@ -690,7 +713,7 @@
              const uint32_t *hd = NULL;
              int hdw = 0, hds = 1;
  
-@@ -568,6 +1189,8 @@
+@@ -568,6 +1199,8 @@
      J.hw = pw * s;
      J.margin = (pw - PC_VIEW_W) / 2u;
      J.mb = *(volatile uint16_t *)0x0400006Cu;
@@ -699,7 +722,7 @@
      J.smooth = view_2d_smooth();
      J.live = (powcnt & 1u) != 0
               && ((dispcnt >> 16) & 3u) == 1u
-@@ -628,7 +1251,7 @@
+@@ -628,7 +1261,7 @@
              y1 = y0 + VIEW_DIGEST_BAND;
              if (y1 > PC_VIEW_H) y1 = PC_VIEW_H;
              view_band_digest[p][b] =
@@ -708,7 +731,7 @@
                             (size_t)(y1 - y0) * s * hw);
          }
      }
-@@ -899,6 +1522,16 @@
+@@ -899,6 +1532,16 @@
              name[0] == '/' ? name + 1 : name,
              " (run build/pc/pcview to watch)");
  #endif
@@ -725,7 +748,7 @@
      return 0;
  }
  
-@@ -987,17 +1620,30 @@
+@@ -987,17 +1630,30 @@
  
  static void view_publish_frame(uint64_t frame)
  {
@@ -759,7 +782,7 @@
              view_compose_hd(pw, (uint32_t)view_hd_s);
              if (view_digest_on()) {
                  view_digest_compose(pw * (uint32_t)view_hd_s,
-@@ -1010,16 +1656,48 @@
+@@ -1010,16 +1666,48 @@
      view_map->seq++;                    /* odd: writer busy */
      __sync_synchronize();
  
@@ -812,7 +835,7 @@
              view_digest_page(frame, pw * (uint32_t)view_hd_s,
                               (uint32_t)view_hd_s);
          }
-@@ -1053,6 +1731,25 @@
+@@ -1053,6 +1741,25 @@
      __sync_synchronize();
      view_map->seq++;                    /* even: stable */
      PC_BENCH_END(PC_BENCH_PUBLISH, bench_t);
@@ -838,7 +861,7 @@
  }
  
  /*
-@@ -1128,6 +1825,28 @@
+@@ -1128,6 +1835,28 @@
          return;
      }
  
@@ -867,7 +890,20 @@
      /* Taken every frame, not only when traced: the pacer's skip decides on
       * the publish cost below, and a decision may not depend on whether a
       * diagnostic was asked for. */
-@@ -1178,6 +1897,17 @@
+@@ -1149,6 +1878,12 @@
+                       view_map->in_touch_x,
+                       view_map->in_touch_y);
+     }
++    /* platrevamp: and the keyboard and mouse past the pad, while the game has
++     * asked for them and a window is there to answer. */
++    if (view_map->in_seq != 0 && view_map->out_fps != 0) {
++        pc_input_fps_live(view_map->in_fps_keys & 0xFFFFFFu, view_map->in_fps_keys >> 24,
++                          view_map->in_fps_dx, view_map->in_fps_dy, view_map->in_fps_wheel);
++    }
+ 
+     /* The window's shape, sampled here for the same reason and applied to
+      * the frame after this one. */
+@@ -1178,6 +1913,17 @@
          /* What dropping a picture would save, from the last frame that drew
           * one -- see where the skip is decided. */
          static unsigned long long picture_ns, render_mark;
@@ -885,7 +921,7 @@
  
          if (pace < 0) {
              const char *env = getenv("PC_PACE");
-@@ -1203,19 +1933,202 @@
+@@ -1203,19 +1949,202 @@
          }
  
          if (pace && !turbo_held) {
@@ -1091,7 +1127,7 @@
  
                  /* The period that just ended, split. Taken here because
                   * everything but the sleep has happened by now, and the
-@@ -1302,9 +2215,30 @@
+@@ -1302,9 +2231,30 @@
                      }
                  }
  
@@ -1125,7 +1161,7 @@
                      /* Relative sleep rather than TIMER_ABSTIME: mingw's
                       * winpthreads has nanosleep but not clock_nanosleep.
                       *
-@@ -1318,8 +2252,8 @@
+@@ -1318,8 +2268,8 @@
                       * and the waitable timer that answers it. The `slip`
                       * column below is what that measurement looks like from
                       * in here, so it cannot go unnoticed a third time. */
@@ -1136,7 +1172,7 @@
                      view_sleep(&rem);
                  }
  
-@@ -1398,7 +2332,10 @@
+@@ -1398,7 +2348,10 @@
                   * fault of their own, and those were being skipped too.
                   *
                   * So the picture has to be a real part of why the frame went
@@ -1148,7 +1184,7 @@
                   * cannot afford --hd3d 4 is over by a few milliseconds with
                   * fifteen of rasterize behind it and still skips, which is
                   * the case this was built for.
-@@ -1406,8 +2343,8 @@
+@@ -1406,8 +2359,8 @@
                  if (view_hd_s > 1) {
                      static unsigned run;
  
@@ -1159,7 +1195,7 @@
                          run++;
                          skipped++;
                          view_skip_next = 1;
-@@ -1417,6 +2354,14 @@
+@@ -1417,6 +2370,14 @@
                      }
                  }
  
@@ -1174,7 +1210,7 @@
                  /*
                   * A HIGHER INTERNAL RESOLUTION THAN THE MACHINE CAN HOLD IS
                   * THE ONE WAY THIS SETTING FAILS SILENTLY, so it says so.
-@@ -1459,6 +2404,16 @@
+@@ -1459,6 +2420,16 @@
                                              " %u pictures skipped)\n",
                                      dt > 0.0 ? since / dt : 0.0, dt,
                                      late, paced ? paced : since, skipped);
@@ -1191,7 +1227,7 @@
                              fprintf(stderr, "pc-pace:   every frame  work"
                                              " %.2f (max %.2f)  publish %.2f"
                                              " (max %.2f)  slip %.2f (max"
-@@ -1547,7 +2502,8 @@
+@@ -1547,7 +2518,8 @@
                                  view_hd_s, paced, late, skipped,
                                  view_hd_s - 1);
                      }

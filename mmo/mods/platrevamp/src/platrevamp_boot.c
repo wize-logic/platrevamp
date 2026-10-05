@@ -6054,6 +6054,16 @@ static int map_objects_free(FieldSystem *fs)
 
 static int g_peer_follow_gfx[PLATREVAMP_ENTITY_NETID_CEIL];   /* 0 = none seated */
 
+/* The tiles a peer has left that its follower has not walked onto yet, oldest
+ * first. A peer who walks steadily sends a step every walk's length, so one
+ * arriving a frame before the follower's walk ends is the ordinary case, not a
+ * burst -- and a running peer does it every step. */
+#define PEER_FOLLOW_TRAIL 4
+static struct {
+    int x[PEER_FOLLOW_TRAIL], z[PEER_FOLLOW_TRAIL], speed[PEER_FOLLOW_TRAIL];
+    int n;
+} g_peer_follow_trail[PLATREVAMP_ENTITY_NETID_CEIL];
+
 static MapObject *peer_follower(FieldSystem *fs, int slot)
 {
     return MapObjMan_LocalMapObjByIndex(fs->mapObjMan,
@@ -6078,6 +6088,7 @@ static void peer_follower_drop(FieldSystem *fs, int slot)
     if (obj != NULL)
         MapObject_Delete(obj);
     g_peer_follow_gfx[slot] = 0;
+    g_peer_follow_trail[slot].n = 0;
 }
 
 /* Seat, or re-seat, the Pokemon behind one peer, on the tile the peer is
@@ -6143,14 +6154,10 @@ static void peer_follower_seat(FieldSystem *fs, int slot, int x, int z,
  * peer's. A follower that is somehow not next to that tile is set down on it
  * rather than walked, because a walk action only ever crosses one tile and a
  * peer who ran, warped or was corrected leaves a gap no single step closes. */
-static void peer_follower_step(FieldSystem *fs, int slot, int was_x, int was_z,
-                               int speed)
+static void peer_follower_walk(MapObject *obj, int was_x, int was_z, int speed)
 {
-    MapObject *obj = peer_follower(fs, slot);
     int fx, fz, dx, dz, dir, action;
 
-    if (obj == NULL)
-        return;
     fx = MapObject_GetX(obj);
     fz = MapObject_GetZ(obj);
     dx = was_x - fx;
@@ -6190,11 +6197,87 @@ static void peer_follower_step(FieldSystem *fs, int slot, int was_x, int was_z,
     LocalMapObj_SetAnimationCode(obj, (enum MovementAction)action);
 }
 
+/* WAIT FOR THE LAST STEP TO LAND. LocalMapObj_SetAnimationCode starts a new
+ * action wherever the object is: the tile it was walking to is already its
+ * tile, but the drawn position is part of the way there and the new walk sets
+ * off from THAT point. Every early step left the follower a little further
+ * behind its own tile, until it was drawn between rows and a beat off its
+ * trainer -- which is what a crowd of them looked like. So a step only lays
+ * the tile the peer left on the follower's trail, and peer_followers_pump
+ * walks the trail one tile at a time, each the frame the last walk ended.
+ * Two or more tiles behind, it runs to catch up; a trail longer than this
+ * holds (a burst after a stall) is closed by setting it down on the newest. */
+static void peer_follower_step(FieldSystem *fs, int slot, int was_x, int was_z,
+                               int speed)
+{
+    int n;
+
+    (void)fs;
+    n = g_peer_follow_trail[slot].n;
+    if (n == PEER_FOLLOW_TRAIL) {
+        memmove(&g_peer_follow_trail[slot].x[0], &g_peer_follow_trail[slot].x[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        memmove(&g_peer_follow_trail[slot].z[0], &g_peer_follow_trail[slot].z[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        memmove(&g_peer_follow_trail[slot].speed[0], &g_peer_follow_trail[slot].speed[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        n--;
+    }
+    g_peer_follow_trail[slot].x[n] = was_x;
+    g_peer_follow_trail[slot].z[n] = was_z;
+    g_peer_follow_trail[slot].speed[n] = speed;
+    g_peer_follow_trail[slot].n = n + 1;
+}
+
+/* Each follower's next tile off its trail, the frame its walk has ended. */
+static void peer_followers_pump(FieldSystem *fs)
+{
+    int i;
+
+    if (fs == NULL || fs->mapObjMan == NULL)
+        return;
+    for (i = 0; i < PLATREVAMP_ENTITY_NETID_CEIL; i++) {
+        MapObject *obj;
+        int x, z, speed, n;
+
+        n = g_peer_follow_trail[i].n;
+        if (n == 0)
+            continue;
+        obj = peer_follower(fs, i);
+        if (obj == NULL) {
+            g_peer_follow_trail[i].n = 0;
+            continue;
+        }
+        if (!LocalMapObj_CheckAnimationFinished(obj))
+            continue;
+        if (n == PEER_FOLLOW_TRAIL) {
+            /* Too far behind to walk it: on to the newest, and the trail starts over. */
+            x = g_peer_follow_trail[i].x[n - 1];
+            z = g_peer_follow_trail[i].z[n - 1];
+            g_peer_follow_trail[i].n = 0;
+            MapObject_SetPosDirFromCoords(obj, x, 0, z, MapObject_GetFacingDir(obj));
+            continue;
+        }
+        x = g_peer_follow_trail[i].x[0];
+        z = g_peer_follow_trail[i].z[0];
+        speed = n > 1 ? PLATREVAMP_ENTITY_SPEED_RUN : g_peer_follow_trail[i].speed[0];
+        memmove(&g_peer_follow_trail[i].x[0], &g_peer_follow_trail[i].x[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        memmove(&g_peer_follow_trail[i].z[0], &g_peer_follow_trail[i].z[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        memmove(&g_peer_follow_trail[i].speed[0], &g_peer_follow_trail[i].speed[1],
+                sizeof(int) * (PEER_FOLLOW_TRAIL - 1));
+        g_peer_follow_trail[i].n = n - 1;
+        peer_follower_walk(obj, x, z, speed);
+    }
+}
+
 /* Every peer's follower forgotten, for a map change or a session that ended.
  * The objects go with the table; only the bookkeeping is ours to clear. */
 static void peer_followers_forget(void)
 {
     memset(g_peer_follow_gfx, 0, sizeof g_peer_follow_gfx);
+    memset(g_peer_follow_trail, 0, sizeof g_peer_follow_trail);
 }
 
 static int body_admit(FieldSystem *fs, int slot, int gfx);
@@ -8155,6 +8238,7 @@ static void mod_frame_body(void)
     platrevamp_poly_overflow_tick();
     play_script_move(fs);
     catch_up_peers(fs);
+    peer_followers_pump(fs);
     body_swap_pump(fs);
 
     if (g_fake_entity)

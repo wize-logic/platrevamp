@@ -46,7 +46,7 @@ constructor(
    * an unnamed peer can make this process carry, and closes one that never speaks.
    */
   private val connectionGuard =
-      ConnectionLimits().let {
+      ConnectionLimits(maxPerAddress = config.maxConnectionsPerAddress).let {
         ConnectionGuard(it.maxTotal, it.maxPerAddress, it.handshakeTimeoutSeconds)
       }
 

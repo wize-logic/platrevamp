@@ -186,14 +186,14 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 57 keys, eleven of them retired and four the handheld's own,
+`launcher.cfg`, 58 keys, eleven of them retired and four the handheld's own,
 all fifteen read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
 `user`, `rom`, `rom-hg`, `rom-bw`, `rom-xy`, `battle3d`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `hd3d-dynamic`, `pace`, `field-hz`, `light`, `lamps`,
 `water`, `grade`, `clouds`, `textures`, `haze`, `outlines`, `view-depth`, `view-2d`, `layout`,
-`filter`, `fit`, `fullscreen`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
+`filter`, `fit`, `fullscreen`, `dev-mods`, `audio`, `discord`, `music`, `sfx`, `sound`, `soundtrack`,
 `soundfont`, `button-mode`, `mods`, `mods-dir`, `theme`, `bind`,
 `ui-scale`, `touch`, `touch-alpha`, `touch-size`. The `feed` rows are the update
 inventory: the directory of signed documents, the public key they verify
@@ -202,7 +202,13 @@ them (and stale files) from first, and `feed-ca`, a PEM file of certificates
 trusted beside the compiled-in roots for an https channel under a private
 authority. A release compiles the first three in and a player sets none of
 them; each row overrides its compiled half for a tester -- all of it in
-FEED.md.
+FEED.md. `dev-mods` (0 or 1, default 0, Graphics > "Developer
+mods" in a development build only) is the gate on the development
+first-person, free-movement and Quake mods: on, the front door passes
+PLATREVAMP_DEV_MODS=1 and PLATREVAMP_DEBUG_MENU=1, so SELECT opens the debug
+menu with its Mods row; off, nothing --
+not the menu, not PLATREVAMP_MOVE3D / FIRSTPERSON / QUAKE -- turns one on. A
+release build ignores the row.
 
 `fit` defaults to integer: the picture at whole multiples, every DS pixel
 the same size (the panel's Scaling row; aspect and stretch are the others).
