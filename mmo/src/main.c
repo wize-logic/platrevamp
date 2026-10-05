@@ -6185,6 +6185,7 @@ static int drive_script(const platrevamp_config *cfg, const platrevamp_script *s
     st.c = c;
 
     int rc = 0;
+    int mark = -1, passes = 0; /* repeat resumes after `mark`; -1 is the top */
     for (int i = 0; i < scr->count && rc == 0; i++) {
         const platrevamp_script_action *a = &scr->act[i];
 
@@ -6210,17 +6211,53 @@ static int drive_script(const platrevamp_config *cfg, const platrevamp_script *s
             break;
 
         case PLATREVAMP_SCRIPT_MOVE:
-            printf("[%d] move %s from (%d, %d)\n", a->line, SDIR_NAME[a->arg & 3],
-                   st.px, st.pz);
+        case PLATREVAMP_SCRIPT_RUN:
+            printf("[%d] %s %s from (%d, %d)\n", a->line,
+                   a->op == PLATREVAMP_SCRIPT_RUN ? "run" : "move",
+                   SDIR_NAME[a->arg & 3], st.px, st.pz);
             if (!st.have_tile) {
                 fprintf(stderr, "error: move before the player tile is known "
                         "(await in_game first)\n");
                 rc = 1;
-            } else if (platrevamp_client_send_move(c, st.px, st.pz, a->arg, 0) != 0) {
+            } else if (platrevamp_client_send_move(c, st.px, st.pz, a->arg,
+                                                a->op == PLATREVAMP_SCRIPT_RUN) != 0) {
                 fprintf(stderr, "error: move send failed (not in game?)\n");
                 rc = 1;
             } else {
                 script_step_tile(&st, a->arg);
+            }
+            break;
+
+        case PLATREVAMP_SCRIPT_SLEEP: {
+            /* Wall clock, not frames: a frame here is a pump plus 2 ms, so a
+             * count of them is no measure of time the far side can see. */
+            struct timeval t0, now;
+            gettimeofday(&t0, NULL);
+            for (;;) {
+                platrevamp_client_pump(c);
+                st.seen = 0;
+                script_drain(&st);
+                if (st.terminal) { rc = 1; break; }
+                gettimeofday(&now, NULL);
+                if ((now.tv_sec - t0.tv_sec) * 1000L + (now.tv_usec - t0.tv_usec) / 1000L
+                    >= a->arg)
+                    break;
+                usleep(2000);
+            }
+            break;
+        }
+
+        case PLATREVAMP_SCRIPT_MARK:
+            mark = i;
+            break;
+
+        case PLATREVAMP_SCRIPT_REPEAT:
+            /* One level: the latest mark, or the top. A count of 0 runs until
+             * the session ends; otherwise .arg more passes, then on. */
+            if (a->arg == 0 || ++passes <= a->arg) {
+                i = mark;
+            } else {
+                passes = 0;
             }
             break;
 

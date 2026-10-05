@@ -8,6 +8,10 @@
  *   await-event warp        # pump until an event of that kind is polled
  *   frames 120              # pump N frames, to let a burst settle
  *   move north              # send one server-validated step (north/south/west/east)
+ *   run east                # the same step, sent as a run
+ *   sleep 250               # pump for that many milliseconds of wall clock
+ *   mark                    # where the next repeat jumps back to
+ *   repeat 3                # run mark..repeat 3 more times (0 = until the session ends)
  *   chat /testbattle        # send a chat line (the rest of the line, verbatim)
  *   disconnect              # tear the session down
  *
@@ -98,6 +102,10 @@ const char *platrevamp_script_op_name(platrevamp_script_op op)
     case PLATREVAMP_SCRIPT_MOVE:         return "move";
     case PLATREVAMP_SCRIPT_CHAT:         return "chat";
     case PLATREVAMP_SCRIPT_DISCONNECT:   return "disconnect";
+    case PLATREVAMP_SCRIPT_RUN:          return "run";
+    case PLATREVAMP_SCRIPT_SLEEP:        return "sleep";
+    case PLATREVAMP_SCRIPT_MARK:         return "mark";
+    case PLATREVAMP_SCRIPT_REPEAT:       return "repeat";
     }
     return "?";
 }
@@ -206,12 +214,29 @@ int platrevamp_script_parse(const char *text, size_t len, platrevamp_script *out
             }
             a->op = PLATREVAMP_SCRIPT_FRAMES;
             a->arg = (int)v;
-        } else if (strcmp(verb, "move") == 0) {
-            if (!have_rest) { fail(err, err_sz, lineno, "move needs a direction"); return -1; }
+        } else if (strcmp(verb, "move") == 0 || strcmp(verb, "run") == 0) {
+            if (!have_rest) { fail(err, err_sz, lineno, "a step needs a direction"); return -1; }
             int v = LOOKUP(kDir, rest);
             if (v < 0) { fail(err, err_sz, lineno, "unknown direction"); return -1; }
-            a->op = PLATREVAMP_SCRIPT_MOVE;
+            a->op = verb[0] == 'm' ? PLATREVAMP_SCRIPT_MOVE : PLATREVAMP_SCRIPT_RUN;
             a->arg = v;
+        } else if (strcmp(verb, "sleep") == 0 || strcmp(verb, "repeat") == 0) {
+            int is_sleep = verb[0] == 's';
+            if (!have_rest) {
+                fail(err, err_sz, lineno, is_sleep ? "sleep needs milliseconds" : "repeat needs a count");
+                return -1;
+            }
+            char *end = NULL;
+            long v = strtol(rest, &end, 10);
+            if (end == rest || *end != '\0' || v < (is_sleep ? 1 : 0) || v > 3600000) {
+                fail(err, err_sz, lineno, is_sleep ? "sleep needs a positive count of milliseconds"
+                                                   : "repeat needs a count of 0 or more");
+                return -1;
+            }
+            a->op = is_sleep ? PLATREVAMP_SCRIPT_SLEEP : PLATREVAMP_SCRIPT_REPEAT;
+            a->arg = (int)v;
+        } else if (strcmp(verb, "mark") == 0) {
+            a->op = PLATREVAMP_SCRIPT_MARK;
         } else if (strcmp(verb, "chat") == 0) {
             if (!have_rest) { fail(err, err_sz, lineno, "chat needs a message"); return -1; }
             if (strlen(rest) >= sizeof a->text) {

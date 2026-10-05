@@ -287,7 +287,17 @@ this is a town seen from above and a low sun laid every building's shadow
 across the street: a wall's shadow is most of the wall's height at six and a
 third at noon. Every polygon the game submits casts, on screen or just off it,
 and a person's sprite casts standing up and facing the sun; the shadow falls
-only on an outdoor map, never in a room, a cave, a battle or on the title.
+only on a map under the sky, never in a room, a cave, a battle or on the
+title. On the desktop the shadow is crisp where it meets what casts it and
+softer the further it falls -- a person's shadow sharp at the feet and soft
+at the head (PC_GPU3D_SOFTSHADOW; on by default on the desktop, off on
+Android, where the 3 by 3 window stays for the fill rate). From late afternoon to
+dawn, people catch a rim of the sun's or a nearby lamp's light on the side
+facing it and fall a little darker on the far side (PC_GPU3D_RIM, on with
+lighting; 0 turns it off). Under the sky is the map's battle background, not only its type, so
+the three lakes, Eterna Forest, Floaroma Meadow, Sendoff Spring, Spear Pillar
+and Newmoon/Fullmoon have the sun, its shadows and the clouds like any route
+(pc/src/pc_field_sky.c, the same table the grade reads).
 (The game's own lights are a headlight and the SDK's defaults at every hour,
 so the sun is the port's; PC_GPU3D_SUN fixes one.) Since 2026-09-14 the sun
 also lights: outdoors every pixel is the DS's colour times ambient plus sun
@@ -345,7 +355,28 @@ The names are a built-in table read off the picture in every Sinnoh town
 (the game draws a bulb or a lit window as bright by night as by day, and
 the port's survey tool stood in each town and measured it); PC_LAMPS_TRACE=2
 lists a map's material names and a PC_LAMPS file adds tokens for one the
-survey did not see, PC_GPU3D_LAMPS=0 turns the pools off. PC_LAMPS_TRACE on
+survey did not see, PC_GPU3D_LAMPS=0 turns the pools off. A lit lamp also
+glows: a soft halo of its own colour round the bulb or the window, at the
+weight its pool has, so it comes up at dusk, goes out by day, and is hidden
+by a roof that hides the lamp (PC_GPU3D_GLOW, on with the lamps; 0 turns
+the halo alone off, a number up to 4 sets its strength). The game's own
+weather also lies on the ground under the sky: in rain every surface is
+wetter and darker, the flat pools in puddles that take the sky's colour and
+drops ring them and the water; in snow what faces up whitens; a sandstorm
+tints the land; and in rain and snow the clouds close in. It follows the
+field's weather id, so a clear map never has any of it (PC_GPU3D_WEATHER,
+on with lighting; 0 turns it off). The wind the clouds drift on moves the
+trees: a crown leans down the wind and back, about a sixth of a tile at
+its top while its foot and its baked shadow stay put, in gusts that run
+across the map, and tall grass ripples a texel at a time as each gust
+passes (PC_GPU3D_WIND, on with lighting; 0 keeps them still).
+The water foams: a pale line breathes in and out along every shore and
+cliff foot with a broken trail behind it, and where the ground lies close
+under the surface the sun throws moving lines of light on it (PC_GPU3D_FOAM,
+on with the water; 0 turns both off). Lake Acuity's lake, the cave and
+x-variant puddles and the plain water materials are now water too, so they
+have the glint, the sky and the shore as well.
+PC_LAMPS_TRACE on
 its own reports, every 300 of the game's frames, how many lamps the frame
 found, how many reached the screen, how many were held alight after the
 game stopped submitting them, how many the table gained and lost, how many

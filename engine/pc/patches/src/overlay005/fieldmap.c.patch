@@ -1,37 +1,39 @@
 --- a/src/overlay005/fieldmap.c
 +++ b/src/overlay005/fieldmap.c
-@@ -1,5 +1,11 @@
+@@ -1,5 +1,12 @@
  #include "overlay005/fieldmap.h"
  
 +#include "pc_field_tex.h"
 +
-+/* pc port: a producer's sun shadow (pc/src/pc_gpu3d_gl.c) falls on an outdoor
-+ * map and on nothing else; the field says which is up (pc/hw/pc_gpu3d.c). */
++/* pc port: the sun reaches a map under the sky (pc/src/pc_field_sky.c). */
++extern int pc_field_sunlit(int mapHeaderID);
 +extern void pc_gpu3d_scene(int sunlit);
++extern void pc_gpu3d_weather(int weather);
 +
  #include <nitro.h>
  #include <string.h>
  
-@@ -193,7 +199,10 @@
+@@ -193,7 +200,10 @@
  
          VramTransfer_New(128, HEAP_ID_FIELD1);
          BillboardLists_Create(4, HEAP_ID_FIELD1);
 +        /* The field's own texture VRAM size, taken once by Easy3D_Init. */
 +        pc_field_tex_arm_easy3d();
          Easy3D_Init(HEAP_ID_FIELD1);
-+        pc_gpu3d_scene(MapHeader_IsOutdoors(fieldSystem->location->mapHeaderID));
++        pc_gpu3d_scene(pc_field_sunlit(fieldSystem->location->mapHeaderID));
  
          ov5_021D15B4();
          ov5_021D154C();
-@@ -334,6 +343,7 @@
+@@ -334,6 +344,8 @@
              ov5_021D15E8();
              BillboardLists_Delete();
              VramTransfer_Free();
 +            pc_gpu3d_scene(0);
++            pc_gpu3d_weather(0);
              Easy3D_Shutdown();
              ov5_021D1AE4(fieldSystem->unk_04->unk_04);
              SetVBlankCallback(NULL, NULL);
-@@ -474,14 +484,21 @@
+@@ -474,14 +486,24 @@
          sub_020559DC(fieldSystem);
      }
  
@@ -42,6 +44,9 @@
 +
      AreaLightManager_UpdateActiveTemplate(fieldSystem->areaLightMan);
 -    Signpost_DoCurrentCommand(fieldSystem);
++    /* pc port: what the weather does to the ground follows the game's own
++     * weather, every frame, so a script's change of it is seen at once. */
++    pc_gpu3d_weather(FieldOverworldState_GetWeather(SaveData_GetFieldOverworldState(fieldSystem->saveData)));
 +    if (pcCounts) {
 +        Signpost_DoCurrentCommand(fieldSystem);
 +    }
@@ -56,7 +61,7 @@
          MapPropAnimationManager_AdvanceAnimations(fieldSystem->mapPropAnimMan);
      }
  
-@@ -523,7 +540,10 @@
+@@ -523,7 +545,10 @@
          GX_VRAM_OBJEXTPLTT_NONE,
          GX_VRAM_SUB_OBJ_16_I,
          GX_VRAM_SUB_OBJEXTPLTT_NONE,
@@ -68,7 +73,7 @@
          GX_VRAM_TEXPLTT_0123_E
      };
  
-@@ -841,7 +861,8 @@
+@@ -841,7 +866,8 @@
              v2 = 5;
          }
  

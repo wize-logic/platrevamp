@@ -2378,6 +2378,18 @@ int pc_gpu3d_scene_sunlit(void)
     return scene_sunlit;
 }
 
+static int scene_weather;
+
+void pc_gpu3d_weather(int weather)
+{
+    scene_weather = weather;
+}
+
+int pc_gpu3d_scene_weather(void)
+{
+    return scene_weather;
+}
+
 /* Outside gx for the same reason as the scene: the host says it once a
  * frame and a reset between must not lose it. Taken at the swap. */
 static float grade_now[4], grade_render[4];

@@ -320,7 +320,7 @@ constructor(
         ChatMessagePacket(
             ChatType.GAME_NOTIFICATIONS,
             Language.EN,
-            "Welcome to PlatRevamp!",
+            "Welcome to Platinum Online!",
             "",
         ))
 

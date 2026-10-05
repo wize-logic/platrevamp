@@ -149,7 +149,7 @@ cat > "$DEST/download.html" <<HTML
 <body>
 <div class="sky" aria-hidden="true"><div></div><div></div><div></div></div>
 <header class="bar">
-  <a class="brand" href="/"><span class="mark"></span>Pokemon Platinum Online</a>
+  <a class="brand" href="/"><span class="mark"></span>Platinum Online</a>
   <nav>
     <a href="/">Home</a>
     <a href="/news.html">News</a>
@@ -186,11 +186,11 @@ $sums  </details>
       <h2>Play offline, or online, or both</h2>
       <p>Pick <strong>Play offline</strong> and the whole game is yours with no
       account and nothing else running. Sign in whenever you like and bring that
-      save with you &mdash; party, boxes, badges, Pokedex, key items and money all
+      save with you &mdash; party, boxes, badges, dex, key items and money all
       come across, and you can take a session back out again.</p>
       <p>Consumables, TMs, mail, Frontier points and Underground
       goods stay behind. Anything that arrives from an offline save is marked: it
-      plays and battles like any other Pokemon, but it cannot be traded, listed on
+      plays and battles like anything else you caught, but it cannot be traded, listed on
       the GTL, or entered in a ranked queue, so the market runs on what was earned
       on the server's own dice.</p>
     </div>

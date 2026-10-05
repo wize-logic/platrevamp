@@ -58,6 +58,7 @@
 #include "map_header.h"
 #include "rtc.h"
 
+#include "pc_field_sky.h"
 #include "pc_gpu3d.h"
 
 #include "../../../include/platform.h"
@@ -91,30 +92,16 @@ static int s_key = -1;          /* season * 4 + place, for the report */
 static float s_from[4], s_cur[4], s_to[4];
 static long long s_since;
 
-/* enum MapType's MAP_TYPE_UNDERGROUND. The enum lives in
- * include/data/map_headers.h, which is the header table itself and cannot be
- * included twice into one program; the Underground's battle background is
- * FOREST, so the type is the only thing that says it is under the ground. */
-#define GRADE_MAP_TYPE_UNDERGROUND 6
-
+/* The place is the engine's own table (pc/src/pc_field_sky.c), the one the
+ * field's sun reads too, so a map that has the sun has the season. */
 static enum grade_place place_of(int header)
 {
-    if (MapHeader_IsBuilding(header))
-        return PLACE_NONE;
-    if (MapHeader_GetMapType(header) == GRADE_MAP_TYPE_UNDERGROUND)
-        return PLACE_CAVE;
-    switch (MapHeader_GetBattleBG(header)) {
-    case BACKGROUND_PLAIN:
-    case BACKGROUND_WATER:
-    case BACKGROUND_CITY:
-    case BACKGROUND_FOREST:
-    case BACKGROUND_MOUNTAIN:
+    switch (pc_field_place(header)) {
+    case PC_FIELD_OPEN:
         return PLACE_OPEN;
-    case BACKGROUND_SNOW:
+    case PC_FIELD_SNOW:
         return PLACE_SNOW;
-    case BACKGROUND_CAVE_1:
-    case BACKGROUND_CAVE_2:
-    case BACKGROUND_CAVE_3:
+    case PC_FIELD_CAVE:
         return PLACE_CAVE;
     default:
         return PLACE_NONE;

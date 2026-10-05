@@ -1,6 +1,6 @@
 --- a/src/overlay005/fieldmap.c
 +++ b/src/overlay005/fieldmap.c
-@@ -184,7 +184,11 @@
+@@ -189,7 +189,11 @@
              }
          }
  
@@ -13,7 +13,7 @@
          GF_ASSERT(fieldSystem->unk_04 == NULL);
  
          fieldSystem->unk_04 = Heap_Alloc(HEAP_ID_FIELD1, sizeof(FieldSystem_sub2));
-@@ -456,6 +460,9 @@
+@@ -464,6 +468,9 @@
  
      fieldSystem->location->mapHeaderID = mapHeaderID;
  
@@ -23,7 +23,7 @@
      MapHeaderData_Load(fieldSystem, mapHeaderID);
      FieldMapChange_UpdateGameDataDistortionWorld(fieldSystem, 1);
  
-@@ -810,7 +817,9 @@
+@@ -828,7 +835,9 @@
      fieldSystem->fieldEffMan = FieldEffectManager_New(fieldSystem, FIELD_EFFECT_RENDERER_COUNT, HEAP_ID_FIELD1);
  
      {

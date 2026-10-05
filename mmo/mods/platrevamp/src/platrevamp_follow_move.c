@@ -1555,7 +1555,16 @@ BOOL platrevamp_follow_lock_all_wait(ScriptContext *ctx)
 /* sub_0205D4B4 / sub_0205D2D0: every action the player commits arms the
  * follower with that action and the tile they stand on, except a turn in
  * place and anything committed while surfing. The tile is the current one,
- * which is the source's "previous" between steps. */
+ * which is the source's "previous" between steps.
+ *
+ * A walk into a wall on foot does not arm it either: sub_0205D4B4 sets its
+ * collided flag ([sp+4]) on that path and skips ov01_02205990. This game
+ * plays the bump as a WALK_ON_SPOT action (and its hops as JUMP_ON_SPOT),
+ * so an action that never leaves the tile is held back here. Armed, the
+ * follower played its own slow step on the spot per bump, fell behind in
+ * time, and the next walk's arms landed in its one slot while it was still
+ * busy -- one arm lost per bump, a tile further behind each time, and the
+ * catch-up step aimed at a tile two away went straight through walls. */
 void platrevamp_follow_player_moved(FieldSystem *fs, MapObject *player, int action);
 
 static int g_landing_pending;   /* the surf's end: place it once the step out lands */
@@ -1567,6 +1576,9 @@ void platrevamp_follow_player_moved(FieldSystem *fs, MapObject *player, int acti
         return;
     }
     if (action >= MOVEMENT_ACTION_FACE_NORTH && action <= MOVEMENT_ACTION_FACE_EAST) {
+        return;
+    }
+    if (action >= MOVEMENT_ACTION_WALK_ON_SPOT_SLOWER_NORTH && action <= MOVEMENT_ACTION_JUMP_ON_SPOT_FAST_EAST) {
         return;
     }
     if (PlayerAvatar_GetPlayerState(fs->playerAvatar) == PLAYER_AVATAR_SURFING) {

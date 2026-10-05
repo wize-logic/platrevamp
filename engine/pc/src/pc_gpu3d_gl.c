@@ -613,6 +613,27 @@ static int gl_program_lit_up(void);
 static int ShadowPx = GL3D_SHADOW_MAX;
 static unsigned ShadowTex, ShadowFbo, ProgShadow;
 static int UShMat = -1, UShOn = -1, UShMatS = -1, UShTexel = -1;
+/*
+ * SOFTER SUN SHADOWS (PC_GPU3D_SOFTSHADOW, the desktop's; off on Android,
+ * whose fill rate keeps the 3 by 3 window). A shadow is crisp where it
+ * meets what casts it and softer the further it falls: the lit program
+ * searches the shadow map round the receiver for what stands between it
+ * and the sun, and widens its filter by how far that blocker is above it
+ * (PCSS). The search reads the map's raw depth through a sampler object
+ * with the comparison off, since the texture itself compares; a GL without
+ * sampler objects keeps the window.
+ */
+#if defined(__ANDROID__)
+static int SoftOn = 0;
+#else
+static int SoftOn = 1;
+#endif
+static unsigned SoftSampler;
+static float ShHalfW = 1.0f, ShDepthR = 1.0f;   /* the fit's x half-width, z range */
+static int UShSoft = -1;
+static void (GLCALL *p_glGenSamplers)(int, unsigned *);
+static void (GLCALL *p_glBindSampler)(unsigned, unsigned);
+static void (GLCALL *p_glSamplerParameteri)(unsigned, unsigned, int);
 
 static int shadow_px_for_hd(int hd)
 {
@@ -736,6 +757,14 @@ static int UAmb = -1, USunCol = -1, USunV = -1;
  * this many, so the ceiling itself costs nothing until it is used.
  */
 #define GL3D_LAMPS 48
+/*
+ * How strong a lit lamp is, against the colours the kinds below are given.
+ * Everything a lamp adds to the picture -- the pool on the street, the halo
+ * round the bulb, the rim on the people under it -- is carried by the colour
+ * the frame's table hands on, so this one factor scales all three together.
+ * Halved (owner, 2026-10-04): at full the towns read as floodlit by night.
+ */
+#define GL3D_LAMP_STRENGTH 0.5f
 #define GL3D_STR_(x) #x
 #define GL3D_STR(x) GL3D_STR_(x)
 static float NightW;                  /* 0 by day, 1 by night, ramps between */
@@ -748,6 +777,34 @@ static int LampFrameN, LampPerBatch;
 static int LampsSaid;
 static void gl_lights_bind(int sunlit);
 /*
+ * THE GLOW ROUND A LIT LAMP (PC_GPU3D_GLOW, on with the lamps). The pools
+ * above are the light a lamp throws on the street; this is the halo at the
+ * lamp itself -- a soft disc of its own colour round the bulb, added in the
+ * final pass. It is the frame's drawn lamps and nothing else, at the weight
+ * the pools carry, so nothing glows that the game does not light at that
+ * hour: by day a street lamp's weight is zero and so is its glow, and
+ * indoors only the always-lit kind (2) is in the list at all.
+ *
+ * WHERE ON THE SCREEN. The bulb is a point in view space; where the frame
+ * drew it is the frame's own projection, which the producer is never
+ * handed. So it is fitted from the frame's vertices, each of which carries
+ * both its view position and its clip position (exactly linear in each
+ * other), and the screen from the clip by the viewport (affine in x/w).
+ * A frame the fit does not describe to a couple of pixels draws no glow.
+ *
+ * AND WHETHER IT IS SEEN. The final pass reads the depth plane round the
+ * bulb's pixel, so a roof between the camera and a lamp hides its halo the
+ * way it hides the lamp, with the edge softened over five taps.
+ */
+static int GlowOn = 1;
+static float GlowGain = 1.0f;          /* PC_GPU3D_GLOW=G, 0..4 */
+static int GlowN, GlowRev, GlowFitBad;
+static float GlowP[GL3D_LAMPS][4];      /* grid x, y, near depth, radius px */
+static float GlowC[GL3D_LAMPS][3];
+static unsigned long long GlowFrames;
+static int UGlowN = -1, UGlowP = -1, UGlowC = -1, UGlowTap = -1;
+static int UGlowGain = -1;
+/*
  * THE WATER (PC_GPU3D_WATER). A lake or the sea is a material too (the
  * watch names it kind 4: sea, lake, puddle, a cave's dun_sea, the wfall
  * props), and the lit program gives it three things the DS's flat animated
@@ -759,6 +816,36 @@ static void gl_lights_bind(int sunlit);
  * field is one). The copy costs one blit per frame that has water.
  */
 static int WaterOn = 1;
+/*
+ * THE WEATHER ON THE GROUND (PC_GPU3D_WEATHER). The game draws its rain,
+ * snow and sand as 2D layers over the field and leaves the ground under them
+ * as it is on a clear day. This lays what that weather does onto the land,
+ * from the field's own weather id (pc_gpu3d_scene_weather), so a clear map
+ * never has any of it: rain darkens and wets every surface, pools on the
+ * flat in puddles that take the sky's colour, and rings the puddles and the
+ * water with drops; snow lies white on whatever faces up (never on water);
+ * a sandstorm tints the land the colour of the sand. In rain and snow the
+ * clouds close in. Under the sky only, and with the lit program, so vanilla
+ * and every room are untouched. Each amount eases in and out over a second
+ * or two as the game's own weather changes.
+ */
+static int WeatherOn = 1;
+static float WxAmt[3];                  /* rain, snow, sand, eased */
+static int UWx = -1, UWind = -1, UFoam = -1;
+/*
+ * THE RIM ON PEOPLE (PC_GPU3D_RIM). From late afternoon through the night a
+ * sprite picks up a thin edge of its own light on the side facing the sun
+ * (or the moon in its place) and the lamps near it, and loses as much on
+ * the far side, so a person stands off the ground without the sprite
+ * getting any brighter overall: the edge is found from the sprite's own
+ * alpha one texel either way on screen, and the rim only scales the pixel
+ * the game already lit. RimW is 0 by day, rising from 16:00 to 18:00,
+ * 1 through the night, falling from 05:00 to 07:00. Under the sky only.
+ */
+static int RimOn = 1, URim = -1;
+static float RimW;
+static int FoamOn = 1;                  /* PC_GPU3D_FOAM */
+static unsigned long long WeatherFrames;
 static unsigned WaterDepthTex, WaterFbo;
 static int FrameWater, WaterCopied;
 static int UWDep = -1, UWDepOn = -1, UWNear = -1, UWaterOn = -1;
@@ -863,6 +950,27 @@ static int HoldSlack[3];
  * view position every vertex carries is this one point. */
 static int CurFootOn;
 static float CurFoot[3];
+/*
+ * THE WIND (PC_GPU3D_WIND). A tree's crown and the tall grass (material
+ * kinds 5 and 6, pc_map_lamps.c) lean with the breeze the clouds drift on:
+ * each corner moves by its height above its own polygon's lowest corner, so
+ * a trunk's foot and a crown's join with its base never move, a crown's top
+ * moves about two and a half units and a blade's tip one and a half -- a
+ * sixth of a tile at most, and the foot that the game's own still shadow
+ * lies under never moves at all, so the two never part. The lean rises and falls on its own beat,
+ * a slower gust runs across the map in the wind's direction, and the phase
+ * is taken from where the corner stands in the WORLD, so walking does not
+ * make the trees shiver. The move is made on screen through the frame's
+ * own projection (gl_glow_fit); the shadow pass draws the trees still.
+ * Under the sky only, with the lit program.
+ */
+static int WindOn = 1, WindFrame, CurWind;
+static float CurWindMin;
+static double WindP[4][4], WindS[2][2], WindTime;
+static float WindA[3][3], WindInv[3][3], WindT[3];
+static unsigned long long WindFrames;
+#define GL3D_WIND_X 0.924f            /* the clouds' drift, normalised */
+#define GL3D_WIND_Z 0.381f
 /* A sprite's fans carry the flag the daylight reads (gl_vertex o[31]). */
 static int CurBill;
 
@@ -931,6 +1039,9 @@ static void gl_sun_now(void)
         DayAmb[i] = amb + sun * (1.0f - f) * 0.85f;
         DaySun[i] = sun * f;
     }
+    RimW = h >= 18.0f || h < 5.0f ? 1.0f
+         : h >= 16.0f ? (h - 16.0f) / 2.0f
+         : h < 7.0f ? (7.0f - h) / 2.0f : 0.0f;
     if (h >= 19.0f || h < 5.0f) {
         NightW = 1.0f;
     } else if (h >= 18.0f) {
@@ -956,7 +1067,10 @@ static void gl_clouds_bind(void)
     int i, j;
 
     o[0] = o[1] = o[2] = o[3] = 0.0f;
-    if (!CloudsOn || CloudStr <= 0.0f || !pc_gpu3d_render_camera(cm)) {
+    /* The matrix serves the weather as well as the clouds, so it is made
+     * whenever the frame has a camera; only the clouds' own numbers wait on
+     * their switch. */
+    if (!pc_gpu3d_render_camera(cm)) {
         p_glUniform4fv(UCloud, 1, o);
         return;
     }
@@ -1006,8 +1120,72 @@ static void gl_clouds_bind(void)
     }
     o[2] = CloudCov;
     o[3] = CloudStr;
+    {
+        /* rain and snow close the sky: three quarters of it, and each
+         * cloud takes more of the sun */
+        float grey = WxAmt[0] > WxAmt[1] ? WxAmt[0] : WxAmt[1];
+
+        o[2] += (0.75f - o[2]) * (o[2] < 0.75f ? grey : 0.0f);
+        o[3] += (0.6f - o[3]) * (o[3] < 0.6f ? grey : 0.0f);
+    }
+    if (!CloudsOn || CloudStr <= 0.0f) {
+        o[0] = o[1] = o[2] = o[3] = 0.0f;
+    }
     p_glUniformMatrix4fv(UCloudM, 1, 0, m);
     p_glUniform4fv(UCloud, 1, o);
+}
+
+/* The weather's three amounts into the lit program (which must be
+ * current), eased on the game's frames toward what the field's weather
+ * says. `sunlit` because rain on a room's floor is not a thing. */
+static void gl_weather_bind(int sunlit)
+{
+    float want[3] = { 0.0f, 0.0f, 0.0f }, u[4];
+    int k;
+
+    if (WeatherOn && sunlit) {
+        switch (pc_gpu3d_scene_weather()) {
+        case 2:                         /* RAINING */
+            want[0] = 0.8f;
+            break;
+        case 3:                         /* HEAVY_RAIN */
+        case 4:                         /* THUNDERSTORM */
+            want[0] = 1.0f;
+            break;
+        case 5:                         /* SNOWING */
+            want[1] = 0.8f;
+            break;
+        case 6:                         /* HEAVY_SNOW */
+        case 7:                         /* BLIZZARD */
+            want[1] = 1.0f;
+            break;
+        case 10:                        /* SANDSTORM */
+            want[2] = 1.0f;
+            break;
+        default:
+            break;
+        }
+    }
+    if (!sunlit) {
+        WxAmt[0] = WxAmt[1] = WxAmt[2] = 0.0f;  /* a door is not a fade */
+    } else if (pc_gpu3d_render_fresh()) {
+        for (k = 0; k < 3; k++) {
+            float d = want[k] - WxAmt[k];
+
+            if (d > 1.0f / 60.0f) d = 1.0f / 60.0f;
+            if (d < -1.0f / 60.0f) d = -1.0f / 60.0f;
+            WxAmt[k] += d;
+        }
+    }
+    u[0] = WxAmt[0];
+    u[1] = WxAmt[1];
+    u[2] = WxAmt[2];
+    u[3] = (float)fmod((double)pc_os_vblank_count / 60.0, 600.0);
+    p_glUniform4fv(UWx, 1, u);
+    p_glUniform2f(UWind, WindFrame ? 1.0f : 0.0f, (float)WindTime);
+    p_glUniform1i(UFoam, FoamOn && WaterOn);
+    p_glUniform1f(URim, RimOn && sunlit ? RimW : 0.0f);
+    WeatherFrames += (unsigned long long)(u[0] + u[1] + u[2] > 0.0f);
 }
 
 /* The frame's daylight into the lit program, which must be current:
@@ -1032,6 +1210,7 @@ static void gl_daylight_bind(void)
         p_glUniform3fv(UAmb, 1, DayAmb);
         p_glUniform3fv(USunCol, 1, DaySun);
         p_glUniform3fv(USunV, 1, v);
+        gl_weather_bind(1);
         gl_clouds_bind();
         gl_lights_bind(1);
     } else {
@@ -1040,7 +1219,9 @@ static void gl_daylight_bind(void)
         p_glUniform3fv(UAmb, 1, kOne);
         p_glUniform3fv(USunCol, 1, kNone);
         p_glUniform3fv(USunV, 1, kNone);
+        gl_clouds_bind();           /* the world's matrix, for the foam */
         p_glUniform4fv(UCloud, 1, kNoCloud);
+        gl_weather_bind(0);
         gl_lights_bind(0);
     }
 }
@@ -1296,6 +1477,17 @@ static int gl_sym_all(void)
             return -1;
         }
         memcpy(e->fn, &fn, sizeof fn);
+    }
+    /* Optional: the soft shadows' raw read (SoftOn) and nothing else. */
+    {
+        void *a = gl_sym("glGenSamplers"), *b = gl_sym("glBindSampler");
+        void *c = gl_sym("glSamplerParameteri");
+
+        if (a != NULL && b != NULL && c != NULL) {
+            memcpy(&p_glGenSamplers, &a, sizeof a);
+            memcpy(&p_glBindSampler, &b, sizeof b);
+            memcpy(&p_glSamplerParameteri, &c, sizeof c);
+        }
     }
     return 0;
 }
@@ -1815,6 +2007,11 @@ static int gl_post_up(void)
         "uniform int uClearFog;\n"
         "uniform int uClearDs;\n"
         "uniform float uWNear;\n"
+        "uniform int uGlowN;\n"
+        "uniform vec4 uGlowP[" GL3D_STR(GL3D_LAMPS) "];\n"
+        "uniform vec3 uGlowC[" GL3D_STR(GL3D_LAMPS) "];\n"
+        "uniform float uGlowTap;\n"
+        "uniform float uGlowGain;\n"
         "out vec4 oCol;\n"
         /* The plane's raw value: an ID in bits 0-5, the fog flag in bit 6,
          * 255 where only the clear stands. */
@@ -1869,11 +2066,43 @@ static int gl_post_up(void)
         "  c += uGrade.w * (1.0 - c);\n"
         "  return clamp(c, 0.0, 1.0);\n"
         "}\n"
+        /* The lamps' halos (GlowOn): each a soft disc of the lamp's colour
+         * round its bulb, as much of it as five taps of the depth plane
+         * round the bulb say is in sight, laid on as a screen so a lit
+         * pixel saturates toward white rather than clipping. */
+        "vec3 glowAt(vec2 f) {\n"
+        "  vec3 add = vec3(0.0);\n"
+        "  ivec2 sz = textureSize(uDep, 0) - 1;\n"
+        "  for (int i = 0; i < uGlowN; i++) {\n"
+        "    vec2 d = (f - uGlowP[i].xy) / uGlowP[i].w;\n"
+        "    float r2 = dot(d, d);\n"
+        "    if (r2 >= 1.0) continue;\n"
+        "    float seen = 0.0;\n"
+        "    for (int t = 0; t < 5; t++) {\n"
+        "      vec2 o = t == 0 ? vec2(0.0) : t == 1 ? vec2(uGlowTap, 0.0)"
+        " : t == 2 ? vec2(-uGlowTap, 0.0) : t == 3 ? vec2(0.0, uGlowTap)"
+        " : vec2(0.0, -uGlowTap);\n"
+        "      ivec2 q = clamp(ivec2(uGlowP[i].xy + o), ivec2(0), sz);\n"
+        "      float z = texelFetch(uDep, q, 0).r;\n"
+        "      seen += (uReversed != 0 ? z <= uGlowP[i].z : z >= uGlowP[i].z)"
+        " ? 0.2 : 0.0;\n"
+        "    }\n"
+        "    float k = 1.0 - r2;\n"
+        "    add += uGlowC[i] * (seen * k * k * (0.35 + 0.65 * k));\n"
+        "  }\n"
+        "  return add;\n"
+        "}\n"
+        "vec3 glowed(vec3 c) {\n"
+        "  if (uGlowN == 0) return c;\n"
+        "  vec3 a = clamp(glowAt(gl_FragCoord.xy) * uGlowGain, 0.0, 1.0);\n"
+        "  return 1.0 - (1.0 - c) * (1.0 - a);\n"
+        "}\n"
         "void main() {\n"
         "  ivec2 g = ivec2(gl_FragCoord.xy);\n"
         "  vec4 c = texelFetch(uCol, g, 0);\n"
         "  int raw = rawAt(g);\n"
         "  if (raw == 255) {\n"
+        "    if (c.a > 0.0) c.rgb = glowed(c.rgb);\n"
         "    if (uFogOn != 0 && uClearFog != 0) c = fogged(c, uint(uClearDs));\n"
         "    oCol = c;\n"
         "    return;\n"
@@ -1907,6 +2136,7 @@ static int gl_post_up(void)
         "  }\n"
         "  if (cov > 0.0) c.rgb = mix(c.rgb, uEdge[id >> 3],"
         " cov < 1.0 ? uMix * cov : uMix);\n"
+        "  c.rgb = glowed(c.rgb);\n"
         "  if (uFogOn != 0 && (raw & 64) != 0) c = fogged(c, dsDepth(z));\n"
         "  if (uGradeOn != 0) c.rgb = grade(c.rgb);\n"
         "  oCol = c;\n"
@@ -1954,6 +2184,12 @@ static int gl_post_up(void)
     UClearFog = p_glGetUniformLocation(PostProg, "uClearFog");
     UClearDs = p_glGetUniformLocation(PostProg, "uClearDs");
     UPostWNear = p_glGetUniformLocation(PostProg, "uWNear");
+    UGlowN = p_glGetUniformLocation(PostProg, "uGlowN");
+    UGlowP = p_glGetUniformLocation(PostProg, "uGlowP");
+    UGlowC = p_glGetUniformLocation(PostProg, "uGlowC");
+    UGlowTap = p_glGetUniformLocation(PostProg, "uGlowTap");
+    UGlowGain = p_glGetUniformLocation(PostProg, "uGlowGain");
+    p_glUniform1i(UGlowN, 0);
     p_glUniform1i(UMark, 1);
     p_glUniform1i(UGradeOn, 0);
     p_glUniform1f(UBand, 1.0f);
@@ -2322,8 +2558,33 @@ static int gl_fbo_up(void)
                 const char *lp = getenv("PC_GPU3D_LAMPS");
 
                 LampsOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_GLOW");
+                GlowOn = LampsOn && !(lp != NULL && lp[0] == '0');
+                if (GlowOn && lp != NULL && lp[0] != '\0') {
+                    float gg = (float)atof(lp);
+
+                    if (gg > 0.0f && gg <= 4.0f) {
+                        GlowGain = gg;
+                    } else {
+                        fprintf(stderr, "pc-gpu3d: PC_GPU3D_GLOW=%s is not 0"
+                                        " or a strength to 4; %.2f stands\n",
+                                lp, (double)GlowGain);
+                    }
+                }
                 lp = getenv("PC_GPU3D_WATER");
                 WaterOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_WEATHER");
+                WeatherOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_RIM");
+                RimOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_SOFTSHADOW");
+                if (lp != NULL && lp[0] != '\0') {
+                    SoftOn = lp[0] != '0';
+                }
+                lp = getenv("PC_GPU3D_FOAM");
+                FoamOn = !(lp != NULL && lp[0] == '0');
+                lp = getenv("PC_GPU3D_WIND");
+                WindOn = !(lp != NULL && lp[0] == '0');
                 lp = getenv("PC_GPU3D_CLOUDS");
                 if (lp != NULL && lp[0] != '\0') {
                     float c, st;
@@ -2364,6 +2625,39 @@ static int gl_fbo_up(void)
                             " %.2f, sun x %.2f); the map's lamps %s\n",
                     LightMode == 2 ? "full" : "soft", DayScale[0], DayScale[1],
                     LampsOn ? "light the night" : "are off (PC_GPU3D_LAMPS=0)");
+            if (LampsOn) {
+                fprintf(stderr, "pc-gpu3d: a lit lamp %s\n",
+                        GlowOn ? "glows round its bulb (PC_GPU3D_GLOW=0 to"
+                                 " compare)"
+                               : "has no glow (PC_GPU3D_GLOW=0)");
+            }
+            if (LightMode == 2) {
+                fprintf(stderr, "pc-gpu3d: the sun's shadows are %s\n",
+                        SoftOn ? "crisp at the caster and softer as they fall"
+                                 " (PC_GPU3D_SOFTSHADOW=0 for the 3x3 window)"
+                               : "a 3x3 window (PC_GPU3D_SOFTSHADOW=1 to"
+                                 " soften them by distance)");
+            }
+            fprintf(stderr, "pc-gpu3d: people %s\n",
+                    RimOn ? "catch a rim of the sun's or a lamp's light from"
+                            " dusk to dawn (PC_GPU3D_RIM=0 to compare)"
+                          : "have no rim light (PC_GPU3D_RIM=0)");
+            fprintf(stderr, "pc-gpu3d: the wind %s\n",
+                    WindOn ? "moves the trees' crowns and the tall grass"
+                             " (PC_GPU3D_WIND=0 to compare)"
+                           : "is still (PC_GPU3D_WIND=0)");
+            fprintf(stderr, "pc-gpu3d: the weather %s\n",
+                    WeatherOn ? "lies on the ground: rain wets it, snow"
+                                " whitens what faces up, sand tints it"
+                                " (PC_GPU3D_WEATHER=0 to compare)"
+                              : "stays in the sky (PC_GPU3D_WEATHER=0)");
+            if (WaterOn) {
+                fprintf(stderr, "pc-gpu3d: the water %s\n",
+                        FoamOn ? "foams along its shores and throws the sun's"
+                                 " lines on its shallows (PC_GPU3D_FOAM=0 to"
+                                 " compare)"
+                               : "has no foam (PC_GPU3D_FOAM=0)");
+            }
             if (!WaterOn) {
                 fprintf(stderr, "pc-gpu3d: the water is the DS's"
                                 " (PC_GPU3D_WATER=0)\n");
@@ -2520,6 +2814,8 @@ static unsigned gl_wrap(int mode)
  * screen-linear, so 1/W is fed and the frame's test runs reversed
  * (GL_GREATER, clear at 0).
  */
+static void gl_wind_offset(float *o, const PcGxVertex *v, double w);
+
 static int gl_vertex(float *o, const PcGxPolygon *p, unsigned i, int texW,
                      int texH, double ox, double oy)
 {
@@ -2557,6 +2853,9 @@ static int gl_vertex(float *o, const PcGxPolygon *p, unsigned i, int texW,
     o[1] = (float)(ndcy * w);
     o[2] = (float)((2.0 * depth - 1.0) * w);
     o[3] = (float)w;
+    if (CurWind != 0) {
+        gl_wind_offset(o, v, w);
+    }
 
     /*
      * FinalColor is (c5 << 4) + 0xF -- a NINE-bit ramp, and it goes out
@@ -2711,6 +3010,16 @@ static int gl_program_lit_up(void)
         "uniform mat4 uSMat;\n"
         "uniform highp sampler2DShadow uShadow;\n"
         "uniform highp sampler2D uShadowRaw;\n"
+        "uniform vec2 uShSoft;\n"
+        "const vec2 kDisk[16] = vec2[16](\n"
+        "  vec2(-0.942, -0.399), vec2(0.946, -0.769), vec2(-0.094, -0.929),"
+        " vec2(0.345, 0.294),\n"
+        "  vec2(-0.916, 0.458), vec2(-0.815, -0.879), vec2(-0.383, 0.277),"
+        " vec2(0.975, 0.756),\n"
+        "  vec2(0.443, -0.975), vec2(0.537, -0.474), vec2(-0.265, -0.419),"
+        " vec2(0.792, 0.191),\n"
+        "  vec2(-0.242, 0.997), vec2(-0.814, 0.914), vec2(0.200, 0.786),"
+        " vec2(0.144, -0.141));\n"
         "uniform int uShOn;\n"
         /* One over the map's edge, a uniform rather than a constant in the
          * source because the map's size follows hd3d and the level moves
@@ -2731,6 +3040,10 @@ static int gl_program_lit_up(void)
         "uniform int uWaterOn;\n"
         "uniform vec4 uCloud;\n"
         "uniform mat4 uCloudM;\n"
+        "uniform vec4 uWx;\n"
+        "uniform vec2 uWind;\n"
+        "uniform int uFoam;\n"
+        "uniform float uRim;\n"
         "uniform float uWZa;\n"
         "uniform float uWZb;\n"
         "layout(location = 0) out vec4 oCol;\n"
@@ -2754,12 +3067,65 @@ static int gl_program_lit_up(void)
         "             mix(cloudHash(c + ivec2(0, 1), m),"
         " cloudHash(c + ivec2(1, 1), m), f.x), f.y);\n"
         "}\n"
+        /* The weather on a lit colour `c` (see WeatherOn): N the view-space
+         * normal, `day` the light on it, `tag` the material's kind. */
+        "vec3 weather(vec3 c, vec3 N, vec3 day, float tag) {\n"
+        "  vec3 wn = mat3(uCloudM) * N;\n"
+        "  float up = wn.y / max(length(wn), 1e-4);\n"
+        "  vec2 w = (uCloudM * vec4(vView, 1.0)).xz;\n"
+        "  float lum = clamp(dot(day, vec3(0.299, 0.587, 0.114)), 0.0, 1.3);\n"
+        "  bool water = tag == 4.0;\n"
+        "  if (uWx.x > 0.0) {\n"
+        "    float fl = smoothstep(0.55, 0.9, up);\n"
+        "    float pud = water ? 1.0"
+        " : smoothstep(0.56, 0.68, cloudNoise(w / 36.0 + 23.0, 255)) * fl;\n"
+        "    if (!water) {\n"
+        "      c *= 1.0 - uWx.x * (0.08 + 0.06 * fl);\n"
+        "      c = mix(c, vec3(0.6, 0.66, 0.78) * lum, 0.45 * pud * uWx.x);\n"
+        "    }\n"
+        "    vec2 g = w / 9.0;\n"
+        "    vec2 cell = floor(g), f = g - cell;\n"
+        "    float h1 = cloudHash(ivec2(cell), 1023);\n"
+        "    float h2 = cloudHash(ivec2(cell) + ivec2(41, 17), 1023);\n"
+        "    float ph = fract(uWx.w * 1.3 + h1 * 7.0);\n"
+        "    float d = length(f - (vec2(0.3) + 0.4 * vec2(h1, h2)));\n"
+        "    float ring = (1.0 - smoothstep(0.0, 0.05, abs(d - ph * 0.3)))"
+        " * (1.0 - ph);\n"
+        "    ring = max(ring, 0.0);\n"
+        "    c += vec3(0.6, 0.65, 0.75) * lum * ring * 0.6 * uWx.x"
+        " * max(pud, 0.3 * fl);\n"
+        "  }\n"
+        "  if (uWx.y > 0.0 && !water) {\n"
+        "    float n = cloudNoise(w / 5.0, 1023);\n"
+        "    float cover = smoothstep(0.6, 0.95, up + 0.15 * (n - 0.5))"
+        " * uWx.y;\n"
+        "    vec3 snow = vec3(0.9, 0.93, 0.98) * (0.94 + 0.06 * n) * lum;\n"
+        "    c = mix(c, max(c, snow), cover * 0.45);\n"
+        "  }\n"
+        "  if (uWx.z > 0.0) {\n"
+        "    float y = dot(c, vec3(0.299, 0.587, 0.114));\n"
+        "    c = mix(c, y * vec3(1.14, 1.0, 0.74), 0.4 * uWx.z);\n"
+        "  }\n"
+        "  return c;\n"
+        "}\n"
         "void main() {\n"
-        "  vec4 t = texture(uTex, vTex);\n"
+        /* the wind in tall grass (kind 6): the game draws it flat, so
+         * nothing stands up to lean; its blades step a texel down the wind
+         * and back as each gust runs through the patch */
+        "  vec2 uv = vTex;\n"
+        "  if (uWind.x > 0.0 && floor(vLight.z / 2.0 + 0.001) == 6.0) {\n"
+        "    vec2 wp = (uCloudM * vec4(vView, 1.0)).xz;\n"
+        "    float al = dot(wp, vec2(0.924, 0.381));\n"
+        "    float g = sin(uWind.y * 2.4 - al * 0.09)"
+        " * (0.6 + 0.4 * sin(al * 0.021 - uWind.y * 0.8));\n"
+        "    uv.x += floor(g * 1.4 + 0.5) / float(textureSize(uTex, 0).x);\n"
+        "  }\n"
+        "  vec4 t = texture(uTex, uv);\n"
         "  /* the surface's tangents, taken before any branch: a derivative"
         " inside one is undefined */\n"
         "  vec3 dvx = dFdx(vView);\n"
         "  vec3 dvy = dFdy(vView);\n"
+        "  vec2 tdx = dFdx(vTex), tdy = dFdy(vTex);\n"
         "  float t5 = floor(floor(t.a * 255.0 + 0.5) / 8.0 + 0.001);\n"
         "  float p5 = floor(vCol.a * 31.0 + 0.5);\n"
         "  float a5 = floor(((t5 + 1.0) * (p5 + 1.0) - 1.0) / 32.0"
@@ -2786,12 +3152,30 @@ static int gl_program_lit_up(void)
         " it stays the same distance from frame to frame */\n"
         "      float ref = s3.z - bias;\n"
         "      float lit = 0.0;\n"
+        "      if (uShSoft.x > 0.0) {\n"
+        /* the blockers within the widest penumbra, by raw depth */
+        "        float bs = 0.0, bn = 0.0;\n"
+        "        for (int i = 0; i < 16; i++) {\n"
+        "          float z = texture(uShadowRaw, s3.xy + kDisk[i] * uShSoft.y * ts).r;\n"
+        "          if (z < ref) { bs += z; bn += 1.0; }\n"
+        "        }\n"
+        "        if (bn < 0.5) {\n"
+        "          lit = 1.0;\n"
+        "        } else {\n"
+        "          float pen = clamp((ref - bs / bn) * uShSoft.x, 1.0, uShSoft.y);\n"
+        "          for (int i = 0; i < 16; i++)\n"
+        "            lit += texture(uShadow, vec3(s3.xy + kDisk[i] * pen * ts, ref));\n"
+        "          lit /= 16.0;\n"
+        "        }\n"
+        "        sh = lit;\n"
+        "      } else {\n"
         "      for (int y = -1; y <= 1; y++) {\n"
         "        for (int x = -1; x <= 1; x++) {\n"
         "          lit += texture(uShadow, vec3(s3.xy + vec2(x, y) * ts, ref));\n"
         "        }\n"
         "      }\n"
         "      sh = lit / 9.0;\n"
+        "      }\n"
         "    }\n"
         "  }\n"
         "  if (uShView == 1) {\n"
@@ -2826,6 +3210,7 @@ static int gl_program_lit_up(void)
         "    return;\n"
         "  }\n"
         "  vec3 day;\n"
+        "  vec3 Nv = vec3(0.0, 0.0, 1.0);\n"
         "  if (bill > 0.5) {\n"
         "    day = uAmb + uSunCol * (0.85 * sh);\n"
         "  } else {\n"
@@ -2839,6 +3224,7 @@ static int gl_program_lit_up(void)
         "      if (dot(Nd, vView) > 0.0) Nd = -Nd;\n"
         "    }\n"
         "    day = uAmb + uSunCol * ((dot(Nd, uSunV) * 0.5 + 0.5) * sh);\n"
+        "    Nv = Nd;\n"
         "  }\n"
         "  /* the lamps: a pool of light falling off to its radius */\n"
         "  vec3 lamps = vec3(0.0);\n"
@@ -2854,6 +3240,7 @@ static int gl_program_lit_up(void)
         "  }\n"
         "  day += lamps;\n"
         "  vec3 v;\n"
+        "  vec3 lig;\n"
         "  if (vNrm.w > 0.5) {\n"
         "    vec3 N = normalize(vNrm.xyz);\n"
         "    int s = int(vLight.x + 0.5) * 4;\n"
@@ -2870,6 +3257,7 @@ static int gl_program_lit_up(void)
         "    }\n"
         "    v = min(v, vec3(1.0));\n"
         "    oCol = vec4(t.rgb * v * day, (a5 + 1.0) / 32.0);\n"
+        "    lig = v * day;\n"
         "  } else {\n"
         "    vec3 t6 = floor(floor(t.rgb * 255.0 + 0.5) / 4.0 + 0.001);\n"
         "    vec3 v6 = floor(floor(vCol.rgb * 511.0 + 0.5) / 8.0 + 0.001);\n"
@@ -2877,7 +3265,47 @@ static int gl_program_lit_up(void)
         " + 0.001);\n"
         "    vec3 rgb = (c6 * 4.0 + floor(c6 / 16.0 + 0.001)) / 255.0;\n"
         "    oCol = vec4(rgb * day, (a5 + 1.0) / 32.0);\n"
+        "    lig = min(floor(vCol.rgb * 511.0 + 0.5) / 504.0, vec3(1.0)) * day;\n"
         "  }\n"
+        "  if (uRim > 0.0 && bill > 0.5) {\n"
+        /* one texel along the screen's x and y, whichever way the sprite's
+         * texture runs (a flipped sprite runs it backwards) */
+        "    vec2 tsz = vec2(textureSize(uTex, 0));\n"
+        "    vec2 sx = tdx / max(length(tdx * tsz), 1e-4);\n"
+        "    vec2 sy = tdy / max(length(tdy * tsz), 1e-4);\n"
+        "    vec2 n = vec2(0.0);\n"
+        "    for (int k = 1; k <= 2; k++) {\n"
+        "      float w = k == 1 ? 1.0 : 0.6;\n"
+        "      n.x += w * (step(uCut + 0.01, texture(uTex, uv - sx * float(k)).a)"
+        " - step(uCut + 0.01, texture(uTex, uv + sx * float(k)).a));\n"
+        "      n.y += w * (step(uCut + 0.01, texture(uTex, uv - sy * float(k)).a)"
+        " - step(uCut + 0.01, texture(uTex, uv + sy * float(k)).a));\n"
+        "    }\n"
+        "    if (dot(n, n) > 0.0) {\n"
+        /* the light's way across the screen and its colour: the sun's
+         * (window y is the view's y turned over), and every lamp reaching
+         * this sprite by its strength here */
+        "      vec2 L = vec2(uSunV.x, -uSunV.y) * 0.6;\n"
+        "      vec3 lc = uSunCol * 0.6 + vec3(0.25, 0.27, 0.35) * uRim;\n"
+        "      for (int i = 0; i < uPLN; i++) {\n"
+        "        vec3 dl = uPL[i].xyz - vView;\n"
+        "        float a = clamp(1.0 - dot(dl, dl) / (uPL[i].w * uPL[i].w), 0.0, 1.0);\n"
+        "        if (a > 0.0) {\n"
+        "          L += normalize(vec2(dl.x, -dl.y) + 1e-4)"
+        " * a * a * 3.0 * dot(uPLCol[i], vec3(0.333));\n"
+        "          lc += uPLCol[i] * a * a * 2.0;\n"
+        "        }\n"
+        "      }\n"
+        "      float ll = length(L);\n"
+        "      if (ll > 1e-3) {\n"
+        "        float r = dot(normalize(n), L / ll) * min(ll, 1.0) * uRim;\n"
+        "        if (r > 0.0) oCol.rgb += min(lc, vec3(1.0)) * (0.5 * r);\n"
+        "        else oCol.rgb *= 1.0 + 0.35 * r;\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  if (uWx.x + uWx.y + uWx.z > 0.0 && bill < 0.5)\n"
+        "    oCol.rgb = weather(oCol.rgb, Nv, lig, tag);\n"
         "  if (uWaterOn == 1 && tag == 4.0) {\n"
         "    /* the water: the sun's glint where the texture is light, a"
         " tint toward the sky, and a shore where the ground is near */\n"
@@ -2897,6 +3325,53 @@ static int gl_program_lit_up(void)
         " : uWZb / min(sd - uWZa, -1e-6);\n"
         "      float shore = clamp((sw - fw) / 1.5, 0.0, 1.0);\n"
         "      oCol.a *= mix(0.3, 1.0, shore);\n"
+        /* FOAM AND CAUSTICS (PC_GPU3D_FOAM): `d` is how far under the
+         * surface the ground is along the view. A band of foam breathes
+         * in and out along the shore, broken by noise that drifts; in the
+         * shallows the sun throws moving lines of light on the bed, which
+         * go with the sun and the clouds (sh) and are nothing indoors or
+         * at night. Positions are the world's, so walking does not slide
+         * them. */
+        "      if (uFoam != 0) {\n"
+        "        float d = max(sw - fw, 0.0);\n"
+        "        vec2 wp = (uCloudM * vec4(vView, 1.0)).xz;\n"
+        "        float tt = uWx.w;\n"
+        "        float lum = clamp(dot(lig, vec3(0.299, 0.587, 0.114)), 0.0, 1.2);\n"
+        "        float sc = float(textureSize(uWDep, 0).y) / 192.0;\n"
+        "        float breathe = sin(tt * 1.1 + dot(wp, vec2(0.05, 0.031)));\n"
+        /* the distance to the shore in DS pixels: the nearest of eight
+         * directions out to six pixels in which the ground stands at the
+         * water's level or above (the copy of the depth plane taken before
+         * the water was drawn); a bed close under the surface counts as
+         * shore too */
+        "        float dist = d < 3.0 ? 0.0 : 7.0;\n"
+        "        for (int k = 0; k < 8; k++) {\n"
+        "          vec2 dir = vec2(cos(float(k) * 0.785398), sin(float(k) * 0.785398));\n"
+        "          for (int r = 1; r <= 6; r++) {\n"
+        "            if (float(r) >= dist) break;\n"
+        "            ivec2 q = ivec2(gl_FragCoord.xy + dir * (float(r) * sc));\n"
+        "            float qd = texelFetch(uWDep, clamp(q, ivec2(0),"
+        " textureSize(uWDep, 0) - 1), 0).r;\n"
+        "            float qs = uWDepOn == 1 ? uWNear / max(qd, 1e-6)"
+        " : uWZb / min(qd - uWZa, -1e-6);\n"
+        "            if (qs - fw < 3.0) { dist = float(r); break; }\n"
+        "          }\n"
+        "        }\n"
+        "        float edge = 1.2 + 0.8 * breathe;\n"
+        "        float line = 1.0 - smoothstep(0.0, 1.1, abs(dist - edge));\n"
+        "        float trail = (1.0 - smoothstep(0.0, edge + 2.5, dist)) * 0.45;\n"
+        "        float fn = cloudNoise(wp / 2.5 + vec2(tt * 0.35, tt * 0.2), 1023);\n"
+        "        float foam = max(line, trail * smoothstep(0.4, 0.65, fn))"
+        " * smoothstep(0.15, 0.4, fn + 0.25) * step(dist, 6.5);\n"
+        "        oCol.rgb = mix(oCol.rgb, vec3(0.93, 0.97, 1.0) * lum, foam * 0.75);\n"
+        "        oCol.a = max(oCol.a, foam * 0.85);\n"
+        "        vec2 cp = wp / 11.0;\n"
+        "        float c1 = cloudNoise(cp + vec2(tt * 0.11, tt * 0.06), 1023);\n"
+        "        float c2 = cloudNoise(cp * 1.37 + vec2(5.3 - tt * 0.08, 2.1 - tt * 0.1), 1023);\n"
+        "        float lines = pow(clamp(1.0 - abs(c1 - c2) * 3.0, 0.0, 1.0), 6.0);\n"
+        "        float shallow = 1.0 - smoothstep(2.0, 28.0, d);\n"
+        "        oCol.rgb += uSunCol * (sh * lines * shallow * 0.55);\n"
+        "      }\n"
         "    }\n"
         "  }\n"
         "  oId = vec4(uId.x, 0.0, 0.0, uId.y);\n"
@@ -2936,6 +3411,7 @@ static int gl_program_lit_up(void)
     UShMat = p_glGetUniformLocation(ProgLit, "uSMat");
     UShOn = p_glGetUniformLocation(ProgLit, "uShOn");
     UShTexel = p_glGetUniformLocation(ProgLit, "uShTexel");
+    UShSoft = p_glGetUniformLocation(ProgLit, "uShSoft");
     UAmb = p_glGetUniformLocation(ProgLit, "uAmb");
     USunCol = p_glGetUniformLocation(ProgLit, "uSunCol");
     USunV = p_glGetUniformLocation(ProgLit, "uSunV");
@@ -2950,6 +3426,10 @@ static int gl_program_lit_up(void)
     UWaterOn = p_glGetUniformLocation(ProgLit, "uWaterOn");
     UCloud = p_glGetUniformLocation(ProgLit, "uCloud");
     UCloudM = p_glGetUniformLocation(ProgLit, "uCloudM");
+    UWx = p_glGetUniformLocation(ProgLit, "uWx");
+    UWind = p_glGetUniformLocation(ProgLit, "uWind");
+    UFoam = p_glGetUniformLocation(ProgLit, "uFoam");
+    URim = p_glGetUniformLocation(ProgLit, "uRim");
     UWZa = p_glGetUniformLocation(ProgLit, "uWZa");
     UWZb = p_glGetUniformLocation(ProgLit, "uWZb");
     {
@@ -3415,6 +3895,367 @@ static int gl_lamp_step(const int32_t nm[16], const int32_t om[16],
     return 1;
 }
 
+/* Solves the 4x4 system A x = b in place by elimination with a partial
+ * pivot, for `nb` right-hand sides side by side. Returns 0 if singular. */
+static int gl_solve4(double A[4][4], double b[4][4], int nb)
+{
+    int i, j, k, r;
+
+    for (i = 0; i < 4; i++) {
+        double best = 0.0, t;
+
+        for (r = -1, j = i; j < 4; j++) {
+            if (fabs(A[j][i]) > best) {
+                best = fabs(A[j][i]);
+                r = j;
+            }
+        }
+        if (r < 0 || best < 1e-9) {
+            return 0;
+        }
+        for (k = 0; k < 4; k++) {
+            t = A[i][k]; A[i][k] = A[r][k]; A[r][k] = t;
+        }
+        for (k = 0; k < nb; k++) {
+            t = b[i][k]; b[i][k] = b[r][k]; b[r][k] = t;
+        }
+        for (j = 0; j < 4; j++) {
+            double f;
+
+            if (j == i) continue;
+            f = A[j][i] / A[i][i];
+            for (k = 0; k < 4; k++) A[j][k] -= f * A[i][k];
+            for (k = 0; k < nb; k++) b[j][k] -= f * b[i][k];
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        for (k = 0; k < nb; k++) b[i][k] /= A[i][i];
+    }
+    return 1;
+}
+
+/* The frame's projection, fitted from its own vertices (see GlowOn):
+ * P maps a view position (x, y, z, 1) in the DS's units to the clip
+ * position the geometry engine computed, and S the clip's x/w and y/w to
+ * the grid pixel. Returns 0 when the frame has too little to fit or the
+ * fit misses its own vertices by more than two DS pixels. */
+#define GL3D_GLOW_SAMPLES 2048
+static int gl_glow_fit(double P[4][4], double S[2][2])
+{
+    PcGxPolygon **ps;
+    uint32_t np, i, k, total = 0, step, seen = 0;
+    double A[4][4], b[4][4];
+    double sx[2] = { 0, 0 }, sxx[2] = { 0, 0 }, sxy[2] = { 0, 0 };
+    double sy[2] = { 0, 0 }, n = 0.0, err = 0.0, cnt = 0.0;
+    int r, c, pass;
+
+    ps = pc_gpu3d_render_polygons(&np);
+    if (ps == NULL) {
+        return 0;
+    }
+    for (i = 0; i < np; i++) {
+        if (ps[i] != NULL && !ps[i]->Degenerate) total += ps[i]->NumVertices;
+    }
+    if (total < 16u) {
+        return 0;
+    }
+    step = total / GL3D_GLOW_SAMPLES + 1u;
+    memset(A, 0, sizeof A);
+    memset(b, 0, sizeof b);
+    /* Pass 0 fits P; pass 1 fits S from the real clip positions; pass 2
+     * measures the whole fit against the pixels the frame drew. */
+    for (pass = 0; pass < 3; pass++) {
+        seen = 0;
+        for (i = 0; i < np; i++) {
+            const PcGxPolygon *p = ps[i];
+
+            if (p == NULL || p->Degenerate) continue;
+            for (k = 0; k < p->NumVertices; k++) {
+                const PcGxVertex *v = p->Vertices[k];
+                double u[4], w;
+
+                if (seen++ % step != 0u || v == NULL) continue;
+                u[0] = (double)v->ViewPos[0] / 4096.0;
+                u[1] = (double)v->ViewPos[1] / 4096.0;
+                u[2] = (double)v->ViewPos[2] / 4096.0;
+                u[3] = 1.0;
+                w = (double)v->Position[3];
+                if (pass == 0) {
+                    for (r = 0; r < 4; r++) {
+                        for (c = 0; c < 4; c++) {
+                            A[r][c] += u[r] * u[c];
+                            b[r][c] += u[r] * (double)v->Position[c];
+                        }
+                    }
+                } else if (pass == 1) {
+                    if (w <= 0.0) continue;
+                    for (r = 0; r < 2; r++) {
+                        double t = (double)v->Position[r] / w;
+                        double f = (double)v->FinalPosition[r];
+
+                        sx[r] += t; sxx[r] += t * t;
+                        sy[r] += f; sxy[r] += t * f;
+                    }
+                    n += 1.0;
+                } else {
+                    double q[4];
+
+                    for (c = 0; c < 4; c++) {
+                        q[c] = P[0][c] * u[0] + P[1][c] * u[1]
+                             + P[2][c] * u[2] + P[3][c];
+                    }
+                    if (q[3] <= 0.0 || w <= 0.0) continue;
+                    for (r = 0; r < 2; r++) {
+                        double d = S[r][0] * q[r] / q[3] + S[r][1]
+                                 - (double)v->FinalPosition[r];
+
+                        err += d * d;
+                    }
+                    cnt += 1.0;
+                }
+            }
+        }
+        if (pass == 0) {
+            /* P[row of u][clip component]: the solve's columns. */
+            if (!gl_solve4(A, b, 4)) return 0;
+            for (r = 0; r < 4; r++) {
+                for (c = 0; c < 4; c++) P[r][c] = b[r][c];
+            }
+        } else if (pass == 1) {
+            if (n < 16.0) return 0;
+            for (r = 0; r < 2; r++) {
+                double den = n * sxx[r] - sx[r] * sx[r];
+
+                if (fabs(den) < 1e-12) return 0;
+                S[r][0] = (n * sxy[r] - sx[r] * sy[r]) / den;
+                S[r][1] = (sy[r] - S[r][0] * sx[r]) / n;
+            }
+        }
+    }
+    {
+        double lim = 2.0 * (double)RndH / 192.0;
+
+        return cnt > 0.0 && err / cnt <= lim * lim;
+    }
+}
+
+/* The halos for the frame's drawn lamps (pl, pc, which held lamp each is
+ * in ph), into GlowP / GlowC for the final pass. */
+static void gl_glow_build(const float (*pl)[4], const float (*pc)[3],
+                          const int *ph, int count, int sunlit)
+{
+    double P[4][4], S[2][2];
+    int i, k;
+
+    GlowN = 0;
+    if (!GlowOn || count <= 0) {
+        return;
+    }
+    if (!gl_glow_fit(P, S)) {
+        GlowFitBad++;
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        const int kind = Held[ph[i]].kind;
+        /* How far the halo reaches round the bulb, in world units: a
+         * street lamp's head about a tile and a half, a window's less. */
+        const float reach = kind == 3 ? 26.0f : kind == 2 ? 32.0f : 40.0f;
+        /* A lamp's bulb is inside its head, a few units behind the face
+         * the camera sees; a window's centre is the middle of every lit
+         * pane on a wall that may curve round a tower, so further in. */
+        const double margin = kind == 3 ? 40.0 : 12.0;
+        float w = kind == 2 && sunlit ? NightW : 1.0f;
+        double v[3], q[4], qn[4], qr[4], len, nearf, gx, gy, gr, dn;
+
+        if (w <= 0.0f) continue;
+        for (k = 0; k < 3; k++) v[k] = (double)pl[i][k];
+        len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (len < 1.0) continue;
+        /* The near point stands a little toward the eye, so the lamp's
+         * own head, which the bulb is inside, never hides it. */
+        nearf = 1.0 - (len > 2.0 * margin ? margin / len : 0.5);
+        for (k = 0; k < 4; k++) {
+            q[k] = P[0][k] * v[0] + P[1][k] * v[1] + P[2][k] * v[2] + P[3][k];
+            qn[k] = P[0][k] * v[0] * nearf + P[1][k] * v[1] * nearf
+                  + P[2][k] * v[2] * nearf + P[3][k];
+            qr[k] = P[0][k] * (v[0] + reach) + P[1][k] * v[1]
+                  + P[2][k] * v[2] + P[3][k];
+        }
+        if (q[3] <= 0.0 || qn[3] <= 0.0 || qr[3] <= 0.0) continue;
+        gx = S[0][0] * q[0] / q[3] + S[0][1] + SampleOff;
+        gy = S[1][0] * q[1] / q[3] + S[1][1] + SampleOff;
+        gr = fabs(S[0][0] * (qr[0] / qr[3] - q[0] / q[3]));
+        if (gr < 2.0) continue;
+        if (gx < -gr || gy < -gr || gx > RndW + gr || gy > RndH + gr) continue;
+        /* The depth the plane would hold at the near point, by
+         * gl_vertex's two rules. */
+        if (GlowRev) {
+            dn = WNear / qn[3];
+            if (dn > 1.0) dn = 1.0;
+        } else {
+            double z = (qn[2] * 16384.0 / qn[3] + 16383.0) * 512.0;
+
+            if (z < 0.0) z = 0.0;
+            if (z > 16777215.0) z = 16777215.0;
+            dn = z / 16777215.0;
+        }
+        GlowP[GlowN][0] = (float)gx;
+        GlowP[GlowN][1] = (float)gy;
+        GlowP[GlowN][2] = (float)dn;
+        GlowP[GlowN][3] = (float)gr;
+        for (k = 0; k < 3; k++) GlowC[GlowN][k] = pc[i][k] * w;
+        GlowN++;
+    }
+}
+
+/* The world position of a vertex's view position, by the frame's camera
+ * (WindInv, WindT from gl_wind_frame). */
+static void gl_wind_world(const float vp[3], float out[3])
+{
+    float d[3];
+    int r;
+
+    for (r = 0; r < 3; r++) d[r] = vp[r] - WindT[r];
+    for (r = 0; r < 3; r++) {
+        out[r] = WindInv[r][0] * d[0] + WindInv[r][1] * d[1]
+               + WindInv[r][2] * d[2];
+    }
+}
+
+static float gl_wind_height(const PcGxVertex *v)
+{
+    float vp[3], wp[3];
+
+    vp[0] = (float)v->ViewPos[0] / 4096.0f;
+    vp[1] = (float)v->ViewPos[1] / 4096.0f;
+    vp[2] = (float)v->ViewPos[2] / 4096.0f;
+    gl_wind_world(vp, wp);
+    return wp[1];
+}
+
+/* Whether this frame sways, and what with: the camera and its inverse, the
+ * projection fitted from the frame, and the clock. */
+static void gl_wind_frame(void)
+{
+    int32_t cm[16];
+    float det;
+    float (*B)[3] = WindA;
+    int i, j;
+
+    WindFrame = 0;
+    if (!WindOn || LightMode == 0 || !pc_gpu3d_scene_sunlit()
+        || !pc_gpu3d_render_camera(cm)) {
+        return;
+    }
+    for (j = 0; j < 3; j++) {
+        for (i = 0; i < 3; i++) {
+            B[i][j] = (float)cm[4 * j + i] / 4096.0f;
+        }
+        WindT[j] = (float)cm[12 + j] / 4096.0f;
+    }
+    det = B[0][0] * (B[1][1] * B[2][2] - B[1][2] * B[2][1])
+        - B[0][1] * (B[1][0] * B[2][2] - B[1][2] * B[2][0])
+        + B[0][2] * (B[1][0] * B[2][1] - B[1][1] * B[2][0]);
+    if (det > -1.0e-6f && det < 1.0e-6f) {
+        return;
+    }
+    WindInv[0][0] = (B[1][1] * B[2][2] - B[1][2] * B[2][1]) / det;
+    WindInv[0][1] = (B[0][2] * B[2][1] - B[0][1] * B[2][2]) / det;
+    WindInv[0][2] = (B[0][1] * B[1][2] - B[0][2] * B[1][1]) / det;
+    WindInv[1][0] = (B[1][2] * B[2][0] - B[1][0] * B[2][2]) / det;
+    WindInv[1][1] = (B[0][0] * B[2][2] - B[0][2] * B[2][0]) / det;
+    WindInv[1][2] = (B[0][2] * B[1][0] - B[0][0] * B[1][2]) / det;
+    WindInv[2][0] = (B[1][0] * B[2][1] - B[1][1] * B[2][0]) / det;
+    WindInv[2][1] = (B[0][1] * B[2][0] - B[0][0] * B[2][1]) / det;
+    WindInv[2][2] = (B[0][0] * B[1][1] - B[0][1] * B[1][0]) / det;
+    if (!gl_glow_fit(WindP, WindS)) {
+        return;
+    }
+    WindTime = fmod((double)pc_os_vblank_count / 60.0, 3600.0);
+    WindFrame = 1;
+    WindFrames++;
+}
+
+/* The grid-pixel position the frame's projection puts view point q at. */
+static void gl_wind_px(const double q[3], double out[2])
+{
+    double c[4];
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        c[k] = WindP[0][k] * q[0] + WindP[1][k] * q[1] + WindP[2][k] * q[2]
+             + WindP[3][k];
+    }
+    if (c[3] <= 0.0) c[3] = 1e-6;
+    out[0] = WindS[0][0] * c[0] / c[3] + WindS[0][1];
+    out[1] = WindS[1][0] * c[1] / c[3] + WindS[1][1];
+}
+
+static void gl_wind_offset(float *o, const PcGxVertex *v, double w)
+{
+    const int crown = CurWind == 5;
+    const float reach = crown ? 24.0f : 8.0f;
+    const float amp = crown ? 2.5f : 1.5f;
+    float vp[3], wp[3], k, along, gust, lean, d, dw[3];
+    double q0[3], q1[3], p0[2], p1[2];
+    int r;
+
+    vp[0] = (float)v->ViewPos[0] / 4096.0f;
+    vp[1] = (float)v->ViewPos[1] / 4096.0f;
+    vp[2] = (float)v->ViewPos[2] / 4096.0f;
+    gl_wind_world(vp, wp);
+    k = (wp[1] - CurWindMin) / reach;
+    if (k <= 0.0f) {
+        return;
+    }
+    if (k > 1.0f) k = 1.0f;
+    along = wp[0] * GL3D_WIND_X + wp[2] * GL3D_WIND_Z;
+    gust = 0.65f + 0.35f * (float)sin((double)along * 0.021
+                                      - WindTime * 0.8);
+    lean = 0.5f + 0.5f * (float)sin(WindTime * (crown ? 1.6 : 2.4)
+                                    - (double)along * 0.08);
+    d = amp * k * lean * gust;
+    dw[0] = GL3D_WIND_X * d;
+    dw[1] = 0.0f;
+    dw[2] = GL3D_WIND_Z * d;
+    for (r = 0; r < 3; r++) {
+        q0[r] = vp[r];
+        q1[r] = vp[r] + WindA[r][0] * dw[0] + WindA[r][1] * dw[1]
+              + WindA[r][2] * dw[2];
+    }
+    gl_wind_px(q0, p0);
+    gl_wind_px(q1, p1);
+    o[0] += (float)(2.0 * (p1[0] - p0[0]) / (double)RndW * w);
+    o[1] += (float)(2.0 * (p1[1] - p0[1]) / (double)RndH * w);
+}
+
+/* The soft shadows' uniforms and raw-depth sampler for this frame's lit
+ * pass (on = the sun's shadow is drawn). The penumbra grows a twelfth of
+ * the height between blocker and receiver, out to twelve map texels. */
+static void gl_soft_bind(int on)
+{
+    float soft[2] = { 0.0f, 0.0f };
+
+    if (on && SoftOn && p_glGenSamplers != NULL) {
+        if (SoftSampler == 0u) {
+            p_glGenSamplers(1, &SoftSampler);
+            p_glSamplerParameteri(SoftSampler, GL_TEXTURE_COMPARE_MODE, 0);
+            p_glSamplerParameteri(SoftSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            p_glSamplerParameteri(SoftSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            p_glSamplerParameteri(SoftSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            p_glSamplerParameteri(SoftSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        if (SoftSampler != 0u) {
+            float texel = 2.0f * ShHalfW / (float)ShadowPx;
+
+            p_glBindSampler(2u, SoftSampler);
+            soft[0] = ShDepthR / 12.0f / (texel > 1e-6f ? texel : 1e-6f);
+            soft[1] = 12.0f;
+        }
+    }
+    p_glUniform2f(UShSoft, soft[0], soft[1]);
+}
+
 static void gl_lights_bind(int sunlit)
 {
     static const float U[3] = { 0.0f, 0.75f, 0.66f };
@@ -3431,6 +4272,7 @@ static void gl_lights_bind(int sunlit)
     int ncl = 0, k, c, count = 0, v, pass, reach = 0, tied = 0, kept = 0;
     int fresh = pc_gpu3d_render_fresh();
 
+    GlowN = 0;
     if (!LampsOn) {
         HeldN = 0;
         HeldHaveAnchor = 0;
@@ -3885,7 +4727,7 @@ static void gl_lights_bind(int sunlit)
         pl[slot][2] = vp[2];
         pl[slot][3] = r;
         for (k = 0; k < 3; k++) {
-            pc[slot][k] = col[k] * w;
+            pc[slot][k] = col[k] * w * GL3D_LAMP_STRENGTH;
         }
         pd[slot] = rank;
         ph[slot] = c;
@@ -3992,6 +4834,8 @@ static void gl_lights_bind(int sunlit)
         }
     }
     LampFrameN = count;
+    gl_glow_build((const float (*)[4])pl, (const float (*)[3])pc, ph, count,
+                  sunlit);
     if (count > 0) {
         p_glUniform4fv(UPL, count, &pl[0][0]);
         p_glUniform3fv(UPLCol, count, &pc[0][0]);
@@ -4184,6 +5028,8 @@ static void gl_shadow_pass(void)
         }
     }
     zr = h[2] * 2.0f;
+    ShHalfW = h[0];
+    ShDepthR = zr;
     /* clip.x = (q.x - c.x) / h.x, clip.y likewise, clip.z = (zmax - q.z) / zr * 2 - 1 */
     for (i = 0; i < 3; i++) {
         ShadowMat[i * 4 + 0] = X[i] / h[0];
@@ -4568,6 +5414,14 @@ static void gl_post(const PcGxRenderRegs *r, int reversed, unsigned final,
     }
     p_glUniform1f(UBand, band);
     p_glUniform1i(UFogOn, fog);
+    p_glUniform1i(UGlowN, GlowN);
+    if (GlowN > 0) {
+        p_glUniform4fv(UGlowP, GlowN, &GlowP[0][0]);
+        p_glUniform3fv(UGlowC, GlowN, &GlowC[0][0]);
+        /* the taps a DS pixel and a half from the bulb, at any scale */
+        p_glUniform1f(UGlowTap, 1.5f * (float)RndH / 192.0f);
+        p_glUniform1f(UGlowGain, GlowGain);
+    }
     if (fog) {
         int t[34];
         unsigned k, c = r->FogColor;
@@ -5118,7 +5972,7 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
 {
     const PcGxRenderRegs *r = pc_gpu3d_render_regs();
     int reversed = 0, haveMode = 0, textured, fill, drawn = 0;
-    int i, edge, mark, graded, dsfog, lineBase;
+    int i, edge, mark, graded, dsfog, glow, lineBase;
     unsigned final;
     float grade[4];
     struct gl3d_batch *b;
@@ -5235,6 +6089,8 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     if (WNear == 0.0) {
         WNear = 1.0;
     }
+    gl_wind_frame();
+    CurWind = 0;
     for (i = 0; i < npolys; i++) {
         const PcGxPolygon *p = polys[i];
         int tex = -1, texW = 1, texH = 1;
@@ -5365,6 +6221,24 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             LightSetUse[CurLightSet]++;
             CurFootOn = 0;
             CurBill = 0;
+            CurWind = 0;
+            if (WindFrame && (p->Lamp == 5 || p->Lamp == 6)) {
+                float lo = 1e30f;
+
+                for (k = 0; k < n; k++) {
+                    float h;
+
+                    if (p->Vertices[k] == NULL) {
+                        break;
+                    }
+                    h = gl_wind_height(p->Vertices[k]);
+                    if (h < lo) lo = h;
+                }
+                if (k == n) {
+                    CurWind = p->Lamp;
+                    CurWindMin = lo;
+                }
+            }
             if (n <= 10u) {
                 float sv[10][3], xmin, xmax, ymin, ymax, sl;
 
@@ -5461,7 +6335,14 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     mark = (r->DispCnt & (1u << 5)) != 0;
     graded = gl_grade_now(grade);
     dsfog = (r->DispCnt & (1u << 7)) != 0;
-    edge = (mark || graded || dsfog) && VertN > 0;
+    /* The glow rides the final pass too. Whether a lamp is lit is only
+     * known once the lamps are bound, which is after the target is chosen,
+     * so the pass is taken whenever the table holds any (an empty glow is
+     * the pass copying the picture). */
+    GlowRev = reversed;
+    glow = GlowOn && LampsOn && LightMode != 0 && HeldN > 0
+           && (NightW > 0.0f || !pc_gpu3d_scene_sunlit());
+    edge = (mark || graded || dsfog || glow) && VertN > 0;
     gl_target(edge, final);
     gl_clear(r, reversed);
     if (edge) {
@@ -5512,6 +6393,9 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
                 p_glActiveTexture(GL_TEXTURE1 + 1u);
                 p_glBindTexture(GL_TEXTURE_2D, ShadowTex);
                 p_glActiveTexture(GL_TEXTURE0);
+                gl_soft_bind(1);
+            } else {
+                gl_soft_bind(0);
             }
         }
         p_glEnable(GL_DEPTH_TEST);
@@ -5665,6 +6549,9 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
         }
         p_glDisable(GL_STENCIL_TEST);
         p_glDisable(GL_DEPTH_TEST);
+        if (SoftSampler != 0u) {
+            p_glBindSampler(2u, 0u);    /* the post pass reads unit 2 raw */
+        }
     }
     /* Last, the DS's own order: edge marking is a final pass. */
     if (edge) {
@@ -5678,6 +6565,7 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
                 band);
         GradeFrames += (unsigned long long)graded;
         DsFogFrames += (unsigned long long)dsfog;
+        GlowFrames += (unsigned long long)(GlowN > 0);
         OutlineFrames += (unsigned long long)(mark && band != 1.0f);
     }
 
@@ -5727,6 +6615,19 @@ static void gl_report(void)
     if (DsFogFrames > 0) {
         fprintf(stderr, "pc-gpu3d-gl: the game's own fog drawn on %llu of"
                         " %llu frames\n", DsFogFrames, GlFrames);
+    }
+    if (WindFrames > 0) {
+        fprintf(stderr, "pc-gpu3d-gl: wind on %llu of %llu frames\n",
+                WindFrames, GlFrames);
+    }
+    if (WeatherFrames > 0) {
+        fprintf(stderr, "pc-gpu3d-gl: weather on the ground on %llu of %llu"
+                        " frames\n", WeatherFrames, GlFrames);
+    }
+    if (GlowFrames > 0 || GlowFitBad > 0) {
+        fprintf(stderr, "pc-gpu3d-gl: lamps glowed on %llu of %llu frames,"
+                        " %d frame(s) whose projection would not fit\n",
+                GlowFrames, GlFrames, GlowFitBad);
     }
     if (OutlineW > 0.0f) {
         fprintf(stderr, "pc-gpu3d-gl: outlines drawn at the scale's width on"

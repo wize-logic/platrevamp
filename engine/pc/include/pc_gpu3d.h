@@ -360,7 +360,8 @@ int pc_gpu3d_render_fresh(void);
  * names as a model draws (pc/src/pc_map_lamps.c, an NNS G3D material
  * callback set on every map and prop render object) and says here which
  * kind the polygons that follow belong to: 0 none, 1 a lamp lit by night,
- * 2 a light lit at every hour, 3 a lit window, and 4 water. Every polygon
+ * 2 a light lit at every hour, 3 a lit window, 4 water, 5 a tree's crown
+ * and 6 tall grass (the last two for the wind). Every polygon
  * submitted while a kind is set
  * carries it on its caster (PcGxCaster.Lamp); a material bind of any kind
  * clears it, so a model drawn without the watch never inherits one. The
@@ -383,6 +384,16 @@ void pc_gpu3d_lamp_hold(int kind);
  */
 void pc_gpu3d_scene(int sunlit);
 int pc_gpu3d_scene_sunlit(void);
+
+/*
+ * The field's weather, as the game holds it (an OVERWORLD_WEATHER_* id,
+ * include/constants/overworld_weather.h, already resolved from a map's
+ * yearly table): the field says it every frame and 0 when it is torn
+ * down, so a producer can lay what the weather does onto the ground under
+ * it (PC_GPU3D_WEATHER). Clear (0) until the field speaks.
+ */
+void pc_gpu3d_weather(int weather);
+int pc_gpu3d_scene_weather(void);
 
 /*
  * The world's colour grade: what the host asks a producer to lay over the

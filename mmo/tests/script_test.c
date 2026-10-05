@@ -126,6 +126,26 @@ int script_tests_run(void)
     rc = parse("chat\n", &scr, err, sizeof err);
     CHECK(rc == -1, "chat with no message fails");
 
+    /* The pacing directives a crowd of headless players walks on. */
+    rc = parse("mark\nrun west\nsleep 250\nmove east\nrepeat 0\nrepeat 3\n", &scr, err, sizeof err);
+    CHECK(rc == 0 && scr.count == 6, "mark, run, sleep, move and repeat parse");
+    CHECK(scr.act[0].op == PLATREVAMP_SCRIPT_MARK, "0: mark");
+    CHECK(scr.act[1].op == PLATREVAMP_SCRIPT_RUN && scr.act[1].arg == 2, "1: run west");
+    CHECK(scr.act[2].op == PLATREVAMP_SCRIPT_SLEEP && scr.act[2].arg == 250, "2: sleep 250 ms");
+    CHECK(scr.act[3].op == PLATREVAMP_SCRIPT_MOVE && scr.act[3].arg == 3,
+          "3: move east stays a walk beside run");
+    CHECK(scr.act[4].op == PLATREVAMP_SCRIPT_REPEAT && scr.act[4].arg == 0, "4: repeat 0 is forever");
+    CHECK(scr.act[5].op == PLATREVAMP_SCRIPT_REPEAT && scr.act[5].arg == 3, "5: repeat 3");
+
+    rc = parse("sleep 0\n", &scr, err, sizeof err);
+    CHECK(rc == -1, "sleep 0 fails (a pause must be positive)");
+    rc = parse("sleep\n", &scr, err, sizeof err);
+    CHECK(rc == -1, "sleep with no milliseconds fails");
+    rc = parse("repeat -1\n", &scr, err, sizeof err);
+    CHECK(rc == -1, "a negative repeat fails");
+    rc = parse("run up\n", &scr, err, sizeof err);
+    CHECK(rc == -1, "run with an unknown direction fails");
+
     if (failures)
         printf("script: %d check(s) FAILED\n", failures);
     else

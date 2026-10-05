@@ -25,13 +25,18 @@ typedef enum {
     PLATREVAMP_SCRIPT_FRAMES,       /* pump .arg frames (let a burst settle / pace) */
     PLATREVAMP_SCRIPT_MOVE,         /* send one step; .arg is a facing DIR_* (0..3) */
     PLATREVAMP_SCRIPT_CHAT,         /* send .text as a chat line */
-    PLATREVAMP_SCRIPT_DISCONNECT    /* tear the session down */
+    PLATREVAMP_SCRIPT_DISCONNECT,   /* tear the session down */
+    PLATREVAMP_SCRIPT_RUN,          /* send one running step; .arg is a facing DIR_* */
+    PLATREVAMP_SCRIPT_SLEEP,        /* pump for .arg milliseconds of wall clock */
+    PLATREVAMP_SCRIPT_MARK,         /* where the next `repeat` jumps back to */
+    PLATREVAMP_SCRIPT_REPEAT        /* run mark..here .arg more times; 0 = forever */
 } platrevamp_script_op;
 
 typedef struct {
     platrevamp_script_op op;
     int  arg;         /* AWAIT_STATUS: platrevamp_status; AWAIT_EVENT: platrevamp_event_kind;
-                       * FRAMES: count (>0); MOVE: facing DIR_* (0..3) */
+                       * FRAMES: count (>0); MOVE, RUN: facing DIR_* (0..3);
+                       * SLEEP: milliseconds (>0); REPEAT: passes (0 = forever) */
     char text[MMO_TEXT_BYTES(MMO_CHAT_TEXT_MAX)]; /* CHAT: the line to send */
     int  line;        /* 1-based source line, for the executor's trace */
 } platrevamp_script_action;

@@ -67,6 +67,32 @@ static const struct lamp_token kOwn[] = {
     { "=bf_lake",   4 },
     { "=bf_lakep",  4 },
     { "wfall",      4 },   /* the waterfall props */
+    /* found with the catalog, 2026-10-04: Lake Acuity's own lake, and the
+     * puddle variants the exact rows above missed (a cave's, the _x ones) */
+    { "=l_lake",    4 },
+    { "=lake_lake", 4 },
+    { "=water",     4 },
+    { "=water01",   4 },
+    { "=water02",   4 },
+    { "puddle",     4 },
+    /* What the wind moves (the gl producer's PC_GPU3D_WIND): kind 5 a tree's
+     * crown, 6 tall grass. Found with the atlas on Route 201, 2026-10-04: a
+     * single tree is one material from root to crown (tree01, tree04_2), a
+     * row of trees is two, the crowns (conttree_t) over the bases
+     * (conttree_b, left still); ngrass is the flat lawn and nectgr the tall
+     * grass a wild Pokemon hides in. */
+    { "tree01",      5 },
+    { "tree02",      5 },
+    { "tree2_0",     5 },
+    { "tree3_0",     5 },
+    { "tree04",      5 },
+    { "tree_sbt",    5 },
+    { "bf_tree",     5 },
+    { "g1_tree",     5 },
+    { "conttree_t",  5 },
+    { "conttree2_t", 5 },
+    { "=conttree",   5 },
+    { "nectgr",      6 },
 };
 
 #define TOKENS_MAX 128
@@ -101,7 +127,7 @@ static void tokens_load(void)
                 continue;
             }
             if (sscanf(line, "%16s %d", r.token, &r.kind) != 2
-                || r.kind < 1 || r.kind > 4) {
+                || r.kind < 1 || r.kind > 6) {
                 fprintf(stderr, "pc-lamps: PC_LAMPS row not understood: %s",
                         line);
                 continue;
@@ -196,7 +222,8 @@ static void lamp_trace(const NNSG3dResName *nm, int kind)
     seen[nseen][NNS_G3D_RESNAME_SIZE] = '\0';
     nseen++;
     fprintf(stderr, "pc-lamps: material %.16s is %s\n", nm->name,
-            kind == 4 ? "water" : kind == 3 ? "a lit window"
+            kind == 6 ? "tall grass" : kind == 5 ? "a tree's crown"
+            : kind == 4 ? "water" : kind == 3 ? "a lit window"
             : kind == 2 ? "a light at every hour"
             : kind == 1 ? "a lamp lit by night" : "not a lamp");
 }
