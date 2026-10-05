@@ -160,7 +160,10 @@ as a source patch, so pay it for pointer-heavy signatures and not for
 | `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
 | `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
 | `src/battle/battle_controller_player.c` | `platrevamp_battle_compute()` | whether the local arithmetic runs at all |
-| `src/battle/battle_io_command.c` | `platrevamp_battle_present()` | what the scene actually executed, as it executes it |
+| `src/battle/battle_io_command.c` | `platrevamp_battle_present()`, `platrevamp_battle3d_present()` | what the scene actually executed, as it executes it, and the battle model motion it starts (attack, hit, faint) |
+| `src/pokemon_sprite.c` | `platrevamp_battle3d_draw()`, `_drew()`, `_polygon_id()`, `_measure()` | whether a battler with a package model (`battle3d/<species>.nsbmd`) draws that model instead of its sprite quad and shadow, which polygon ID a sprite takes while models are outlined, and the size of the sprite art a model is fitted to |
+| `src/battle_anim/battle_anim_system.c` | `platrevamp_battle3d_copy()` | whether a move animation's copy of a battler shows anything: a battler drawn as a model moves by its own motion, so its copies are left clear |
+| `src/battle/battle_main.c` | `platrevamp_battle3d_arm()` | that only the battle's own sprite draw may swap in models, so other screens keep their sprites |
 | `src/communication_system.c` | `platrevamp_link_battle_net_id()`, `_connected()`, `platrevamp_underground_comm_up()`, `platrevamp_ug_send()`, `platrevamp_ug_net_id()`, `platrevamp_ug_queued()`, `platrevamp_ug_player_connected()`, `platrevamp_underground_set_movement_state()` | which net id a link battle runs under, how many of us there are, that the Underground's top screen may draw the local marker, who is present down there (which is how a talk menu notices the other player has gone), and the pipe every one of the Underground's own commands goes round |
 | `src/communication_information.c` | `platrevamp_comm_trainer_info()` and eleven `sCommInfo` guards | who a net id is when the cavern's own text asks for a name, and a link battle result written into a record store the comm boot never made |
 | `src/unk_0207A6DC.c` | `platrevamp_link_battle_active()` | the comm command table is not registered for a battle whose transport is our own |
@@ -593,8 +596,8 @@ were written down about them were wrong: the field's FIELD1 is **0xC4000** from
 `sMapLoadMode[]`, not the 0x20000 of `HEAP_SIZE_FIELD1` (which only
 `clear_game.c` uses), and its free space on a settled map is **69–209 KB** across
 nine outdoor maps, not 7 KB — what a raise runs into is the map load's transient
-peak, not the steady state. FIELD1 is **+0x14000** and FIELD2 **+0x4000** here,
-out of a **+0x1A000** APPLICATION taken from the main arena's unused tail so that
+peak, not the steady state. FIELD1 is **+0x1E000** and FIELD2 **+0x4000** here,
+out of a **+0x23000** APPLICATION taken from the main arena's unused tail so that
 nothing already allocated loses room. At those sizes 160 objects with 200
 animation managers load every probe map, where before the raise the second map
 aborted on an exhausted heap. **The twelve below is therefore no longer a heap

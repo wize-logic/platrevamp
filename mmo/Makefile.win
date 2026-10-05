@@ -315,6 +315,7 @@ $(WINPROBE2): $(ROOT)/tools/win_guest_probe.c $(LIB)
 # package.sh's rule is about the cartridge and what comes out of it -- and its
 # licence (zlib) asks for nothing this build does not already do.
 $(VIEWER): $(BUILD)/SDL2.dll
+$(MODELKIT): $(BUILD)/SDL2.dll | $(WINDEPS)/.ok
 $(BUILD)/SDL2.dll: | $(WINDEPS)/.ok
 	@mkdir -p $(BUILD)
 	@cp -f $(SDL2_MINGW)/bin/SDL2.dll $@

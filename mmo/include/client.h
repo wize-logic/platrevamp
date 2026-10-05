@@ -1503,6 +1503,11 @@ int platrevamp_client_attach_fd(platrevamp_client *c, int fd, const platrevamp_c
  * a pinned timestamp will eventually fail — so it is for offline fixtures. */
 void platrevamp_client_pin_hello_time(platrevamp_client *c, s64 timestamp);
 
+/* Trust `root` (a 65-byte uncompressed P-256 point, kept by reference) instead
+ * of the pinned root key for every session this client starts; NULL is the
+ * pinned key again. For fixtures signed under a key the build does not pin. */
+void platrevamp_client_trust_root(platrevamp_client *c, const u8 *root);
+
 /* Send the local player's confirmed one-tile step to the server. `from_x`/`from_z`
  * are the tile the player just LEFT (the field's x and z map axes; z is the
  * server's y, its north-south axis); `dir` is the engine facing DIR_* stepped

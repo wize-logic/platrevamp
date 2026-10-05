@@ -734,7 +734,7 @@ int platrevamp_underground_item_menu(FieldSystem *fs, void *menuVoid)
  * Retail carves 0xF000 for the communication heap and HEAP_SIZE_UNDERGROUND
  * (0xE800) for the text one, both out of APPLICATION, and they fit because a
  * cartridge's field heaps are a cartridge's. This build has already spent
- * APPLICATION's spare on the crowd -- FIELD1 is 0x14000 bigger and FIELD2
+ * APPLICATION's spare on the crowd -- FIELD1 is 0x1E000 bigger and FIELD2
  * 0x4000 (platrevamp_heap.c) -- so the pair no longer both fit, and the second one
  * failing is a cavern with no mining, no spheres and no menu.
  *

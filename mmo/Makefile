@@ -172,11 +172,21 @@ endif
 # the servers here and nothing else -- and a build pointed at another server has
 # to be given that server's key too, or every session of it ends at the last
 # line of the handshake. A pem (public or private) or the uncompressed point as
-# hex; tools/rootkey.sh turns either into the bytes. The default below is this
-# tree's own server.game/src/main/resources/game.public.pem, transcribed once so
-# that a checkout with no keys generated yet still builds a client the committed
-# capture fixtures verify against. mmo/dist.sh pins the live server's key for a
-# release, next to the live address.
+# hex; tools/rootkey.sh turns either into the bytes.
+#
+# THE DEFAULT FOLLOWS THIS MACHINE'S SERVER. The keypair is generated per
+# machine (keys/build/, copied into server.game's resources on every server
+# build, which is the file start-server.sh signs with) and generated again when
+# it is missing, so a transcribed key goes stale the moment that happens and
+# every client built after it dies at the handshake with "ServerHello
+# signature does not verify". So the default is the public half of the key the
+# server signs with -- its resources copy, else keys/build/ -- read on every
+# make (the pin header is rewritten each time): a client built here always
+# trusts the server here, with nothing to remember. Only a checkout with no keys yet falls back to the key below,
+# transcribed once from the first server this tree ran. The suite's captured
+# handshake vectors are checked under their own key (tests/capture_root.h),
+# not the pin, so they hold under either. mmo/dist.sh pins the live server's key
+# for a release, next to the live address.
 # A working build dials the local server, and a local server is reached at this
 # machine's WSL2 address, never 127.0.0.1: from Windows and from a device on the
 # network that name is the dialler itself. The address moves when WSL restarts;
@@ -189,7 +199,9 @@ SERVER_HOST       ?= $(or $(LOCAL_HOST),127.0.0.1)
 SERVER_LOGIN_PORT ?= 2106
 SERVER_GAME_PORT  ?= 7777
 SERVER_SETTABLE   ?= 1
-SERVER_ROOT_KEY   ?= 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
+SERVER_ROOT_KEY_FALLBACK := 04f2f15c9a2d16be5bfead5329af7a9d1841e68431d1e680261b31cdfc7461dffce4b255957915a51ed70147583ecdc7c243f39c2f7d5f172a69073112e9d4b56b
+SERVER_ROOT_KEY   ?= $(or $(wildcard $(abspath $(ROOT)/..)/server.game/src/main/resources/game.public.pem),\
+                         $(wildcard $(abspath $(ROOT)/..)/keys/build/game.public.pem),$(SERVER_ROOT_KEY_FALLBACK))
 
 # DEV_FEATURES is the other seam. A release is a Sinnoh client: the screens
 # that belong to the ported regions -- HeartGold's Pokegear, the Johto and
@@ -878,6 +890,37 @@ $(VIEWER): $(VIEWSRC) $(VIEWHDR) $(PIN)
 	    $(VIEWLINK)
 	@echo "viewer: ok ($(VIEWER))"
 
+# modelkit: the Nitro G3D model and animation tool (modelkit/mk.h) -- view,
+# render, glTF export and import for every Gen 4/5 model and animation kind.
+# Native like the viewer. The window needs SDL2; without it the same program
+# builds headless and every command but `view` still works. Makefile.win's SDL
+# flags (with its -Dmain=SDL_main) make it the Windows build unchanged.
+MODELKIT ?= $(BUILD)/modelkit$(EXE)
+MKSRC    := $(wildcard $(ROOT)/modelkit/*.c)
+MKFLAGS  ?= $(VIEWOPT) -O2 -std=gnu99 -Wall -Wextra -Wno-unused-parameter
+.PHONY: modelkit
+modelkit: $(MODELKIT)
+$(MODELKIT): $(MKSRC) $(ROOT)/modelkit/mk.h
+	@mkdir -p $(BUILD)
+	$(CC) $(MKFLAGS) $(if $(SDL_LIBS),-DMK_SDL $(SDL_CFLAGS)) -I$(ROOT)/modelkit -o $@ \
+	    $(MKSRC) $(SDL_LIBS) -lm
+	@echo "modelkit: ok ($(MODELKIT))$(if $(SDL_LIBS),, -- headless: no SDL2)"
+
+# xyport: Pokemon X/Y battle models out of the player's own cartridge
+# (xymodel/xy.h) -- the developer's copy of what the launcher's battle3d
+# compose runs at Play. Native and headless; modelkit's importer is linked in,
+# not its window.
+XYPORT   ?= $(BUILD)/xyport$(EXE)
+XYLIBSRC := $(filter-out %/xyport.c,$(wildcard $(ROOT)/xymodel/*.c))
+MKLIBSRC := $(filter-out %/mk_main.c %/mk_view.c,$(MKSRC))
+.PHONY: xyport
+xyport: $(XYPORT)
+$(XYPORT): $(XYLIBSRC) $(ROOT)/xymodel/xyport.c $(ROOT)/xymodel/xy.h $(MKLIBSRC) $(ROOT)/modelkit/mk.h
+	@mkdir -p $(BUILD)
+	$(CC) $(MKFLAGS) -I$(ROOT)/modelkit -I$(ROOT)/xymodel -o $@ $(XYLIBSRC) $(ROOT)/xymodel/xyport.c \
+	    $(MKLIBSRC) -lm
+	@echo "xyport: ok ($(XYPORT))"
+
 # The front door: the window a player meets before a frame exists. Native,
 # raylib + raygui for the interactive window, under mmo/ like the rest of it.
 # launch_plan.c, which holds everything it decides without a screen, is also
@@ -893,6 +936,7 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/launcher/soundcompose.c \
              $(ROOT)/launcher/followcompose.c \
              $(ROOT)/launcher/lookcompose.c \
+             $(ROOT)/launcher/battle3dcompose.c $(XYLIBSRC) $(MKLIBSRC) \
              $(ROOT)/launcher/launch_menu.c \
              $(ROOT)/launcher/xp_stat_compat.c \
              $(ROOT)/launcher/feed.c $(ROOT)/launcher/feed_verify.c \
@@ -914,6 +958,8 @@ LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/include/save_bundle.h \
              $(ROOT)/launcher/nitrorom.h \
              $(ROOT)/launcher/speciescompose.h \
+             $(ROOT)/launcher/battle3dcompose.h $(ROOT)/xymodel/xy.h \
+             $(ROOT)/xymodel/xy_internal.h $(ROOT)/modelkit/mk.h \
              $(ROOT)/mods/platrevamp/include/blackcompose.h \
              $(ROOT)/src/species_port.gen.h \
              $(ROOT)/include/species_port.h \

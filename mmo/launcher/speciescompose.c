@@ -7,6 +7,7 @@
  *   engine_id   portspecies.engine_species
  *   tables      the personal/learnset/evolution third of portspecies.fill
  */
+#include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3673,5 +3674,250 @@ int mmo_speciescompose_ensure(const mmo_launch_settings *s,
     if (note != NULL)
         note(ud, "the Pokemon your cartridges add are ready; they are kept for "
                  "next time");
+    return 1;
+}
+
+/* --------------------------------------------------- a package staged by hand */
+
+static void sc_imports_path(const mmo_launch_settings *s, const char *port_exe,
+                            char *pkg, size_t cap)
+{
+    char root[MMO_LAUNCH_PATH];
+
+    mmo_launch_mods_root(s, port_exe, root, sizeof root);
+    snprintf(pkg, cap, "%s%s%s", root, mmo_plat_sep(), "imports");
+}
+
+static int sc_has_file(const char *pkg, const char *name)
+{
+    char path[MMO_LAUNCH_PATH + 64];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s%s%s", pkg, mmo_plat_sep(), name);
+    f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
+static void sc_copy_name(const char *b, const char *e, char *out, size_t cap)
+{
+    size_t n = 0;
+
+    for (; b < e && n + 1 < cap; b++)
+        out[n++] = *b == '_' ? ' ' : *b;
+    out[n] = '\0';
+}
+
+/* One side of a port.log line, as the name a player knows it by. The kinds
+ * write it two ways: the parenthesised word when it is a word
+ * ("a/0/5/8/330..334 (leader_falkner)"), else the word in front of a
+ * parenthesised number ("chikorita (152)"). */
+static void sc_side_name(const char *b, const char *e, char *out, size_t cap)
+{
+    const char *tok[16][2];
+    int n = 0;
+    int i;
+
+    out[0] = '\0';
+    while (b < e && n < 16) {
+        while (b < e && *b == ' ')
+            b++;
+        if (b >= e)
+            break;
+        tok[n][0] = b;
+        while (b < e && *b != ' ')
+            b++;
+        tok[n][1] = b;
+        n++;
+    }
+    for (i = 0; i < n; i++) {
+        const char *tb = tok[i][0], *te = tok[i][1], *q;
+        int word = 0;
+
+        if (te - tb < 3 || tb[0] != '(' || te[-1] != ')')
+            continue;
+        for (q = tb + 1; q < te - 1; q++)
+            if (*q < '0' || *q > '9')
+                word = 1;
+        if (word) {
+            sc_copy_name(tb + 1, te - 1, out, cap);
+            return;
+        }
+        if (i > 0) {
+            sc_copy_name(tok[i - 1][0], tok[i - 1][1], out, cap);
+            return;
+        }
+    }
+    if (n > 0)
+        sc_copy_name(tok[0][0], tok[0][1], out, cap);
+}
+
+int mmo_speciescompose_staged(const mmo_launch_settings *s,
+                              const char *port_exe, char *out, size_t cap)
+{
+    char pkg[MMO_LAUNCH_PATH + 32];
+    char path[MMO_LAUNCH_PATH + 64];
+    char line[512];
+    /* modport appends to port.log on every run, so the same swap is written
+     * once per run; it is one change to a player */
+    char pairs[32][96];
+    int npairs = 0;
+    size_t at;
+    int i;
+    FILE *f;
+
+    if (out != NULL && cap > 0)
+        out[0] = '\0';
+    sc_imports_path(s, port_exe, pkg, sizeof pkg);
+    if (!sc_has_file(pkg, "mod.toml") || sc_has_file(pkg, "composed.txt")
+        || sc_has_file(pkg, "composing.txt"))
+        return 0;
+    if (out == NULL || cap == 0)
+        return 1;
+
+    snprintf(path, sizeof path, "%s%s%s", pkg, mmo_plat_sep(), "port.log");
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        snprintf(out, cap, "no port.log says what it changes");
+        return 1;
+    }
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *arrow = strstr(line, " -> ");
+        char *first = strchr(line, ' ');
+        char *end = line + strlen(line);
+        char from[40], to[40], pair[96];
+
+        if (arrow == NULL || first == NULL || first >= arrow)
+            continue;
+        while (end > arrow && (end[-1] == '\n' || end[-1] == '\r'))
+            end--;
+        sc_side_name(first, arrow, from, sizeof from);
+        sc_side_name(arrow + 4, end, to, sizeof to);
+        if (from[0] == '\0' || to[0] == '\0')
+            continue;
+        snprintf(pair, sizeof pair, "%s -> %s", from, to);
+        for (i = 0; i < npairs; i++)
+            if (strcmp(pairs[i], pair) == 0)
+                break;
+        if (i == npairs && npairs < 32)
+            snprintf(pairs[npairs++], sizeof pairs[0], "%s", pair);
+    }
+    fclose(f);
+
+    if (npairs == 0) {
+        snprintf(out, cap, "its port.log names no changes");
+        return 1;
+    }
+    snprintf(out, cap, "%d change%s: ", npairs, npairs == 1 ? "" : "s");
+    at = strlen(out);
+    for (i = 0; i < npairs; i++) {
+        const char *sep = i == 0 ? "" : ", ";
+        size_t want = strlen(sep) + strlen(pairs[i]);
+
+        /* room kept for the ", ..." that says the list goes on */
+        if (at + want + 6 > cap) {
+            snprintf(out + at, cap - at, ", ...");
+            break;
+        }
+        snprintf(out + at, cap - at, "%s%s", sep, pairs[i]);
+        at += want;
+    }
+    return 1;
+}
+
+int mmo_speciescompose_rebuild(const mmo_launch_settings *s,
+                               const char *port_exe,
+                               void (*note)(void *ud, const char *line),
+                               void *ud, char *out, size_t cap)
+{
+    char pkg[MMO_LAUNCH_PATH + 32];
+    char aside[MMO_LAUNCH_PATH + 64];
+    char bw_file[MMO_LAUNCH_PATH];
+    char why[160];
+    char stamp[32];
+    char err[256] = "";
+    const char *name;
+    struct stat st;
+    int n;
+
+    out[0] = '\0';
+    if (!mmo_speciescompose_staged(s, port_exe, NULL, 0)) {
+        snprintf(out, cap, "imports is already the one your cartridges make");
+        return 0;
+    }
+    /* Asked before anything moves: the load list still names `imports`, so
+     * moving it away with no fill to follow would leave the next Play
+     * without one. */
+    if (!mmo_sound_slot_status(s, MMO_LAUNCH_CART_BLACK, bw_file,
+                               sizeof bw_file, why, sizeof why)) {
+        snprintf(out, cap, "the fresh package is made from your Black or White "
+                 "(%s): choose it above first", why);
+        return 0;
+    }
+    if (s->rom[0] == '\0') {
+        snprintf(out, cap, "the fresh package is made against your Platinum, "
+                 "and none is chosen");
+        return 0;
+    }
+    {
+        FILE *pt = fopen(s->rom, "rb");
+        FILE *bw = fopen(bw_file, "rb");
+        int ok = pt != NULL && bw != NULL;
+
+        if (pt != NULL)
+            fclose(pt);
+        if (bw != NULL)
+            fclose(bw);
+        if (!ok) {
+            snprintf(out, cap, "cannot open your %s cartridge, so nothing "
+                     "was moved", pt == NULL ? "Platinum" : "Black or White");
+            return 0;
+        }
+    }
+
+    sc_imports_path(s, port_exe, pkg, sizeof pkg);
+    mmo_plat_stamp(stamp, sizeof stamp);     /* YYYY-MM-DD HH:MM:SS */
+    snprintf(aside, sizeof aside, "%s.mine-%.4s%.2s%.2s", pkg, stamp,
+             stamp + 5, stamp + 8);
+    for (n = 2; stat(aside, &st) == 0 && n < 100; n++)
+        snprintf(aside, sizeof aside, "%s.mine-%.4s%.2s%.2s-%d", pkg, stamp,
+                 stamp + 5, stamp + 8, n);
+    if (rename(pkg, aside) != 0) {
+        snprintf(out, cap, "could not move your imports aside: %s",
+                 strerror(errno));
+        return 0;
+    }
+    name = mmo_plat_last_sep(aside);
+    name = name != NULL ? name + 1 : aside;
+
+    if (mmo_speciescompose_ensure(s, port_exe, note, ud, err, sizeof err) < 1) {
+        /* Put the player's own back where the load list looks, and the half
+         * fill beside it rather than deleted: the next Play then loads what
+         * it loaded before, not a directory with no mod.toml. */
+        char failed[MMO_LAUNCH_PATH + 64];
+
+        snprintf(failed, sizeof failed, "%s.unfilled", pkg);
+        for (n = 2; stat(failed, &st) == 0 && n < 100; n++)
+            snprintf(failed, sizeof failed, "%s.unfilled-%d", pkg, n);
+        if (stat(pkg, &st) == 0 && rename(pkg, failed) != 0) {
+            snprintf(out, cap, "the fresh package did not fill (%s), and your "
+                     "own is kept as %s", err[0] != '\0' ? err : "no reason given",
+                     name);
+            return -1;
+        }
+        if (rename(aside, pkg) != 0) {
+            snprintf(out, cap, "the fresh package did not fill (%s), and your "
+                     "own is kept as %s", err[0] != '\0' ? err : "no reason given",
+                     name);
+            return -1;
+        }
+        snprintf(out, cap, "the fresh package did not fill (%s); your own "
+                 "imports is back in place", err[0] != '\0' ? err : "no reason given");
+        return -1;
+    }
+    snprintf(out, cap, "imports is filled from your cartridges; your own "
+             "package is kept as %s", name);
     return 1;
 }

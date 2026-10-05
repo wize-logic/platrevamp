@@ -273,8 +273,14 @@ pin_root_key() {
     if [[ -n "$SERVER_ROOT_KEY" ]]; then
         printf '%s' "$SERVER_ROOT_KEY"
     else
-        sed -n 's/^SERVER_ROOT_KEY  *?= *//p' "$ROOT/Makefile" | head -1
+        tree_root_key
     fi
+}
+
+# The tree's default, as make works it out: this machine's server key when it
+# has one, else the Makefile's fallback (see SERVER_ROOT_KEY there).
+tree_root_key() {
+    env -u SERVER_ROOT_KEY make -s -f "$ROOT/Makefile" print-SERVER_ROOT_KEY 2>/dev/null | tail -1
 }
 
 rootkey_bytes() {  # rootkey_bytes <pem-or-hex>
@@ -694,7 +700,7 @@ if [[ "$BUILD" -eq 1 ]]; then
     # handshake completes, and a build can dial the right address while
     # trusting the wrong signer.
     pinned="$(rootkey_bytes "$(pin_root_key)")"
-    tree="$(rootkey_bytes "$(sed -n 's/^SERVER_ROOT_KEY  *?= *//p' "$ROOT/Makefile" | head -1)")"
+    tree="$(rootkey_bytes "$(tree_root_key)")"
     pinhex="${pinned//0x/}"; pinhex="${pinhex//,/}"
     dials="${SERVER_HOST:-$(pin_host)}"
     if [[ -z "$pinned" ]]; then

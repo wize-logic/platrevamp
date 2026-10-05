@@ -18,6 +18,7 @@
 #include "client.h"
 #include "codec.h"
 #include "session.h"
+#include "capture_root.h"
 
 static int failures;
 
@@ -33,7 +34,7 @@ static int failures;
 
 /* The point captured live from the login server, with a signature minted by
  * openssl over what a ServerHello signature covers — the point, the checksum
- * size and the client's hello timestamp — under the key the client pins. Body
+ * size and the client's hello timestamp — under MMO_CAPTURE_ROOT. Body
  * only; the frame prefix is added by the test. The same vector as session_test's
  * SERVER_HELLO_BOUND16, so the millisecond below is not ours to choose. */
 /* provenance: transport | SERVER_HELLO_BODY — the same signed ServerHello as session_test.c */
@@ -128,6 +129,7 @@ static void test_handshake_kickoff(void)
 {
     printf("handshake kickoff:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c || attach_pair(c, &peer) != 0) { CHECK(0, "socketpair"); return; }
 
@@ -157,6 +159,7 @@ static void test_reassembly_and_bad_signature(void)
 {
     printf("reassembly + bad-signature handshake:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c || attach_pair(c, &peer) != 0) { CHECK(0, "socketpair"); return; }
     pump_n(c, 2); /* flush ClientHello */
@@ -194,6 +197,7 @@ static void test_drop_not_hang(void)
 {
     printf("dropped link mid-handshake:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c || attach_pair(c, &peer) != 0) { CHECK(0, "socketpair"); return; }
     pump_n(c, 2);
@@ -216,6 +220,7 @@ static void test_valid_hello_advances_to_auth(void)
 {
     printf("valid ServerHello -> AUTHENTICATING:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c || attach_pair(c, &peer) != 0) { CHECK(0, "socketpair"); return; }
     pump_n(c, 2);
@@ -258,6 +263,7 @@ static void test_self_tile_unknown_before_join(void)
 {
     printf("self tile is unknown before joining a map:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     if (!c) { CHECK(0, "alloc"); return; }
     int x = 4242, z = 2424;
     CHECK(platrevamp_client_self_tile(c, &x, &z) == -1,
@@ -281,6 +287,7 @@ static void test_restart_hangs_up_the_old_socket(void)
 {
     printf("a restart hangs up the session it replaces:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c || attach_pair(c, &peer) != 0) { CHECK(0, "socketpair"); return; }
     pump_n(c, 2); /* flush ClientHello */
@@ -323,6 +330,7 @@ static void test_no_login_refusal_until_the_server_sends_one(void)
 {
     printf("no login refusal until one arrives:\n");
     platrevamp_client *c = platrevamp_client_new();
+    platrevamp_client_trust_root(c, MMO_CAPTURE_ROOT);   /* the vector's key */
     int peer;
     if (!c) { CHECK(0, "alloc"); return; }
     CHECK(platrevamp_client_login_refusal(c) == -1,

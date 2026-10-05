@@ -463,6 +463,17 @@ What follows is the part of that client's answer that is not ours to take.
   client asks the terrain instead, which on this engine is the better source:
   it holds the BDHC the server has never had.
 
+**The server's half is retail's too** (2026-10-04, `MovementService`). That
+client sends c2s 0x06 for a step it has already committed, and for a wall bump,
+from the tile it left, and expects nothing back (`ln1.bI`; `FL1.lf` would restart
+its step timer on any echo). So a step from the server's tile is taken or kept as
+a turn, silently either way; a step from any other tile is answered with the hard
+seat on s2c 0x11 (`Tp0` -> `NV0.yN0`); and nothing counts how fast steps arrive,
+because that client paces itself (`NV0.bj1`) and has no answer for a refusal on
+timing. The step-rate ceiling and the face-turn and position snap-backs it
+replaced are gone. A step under a script's lock changes nothing and is not
+answered, as retail's client sends none under s2c 0x0E.
+
 **And one thing this server does that 31914 has no packet for.** A correction
 that names a tile this client refuses ends with the client re-reporting its own
 position. That client simply keeps its position and says nothing, because it has

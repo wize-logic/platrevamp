@@ -69,8 +69,16 @@
  * that strtol reads at base 0 -- so `PLATREVAMP_HEAP_FIELD1_EXTRA=0` is the engine's
  * own heap and `=-0x4000` is a smaller one, which is the only way to reach the
  * wall on purpose. The heap trap in platrevamp_crowd.c is what says so when a run
- * does. */
-#define PLATREVAMP_HEAP_FIELD1_EXTRA_DEFAULT 0x14000
+ * does.
+ *
+ * FIELD1 was +0x14000 until a session entering Jubilife with the hgss package
+ * stopped in FieldMap_Init's map-texture load, "heap 4 had no room for 1668
+ * bytes": the area's textures are read whole into FIELD1 before upload, and
+ * hgss's set for that area peaks above what +0x14000 leaves, though the map
+ * settles with 69 KB free. +0x18000 was the first step that loaded
+ * (2026-10-04, online, 160 objects and 200 animation managers); +0x1E000
+ * keeps 24 KB past it for areas nobody has measured. */
+#define PLATREVAMP_HEAP_FIELD1_EXTRA_DEFAULT 0x1E000
 #define PLATREVAMP_HEAP_FIELD2_EXTRA_DEFAULT 0x4000
 #define PLATREVAMP_HEAP_FIELD3_EXTRA_DEFAULT 0
 
@@ -83,9 +91,12 @@
  * The main arena is the port's 4 MB main-RAM mapping and it is carved exactly
  * once, at boot, by Heap_InitSystem and the handful of allocations InitSystem
  * makes after it -- measured with the field up, its unused tail never moves.
- * That tail is the budget: it was 178,360 bytes untouched, and this leaves well
- * over a third of it for whoever needs it next. */
-#define PLATREVAMP_HEAP_APPLICATION_EXTRA_DEFAULT 0x1A000
+ * That tail is the budget: it was 178,360 bytes untouched, and with the
+ * reserve below kept back the most APPLICATION can take is 0x23C30 (the same
+ * on Linux and Windows). This is 0x1000 over the field raises' sum and short of
+ * that ceiling, so the clamp never fires and APPLICATION keeps the ~70 KB
+ * spare the trade table's and the Underground's heaps are taken from. */
+#define PLATREVAMP_HEAP_APPLICATION_EXTRA_DEFAULT 0x23000
 
 /* What is left of the arena for the allocations InitSystem makes after the heaps
  * -- four task managers and the filesystem table -- plus room to spare. The raise

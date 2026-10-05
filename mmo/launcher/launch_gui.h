@@ -70,6 +70,15 @@ struct launch_gui_host {
      */
     int                (*save_export)(void *ctx);
     int                (*save_import)(void *ctx);
+    /*
+     * An `imports` package somebody staged by hand, which Play loads as it
+     * stands and never refills (speciescompose.h). `imports_staged` returns 1
+     * with what it changes when there is one; `imports_rebuild` keeps it under
+     * another name and fills a fresh one from the cartridges, saying what it
+     * did through the status line. NULL in a host with no install.
+     */
+    int                (*imports_staged)(void *ctx, char *out, size_t cap);
+    int                (*imports_rebuild)(void *ctx);
     void                 *ctx;
 };
 

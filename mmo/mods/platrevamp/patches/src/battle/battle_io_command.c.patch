@@ -1,6 +1,6 @@
 --- a/src/battle/battle_io_command.c
 +++ b/src/battle/battle_io_command.c
-@@ -228,8 +228,12 @@
+@@ -229,8 +229,18 @@
  
  void BattleSystem_ExecuteBattlerCommand(BattleSystem *battleSys, BattlerData *battlerData)
  {
@@ -10,6 +10,12 @@
      if (battlerData->data[0]) {
          battlerData->msgPending = 0;
 +        platrevamp_battle_present(battlerData->battler, battlerData->data);
++        {
++            /* and a battle model's motion for it (platrevamp_battle3d.c) */
++            extern void platrevamp_battle3d_present(int battler, const void *data);
++
++            platrevamp_battle3d_present(battlerData->battler, battlerData->data);
++        }
          sBattleCommands[battlerData->data[0]](battleSys, battlerData);
      }
  }

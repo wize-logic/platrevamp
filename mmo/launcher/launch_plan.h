@@ -27,6 +27,8 @@ extern "C" {
 #endif
 
 #define MMO_LAUNCH_PATH  512
+/* The package the X/Y battle models are composed into, under the mods root. */
+#define MMO_BATTLE3D_PACKAGE "xymodels"
 #define MMO_LAUNCH_TEXT  128
 #define MMO_LAUNCH_NAME   64
 #define MMO_LAUNCH_BIND  256
@@ -267,6 +269,12 @@ typedef struct {
     char rom_hg[MMO_LAUNCH_PATH];       /* a Heart Gold cartridge, when it
                                          * is not beside the Platinum one */
     char rom_bw[MMO_LAUNCH_PATH];       /* a Black or White cartridge, same */
+    char rom_xy[MMO_LAUNCH_PATH];       /* a decrypted Pokemon X or Y image
+                                         * (.3ds/.cci/.cxi): the battle
+                                         * models' source (battle3dcompose) */
+    int  battle3d;                      /* 0/1, default 0: battlers drawn as
+                                         * their X/Y models, composed at Play
+                                         * out of rom_xy into `xymodels` */
     /* Runtime content packages. The engine reads these as PC_MODS / PC_MODS_DIR
      * at boot (pc_modfs_boot). Empty means not chosen: the plan omits them,
      * and an unset PC_MODS loads nothing. Listing the compile-time plugin
@@ -300,6 +308,8 @@ typedef struct {
 const char *mmo_launch_layout_name(int layout);
 const char *mmo_launch_filter_name(int filter);
 const char *mmo_launch_fit_name(int fit);
+/* 1 when smooth text and smooth textures may be on: a debug build only. */
+int mmo_launch_smoothing_allowed(void);
 const char *mmo_launch_field_hz_name(int field_hz);
 const char *mmo_launch_light_name(int light);
 const char *mmo_launch_button_mode_name(int mode);

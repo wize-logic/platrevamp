@@ -21,6 +21,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "WATER",        MMO_LAUNCH_ROW_CHOICE },
     { "SEASONS",      MMO_LAUNCH_ROW_CHOICE },
     { "CLOUDS",       MMO_LAUNCH_ROW_CHOICE },
+    { "3D BATTLERS",  MMO_LAUNCH_ROW_CHOICE },
     { "FADES",        MMO_LAUNCH_ROW_CHOICE },
     { "TEXT",         MMO_LAUNCH_ROW_CHOICE },
     { "TEXTURES",     MMO_LAUNCH_ROW_CHOICE },
@@ -31,7 +32,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "RENDER SCALE", MMO_LAUNCH_ROW_CHOICE },
     { "3D DETAIL",    MMO_LAUNCH_ROW_CHOICE },
     { "FILTER",       MMO_LAUNCH_ROW_CHOICE },
-    { "FIT",          MMO_LAUNCH_ROW_CHOICE },
+    { "SCALING",      MMO_LAUNCH_ROW_CHOICE },
     { "FULLSCREEN",   MMO_LAUNCH_ROW_CHOICE },
     { "SOUND",        MMO_LAUNCH_ROW_CHOICE },
     { "BUTTONS",      MMO_LAUNCH_ROW_CHOICE },
@@ -122,11 +123,19 @@ static void row_cycle(mmo_launch_menu *m, int r, int dir)
     case MMO_LAUNCH_R_WATER:      s->water = !s->water; break;
     case MMO_LAUNCH_R_GRADE:      s->grade = !s->grade; break;
     case MMO_LAUNCH_R_CLOUDS:     s->clouds = !s->clouds; break;
+    case MMO_LAUNCH_R_BATTLE3D:   s->battle3d = !s->battle3d; break;
     case MMO_LAUNCH_R_DEPTH:
         s->view_depth = s->view_depth == 8 ? 6 : 8;
         break;
-    case MMO_LAUNCH_R_SMOOTH2D:   s->smooth_2d = !s->smooth_2d; break;
-    case MMO_LAUNCH_R_FILTER3D:   s->filter_world = !s->filter_world; break;
+    /* debug build rows: a release shows them off and does not move them */
+    case MMO_LAUNCH_R_SMOOTH2D:
+        if (mmo_launch_smoothing_allowed())
+            s->smooth_2d = !s->smooth_2d;
+        break;
+    case MMO_LAUNCH_R_FILTER3D:
+        if (mmo_launch_smoothing_allowed())
+            s->filter_world = !s->filter_world;
+        break;
     case MMO_LAUNCH_R_OUTLINES:   s->outlines_ds = !s->outlines_ds; break;
     case MMO_LAUNCH_R_FULLSCREEN: s->fullscreen = !s->fullscreen; break;
     case MMO_LAUNCH_R_AUDIO:      s->audio = !s->audio; break;
@@ -199,11 +208,19 @@ const char *mmo_launch_menu_value(const mmo_launch_menu *m, int r,
     case MMO_LAUNCH_R_CLOUDS:
         return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
              : s->clouds ? "ON" : "OFF";
+    case MMO_LAUNCH_R_BATTLE3D:
+        /* the X/Y image itself is chosen on the settings face, which has a
+         * file dialog; this row only switches its models on */
+        return !s->battle3d ? "OFF" : s->rom_xy[0] != '\0' ? "ON" : "ON (CHOOSE X/Y IN SETTINGS)";
     case MMO_LAUNCH_R_DEPTH:
         return s->view_depth == 8 ? "SMOOTH" : "DS (SIXTEEN STEPS)";
     case MMO_LAUNCH_R_SMOOTH2D:
+        if (!mmo_launch_smoothing_allowed())
+            return "BLOCKS (DEBUG BUILD ONLY)";
         return s->smooth_2d ? "SMOOTH" : "BLOCKS";
     case MMO_LAUNCH_R_FILTER3D:
+        if (!mmo_launch_smoothing_allowed())
+            return "DS (DEBUG BUILD ONLY)";
         return s->light == MMO_LIGHT_VANILLA ? "OFF (DS LIGHTING)"
              : s->filter_world ? "SMOOTH" : "DS";
     case MMO_LAUNCH_R_OUTLINES:

@@ -89,13 +89,13 @@ else
     bad "the client is built before the keypair exists (generate line '$gen', pin line '$pin')"
 fi
 
-# 4b. and the plain build stage pins nothing, because the client suite's own
-#     committed ServerHello vectors verify under the Makefile's default and
-#     under no other key: a build stage that pinned a generated one would turn
-#     `ci.sh all` red on any desk whose server key is not this repository's.
+# 4b. and the plain build stage pins nothing: the Makefile's default already
+#     follows this machine's server key (keys/build/game.public.pem when it
+#     exists), and the suite's captured vectors are checked under their own
+#     key (tests/capture_root.h), so a pin here could only be a stale copy.
 b_out=$("$CI" --dry-run build 2>&1 || true)
 case "$b_out" in
-    *SERVER_ROOT_KEY*) bad "the plain build stage pins a root key; the committed handshake vectors in the client suite verify only under the Makefile default" ;;
+    *SERVER_ROOT_KEY*) bad "the plain build stage pins a root key; the Makefile's default is this machine's server key already" ;;
     *) ok "the plain build stage leaves the pinned key to the Makefile" ;;
 esac
 

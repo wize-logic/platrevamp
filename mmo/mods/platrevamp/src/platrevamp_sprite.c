@@ -297,9 +297,24 @@ int platrevamp_sprite_strip_tick(int slot, int partial)
     int step, answer;
     extern int platrevamp_blackanim_step(int slot);
     extern int platrevamp_blackanim_tick(int slot, int partial, int step);
+    extern int platrevamp_blackanim_rest(int slot);
+    extern int platrevamp_battle3d_holds(int slot);
 
     if (slot < 0 || slot >= MAX_MON_SPRITES)
         return 0;
+    /* A battler drawn as a model keeps its art on the resting pose: the model
+     * is fitted to that art, and a pose a frame would resize it (and the
+     * model has motions of its own). */
+    if (platrevamp_battle3d_holds(slot)) {
+        answer = platrevamp_blackanim_rest(slot);
+        st = &s_strip[slot];
+        if (st->frames >= 2 && st->frame != 0) {
+            st->frame = 0;
+            st->ticks = st->hold[0] ? st->hold[0] : 1;
+            answer = 2;
+        }
+        return answer;
+    }
     /* Black's ticks are sixtieths of a second and every application that draws
      * one of these waits two vblanks a tick, so a drawn frame is worth more
      * than one tick; the compositor counts how many and halves them for a

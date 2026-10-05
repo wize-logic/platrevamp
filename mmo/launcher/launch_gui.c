@@ -11,6 +11,7 @@
  */
 
 #include "launch_gui.h"
+#include "battle3dcompose.h"
 
 #include "host_rules.h"
 #include "launch_plan.h"
@@ -48,6 +49,7 @@ enum {
     ED_ROM,
     ED_ROM_HG,
     ED_ROM_BW,
+    ED_ROM_XY,
     ED_N
 };
 
@@ -62,7 +64,7 @@ enum {
 
 static const char *const layout_opts = "smart;stacked;wide;fill";
 static const char *const filter_opts = "nearest;linear;scale2x";
-static const char *const fit_opts    = "aspect;integer;stretch";
+static const char *const fit_opts    = "fit to window;integer;stretch";
 static const char *const button_opts = "normal;start-is-x;l-is-a";
 /* The launch_plan soundtrack enum, in its order, spelled the way the
  * cartridges are named on the box (mmo/data/CARTRIDGES' slot names). */
@@ -643,6 +645,50 @@ static void slot_browse(mmo_launch_settings *s, int slot)
                             chosen, sizeof chosen);
     if (rc == 0)
         snprintf(dst, sizeof s->rom_hg, "%s", chosen);
+}
+
+/* The X/Y slot's Browse: a 3DS image, not a DS one. */
+static void xy_browse(mmo_launch_settings *s)
+{
+    char start[MMO_LAUNCH_PATH];
+    char chosen[MMO_LAUNCH_PATH];
+    struct stat st;
+
+    start[0] = '\0';
+    if (s->rom_xy[0] != '\0')
+        snprintf(start, sizeof start, "%s", s->rom_xy);
+    else if (s->rom[0] != '\0')
+        snprintf(start, sizeof start, "%s", s->rom);
+    if (start[0] != '\0' && (stat(start, &st) != 0 || !S_ISDIR(st.st_mode)))
+        parent_dir(start, sizeof start);
+    if (mmo_plat_pick_file("Choose your Pokemon X or Y (decrypted)",
+                           start[0] != '\0' ? start : NULL, "Nintendo 3DS image",
+#ifdef _WIN32
+                           "*.3ds;*.cci;*.cxi",
+#else
+                           "*.3ds *.cci *.cxi",
+#endif
+                           chosen, sizeof chosen) == 0)
+        snprintf(s->rom_xy, sizeof s->rom_xy, "%s", chosen);
+}
+
+/* What the X/Y slot holds, said under its row. Opening a 3DS image reads its
+ * headers and RomFS tables, so the answer is kept until the path changes
+ * rather than asked every frame. */
+static int xy_status(const mmo_launch_settings *s, char *out, size_t cap)
+{
+    static char path[MMO_LAUNCH_PATH] = "\x01";
+    static char why[160];
+    static int ok;
+
+    if (strcmp(path, s->rom_xy) != 0) {
+        snprintf(path, sizeof path, "%s", s->rom_xy);
+        ok = mmo_battle3dcompose_identify(s->rom_xy, why, sizeof why);
+        if (ok)
+            snprintf(why + strlen(why), sizeof why - strlen(why), " read");
+    }
+    snprintf(out, cap, "%s", why);
+    return ok;
 }
 
 static int find_res(char *out, size_t cap, const char *name)
@@ -1410,9 +1456,21 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    float ww = 640.0f, wh = 370.0f;
+    float ww = 640.0f, wh = 418.0f;
     float wx, wy, y, lx, fx, fw;
     Rectangle panel;
+    /* An `imports` staged by hand: asked every two seconds rather than every
+     * frame, because the answer is a walk of its port.log. */
+    static char staged_what[400];
+    static int staged = -1, staged_age;
+
+    if (host->imports_staged != NULL && (staged < 0 || ++staged_age >= 120)) {
+        staged_age = 0;
+        staged = host->imports_staged(host->ctx, staged_what, sizeof staged_what);
+    }
+    /* the row only a staged package draws, on a panel grown to hold it */
+    if (staged > 0)
+        wh += 34.0f;
 
     if (ww > (float)sw - 24.0f)
         ww = (float)sw - 24.0f;
@@ -1497,6 +1555,27 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
                    : (Color){ 200, 200, 170, 255 });
     }
     y += 22;
+    /* Optional, unlike the three above: a Pokemon X or Y the battlers' 3D
+     * models are made from (battle3dcompose.c), and the switch that uses
+     * them. The models are made once, at the next Play. */
+    label_left((Rectangle){ lx, y, 120, 26 }, "X / Y");
+    hint_box((Rectangle){ fx, y, fw - 100, 26 }, s->rom_xy,
+             (int)sizeof s->rom_xy, &edit[ED_ROM_XY], "(optional: a decrypted .3ds)");
+    if (GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Browse..."))
+        xy_browse(s);
+    y += 24;
+    {
+        char why[160];
+        int ok = xy_status(s, why, sizeof why);
+        bool on = s->battle3d != 0;
+
+        text_at(0, s->rom_xy[0] != '\0' ? why : "3D battle models need your own X or Y",
+                fx + 2.0f, y + 3.0f, 15.0f,
+                ok ? (Color){ 150, 222, 150, 255 } : (Color){ 200, 200, 170, 255 });
+        GuiCheckBox((Rectangle){ fx + fw - 170.0f, y + 2, 22, 22 }, "3D battle models", &on);
+        s->battle3d = on;
+    }
+    y += 26;
     {
         float half = (fw - 12.0f) * 0.5f;
         bool au = s->audio != 0;
@@ -1522,6 +1601,34 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
     label_left((Rectangle){ lx, y, 120, 26 }, "Soundtrack");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, soundtrack_opts,
                 &s->soundtrack);
+    /* A hand-staged `imports` is loaded as it stands and never refilled, and
+     * whatever it swaps looks like the game's own art. Said here with what it
+     * changes, beside the press that keeps it under another name and fills a
+     * fresh one. No off switch: the composed package carries every species
+     * past 493, and a game without it declines them by name. */
+    if (staged > 0) {
+        char line[440];
+        size_t n;
+        int cut = 0;
+        float tw = fw - 104.0f;
+
+        y += 34;
+        label_left((Rectangle){ lx, y, 120, 26 }, "Imports");
+        snprintf(line, sizeof line, "Your own package: %s", staged_what);
+        n = strlen(line);
+        while (n > 3 && text_dim(0, line, 15.0f).x > tw) {
+            line[--n] = '\0';
+            cut = 1;
+        }
+        if (cut && n > 3)
+            memcpy(line + n - 3, "...", 3);
+        text_at(0, line, fx + 2.0f, y + 5.0f, 15.0f, (Color){ 236, 170, 150, 255 });
+        if (host->imports_rebuild != NULL
+            && GuiButton((Rectangle){ fx + fw - 96, y, 96, 26 }, "Rebuild")) {
+            host->imports_rebuild(host->ctx);
+            staged = -1;
+        }
+    }
 
     if (GuiButton((Rectangle){ wx + 24.0f, wy + wh - 44.0f, 120, 28 }, "Graphics"))
         return VIEW_GRAPHICS;
@@ -1655,7 +1762,9 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         GuiCheckBox((Rectangle){ fx, y + 34, 22, 22 }, "Seasons", &grade);
         GuiCheckBox((Rectangle){ fx, y + 98, 22, 22 }, "Cloud shadows",
                     &clouds);
-        {
+        /* A debug build row (mmo_launch_smoothing_allowed): a release
+         * leaves the space empty and launches it off. */
+        if (mmo_launch_smoothing_allowed()) {
             bool filt = lit && s->filter_world != 0;
 
             GuiCheckBox((Rectangle){ fx, y + 66, 22, 22 }, "Smooth textures",
@@ -1710,7 +1819,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     /* Beside it because it is the same question asked of the 2D layer: at
      * an internal resolution above one, text and menus filled by their own
      * edges instead of copied in blocks (PC_VIEW_2D). */
-    {
+    if (mmo_launch_smoothing_allowed()) {   /* a debug build row, as above */
         bool smooth = s->smooth_2d != 0;
 
         GuiCheckBox((Rectangle){ fx + half + 12.0f, y + 2, 22, 22 },
@@ -1725,7 +1834,7 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
     label_left((Rectangle){ lx, y, 140, 26 }, "Filter");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, filter_opts, &s->filter);
     y += 32;
-    label_left((Rectangle){ lx, y, 140, 26 }, "Fit");
+    label_left((Rectangle){ lx, y, 140, 26 }, "Scaling");
     GuiComboBox((Rectangle){ fx, y, fw, 26 }, fit_opts, &s->fit);
     y += 32;
     {

@@ -36,3 +36,78 @@
      }
  
      system->moveArcID = battlerContext->moveArcID;
+@@ -1720,6 +1738,16 @@
+     MI_CpuFill8(bgTiles, 0, 10 * 10 * 2 * TILE_SIZE_4BPP);
+ 
+     Bg_ToggleLayer(BATTLE_BG_BASE, FALSE);
++    /* platrevamp: a battler drawn as a 3D model is not a picture to shake in a
++     * background layer: the layer is loaded blank and the model stands in,
++     * drawn where the battler is (platrevamp_battle3d.c) */
++    {
++        extern int platrevamp_battle3d_bg_standin(int battler, PokemonSprite *sprite);
++        static u8 clear[10 * 10 * ((8 / 2) * 8)];
++
++        if (platrevamp_battle3d_bg_standin(battler, BattleAnimSystem_GetBattlerSprite(system, battler)))
++            charData = clear;
++    }
+     Bg_LoadTiles(system->bgConfig, BATTLE_BG_BASE, charData, 10 * 10 * ((8 / 2) * 8), 0);
+     PaletteData_LoadBufferFromFileStart(
+         system->paletteData,
+@@ -1770,6 +1798,11 @@
+     MI_CpuFill8(bgTiles, 0, 10 * 10 * 2 * TILE_SIZE_4BPP);
+ 
+     BattleAnimSystem_CancelTrackingTask(system, BATTLE_ANIM_TRACKING_TASK_BG);
++    {
++        extern int platrevamp_battle3d_bg_standin(int battler, PokemonSprite *sprite);
++
++        platrevamp_battle3d_bg_standin(-1, NULL);
++    }
+ }
+ 
+ static void BattleAnimScriptCmd_InitPokemonSpriteManager(BattleAnimSystem *system)
+@@ -1935,6 +1968,22 @@
+         pc_sprite_mirror_attach(battlerSprite, sCopyMirrorAddr[spriteID]);
+     }
+ 
++    /* platrevamp: a battler drawn as a 3D model moves by its own motion, so a
++     * copy of it shows nothing: its tiles stay clear instead of following the
++     * battler's sprite (platrevamp_battle3d.c) */
++    {
++        extern int platrevamp_battle3d_copy(int copy, int battler, ManagedSprite *sprite, PokemonSprite *battlerSprite);
++        static const u8 clear[10 * 10 * ((8 / 2) * 8)];
++
++        if (platrevamp_battle3d_copy(spriteID, battlerSprite != NULL ? battler : -1, sprite, battlerSprite)) {
++            pc_sprite_mirror_detach(sCopyMirrorSource[spriteID], sCopyMirrorAddr[spriteID]);
++            sCopyMirrorSource[spriteID] = NULL;
++            VramTransfer_Request(NNS_GFD_DST_2D_OBJ_CHAR_MAIN,
++                                 Sprite_GetImageProxy(sprite->sprite)->vramLocation.baseAddrOfVram[NNS_G2D_VRAM_TYPE_2DMAIN],
++                                 (void *)clear, sizeof clear);
++        }
++    }
++
+     if (BattleAnimSystem_GetBattlerSprite(system, battler) != NULL) {
+         NNSG2dImagePaletteProxy *proxy = Sprite_GetPaletteProxy(sprite->sprite);
+         int offset = PlttTransfer_GetPlttOffset(proxy, NNS_G2D_VRAM_TYPE_2DMAIN);
+@@ -1973,6 +2022,9 @@
+     BattleAnimScript_Next(system);
+ 
+     for (int i = 0; i < BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES; i++) {
++        extern int platrevamp_battle3d_copy(int copy, int battler, ManagedSprite *sprite, PokemonSprite *battlerSprite);
++
++        platrevamp_battle3d_copy(i, -1, NULL, NULL);
+         if (sCopyMirrorSource[i] != NULL) {
+             pc_sprite_mirror_detach(sCopyMirrorSource[i], sCopyMirrorAddr[i]);
+             sCopyMirrorSource[i] = NULL;
+@@ -1998,6 +2050,12 @@
+         sCopyMirrorSource[spriteID] = NULL;
+     }
+ 
++    {
++        extern int platrevamp_battle3d_copy(int copy, int battler, ManagedSprite *sprite, PokemonSprite *battlerSprite);
++
++        platrevamp_battle3d_copy(spriteID, -1, NULL, NULL);
++    }
++
+     if (system->pokemonSprites[spriteID] != NULL) {
+         Sprite_DeleteAndFreeResources(system->pokemonSprites[spriteID]);
+     }

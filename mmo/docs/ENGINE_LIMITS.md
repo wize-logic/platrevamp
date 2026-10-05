@@ -114,12 +114,15 @@ The earlier claim that "the strictest map load leaves ~7 KB of FIELD1" is
 explanation offered for it — that a transient load peak binds where the steady
 state does not — was never measured either.
 
-This build gives FIELD1 **+0x14000** and FIELD2 **+0x4000**
+This build gives FIELD1 **+0x1E000** and FIELD2 **+0x4000**
 (`mmo/mods/platrevamp/src/platrevamp_heap.c`, each overridable per run), and takes the
-room for both from a **+0x1A000 APPLICATION**, which is carved from the main
+room for both from a **+0x23000 APPLICATION**, which is carved from the main
 arena's unused tail rather than from APPLICATION's own spare — so no allocation
 that fitted before may stop fitting. The arena had 178,360 bytes untouched and
-keeps 71,864. Canalave's FIELD1 free goes from 69,424 to 151,344, and 160 map
+keeps the 64 KB reserve and a little over 20 KB past it (it kept 71,864 at the first raise,
++0x14000 and +0x1A000, which on 2026-10-04 stopped an online session entering
+Jubilife with the hgss package inside the map-texture load; +0x18000 was the
+first FIELD1 step that loaded it). Canalave's FIELD1 free goes from 69,424 to 151,344, and 160 map
 objects with 200 animation managers loaded all nine probe maps in the run that
 made the change, where at the engine's own sizes the second probe aborted on an
 exhausted heap. **The twelve above is no longer a heap number, and it was re-derived on
@@ -697,7 +700,7 @@ city was well inside them; a region is two orders of magnitude more world.
 | number | engine | here | why |
 |---|---|---|---|
 | `PC_MODFS_MAX_MAPS` | 16 | **1024** | one cooked row per map, and Johto and Kanto are 538. Host-side static, 84 bytes a row, so 1024 costs 86 KB of the port's own image and nothing of the DS heaps. The lookup became a sorted binary search at the same time, because `map_header.c` asks it for every field of every header it is handed |
-| `MAX_MAP_PROP_MODEL_FILES` | 768 | **1152** | the engine loads a prop by ABSOLUTE model id — `mapPropModelFiles[mapPropModelID]` — so an appended model needs a slot of its own, and the two regions append 529 on top of the 590 this game ships. The array is pointers inside one `AreaDataManager`, one allocation from `HEAP_ID_FIELD1`, so the raise costs 1,536 bytes of a heap this client already builds 0x14000 larger than the engine does |
+| `MAX_MAP_PROP_MODEL_FILES` | 768 | **1152** | the engine loads a prop by ABSOLUTE model id — `mapPropModelFiles[mapPropModelID]` — so an appended model needs a slot of its own, and the two regions append 529 on top of the 590 this game ships. The array is pointers inside one `AreaDataManager`, one allocation from `HEAP_ID_FIELD1`, so the raise costs 1,536 bytes of a heap this client already builds 0x1E000 larger than the engine does |
 | `NUM_FLAGS` | 2912 | **3840** | a defeated-trainer flag is `TRAINER_DEFEATED_FLAGS_START + trainer` and that block is exactly 928 flags for exactly 928 trainers, with `FLAG_BAG_ACQUIRED` at 2400 right behind it. A ported trainer numbers from 928, so the engine's arithmetic walks out of the block and sets a flag of this game's story. The array grows at its **top**, where it renumbers nothing, and `Script_*TrainerDefeated` sends a ported number there. The added space is two declared bands: 160 for the SYNTHETIC ids this client already hands out for engine state outside `VarsFlags`, then 768 for ported trainers — all 738 HeartGold has. It costs 116 bytes of `VarsFlags` and nothing on the wire: both directions of 0xCB carry flags as a sparse list of ids |
 
 `mmo/tests/mapformat_test.sh` holds the porter's own copy of these numbers to

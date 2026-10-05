@@ -106,7 +106,6 @@ fun movementService(
       trainerSightService(store, mapManager, interest, battles, scripts),
       fieldMoveService(store, mapManager, presence),
       safariService(store, mapManager, presence),
-      ViolationLog(),
   )
 }
 

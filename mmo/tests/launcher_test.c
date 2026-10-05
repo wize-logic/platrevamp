@@ -174,6 +174,8 @@ static void check_defaults(void)
     CHECK(s.lamps == 1 && s.water == 1 && s.grade == 1 && s.clouds == 1,
           "the map's lamps, the water's sparkle, the season's colour and the clouds are"
           " on, as the producer draws them");
+    CHECK(s.battle3d == 0 && s.rom_xy[0] == '\0',
+          "3D battlers are off and no X/Y is named until a player chooses them");
     CHECK(s.field_hz == MMO_FIELD_HZ_60 &&
           strcmp(mmo_launch_field_hz_name(s.field_hz), "60") == 0 &&
           mmo_launch_field_hz_name(MMO_FIELD_HZ_N) == NULL,
@@ -228,6 +230,8 @@ static void check_config(void)
     snprintf(a.audio_device, sizeof a.audio_device, "Speakers");
     snprintf(a.mods, sizeof a.mods, "bodies,hub");
     snprintf(a.mods_dir, sizeof a.mods_dir, "/tmp/a mods dir");
+    a.battle3d = 1;
+    snprintf(a.rom_xy, sizeof a.rom_xy, "/tmp/a dump/pokex.3ds");
 
     n = mmo_launch_format(&a, text, sizeof text);
     CHECK(n > 0, "the settings format to something");
@@ -786,14 +790,14 @@ static void check_plan(void)
     CHECK(v != NULL && strcmp(v, "8") == 0,
           "and the 2D engine's fades and blends at eight bits");
     v = env_of(&p, "PC_GPU3D_FILTER");
-    CHECK(v != NULL && strcmp(v, "world") == 0,
-          "and the world's textures filtered");
+    CHECK(v != NULL && strcmp(v, "off") == 0,
+          "and the world's textures unfiltered, the DS's texels");
     v = env_of(&p, "PC_GPU3D_OUTLINE");
     CHECK(v != NULL && strcmp(v, "1") == 0,
           "and the game's outlines at the DS's width");
     v = env_of(&p, "PC_VIEW_2D");
-    CHECK(v != NULL && strcmp(v, "smooth") == 0,
-          "and the 2D layer by its own edges at an internal resolution");
+    CHECK(v != NULL && strcmp(v, "nearest") == 0,
+          "and the 2D layer copied in blocks, the DS's pixels");
     {
         int light_was = s.light;
 

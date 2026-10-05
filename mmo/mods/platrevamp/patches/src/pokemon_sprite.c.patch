@@ -174,14 +174,29 @@
  
              G3_TexPlttBase(monSpriteMan->plttBaseAddr + PLTT_OFFSET_CAST(i), monSpriteMan->imageProxy.attr.fmt);
              G3_Translate((monSpriteMan->sprites[i].transforms.xCenter + monSpriteMan->sprites[i].transforms.xPivot) << FX32_SHIFT, (monSpriteMan->sprites[i].transforms.yCenter + monSpriteMan->sprites[i].transforms.yPivot) << FX32_SHIFT, monSpriteMan->sprites[i].transforms.zCenter << FX32_SHIFT);
-@@ -491,14 +452,17 @@
-             G3_PolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, monSpriteMan->sprites[i].polygonID, monSpriteMan->sprites[i].transforms.alpha, 0);
- 
-             if (monSpriteMan->sprites[i].transforms.partialDraw) {
+@@ -488,17 +449,29 @@
+             G3_Translate(-((monSpriteMan->sprites[i].transforms.xCenter + monSpriteMan->sprites[i].transforms.xPivot) << FX32_SHIFT), -((monSpriteMan->sprites[i].transforms.yCenter + monSpriteMan->sprites[i].transforms.yPivot) << FX32_SHIFT), -(monSpriteMan->sprites[i].transforms.zCenter << FX32_SHIFT));
+             G3_MaterialColorDiffAmb(GX_RGB(monSpriteMan->sprites[i].transforms.diffuseR, monSpriteMan->sprites[i].transforms.diffuseG, monSpriteMan->sprites[i].transforms.diffuseB), GX_RGB(monSpriteMan->sprites[i].transforms.ambientR, monSpriteMan->sprites[i].transforms.ambientG, monSpriteMan->sprites[i].transforms.ambientB), TRUE);
+             G3_MaterialColorSpecEmi(GX_RGB(16, 16, 16), GX_RGB(0, 0, 0), FALSE);
+-            G3_PolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, monSpriteMan->sprites[i].polygonID, monSpriteMan->sprites[i].transforms.alpha, 0);
+-
+-            if (monSpriteMan->sprites[i].transforms.partialDraw) {
 -                u0 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][0] + monSpriteMan->sprites[i].transforms.drawXOffset;
 -                u1 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][0] + monSpriteMan->sprites[i].transforms.drawXOffset + monSpriteMan->sprites[i].transforms.drawWidth;
 -                v0 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][1] + monSpriteMan->sprites[i].transforms.drawYOffset;
 -                v1 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][1] + monSpriteMan->sprites[i].transforms.drawYOffset + monSpriteMan->sprites[i].transforms.drawHeight;
++            /* platrevamp: while battle models are outlined, a sprite takes the
++             * clear plane's polygon ID so its own edge is not marked */
++            extern int platrevamp_battle3d_polygon_id(int id);
++            extern int platrevamp_battle3d_draw(PokemonSprite *sprite, int slot);
++            extern int platrevamp_battle3d_drew(int slot);   /* a model has no sprite shadow */
++
++            G3_PolygonAttr(GX_LIGHTMASK_NONE, GX_POLYGONMODE_MODULATE, GX_CULL_NONE, platrevamp_battle3d_polygon_id(monSpriteMan->sprites[i].polygonID), monSpriteMan->sprites[i].transforms.alpha, 0);
++
++            if (monSpriteMan->sprites[i].transforms.partialDraw && platrevamp_battle3d_draw(&monSpriteMan->sprites[i], i)) {
++                /* platrevamp: a battle model fading out through the faint's slide */
++                G3_TexImageParam(monSpriteMan->imageProxy.attr.fmt, GX_TEXGEN_TEXCOORD, monSpriteMan->imageProxy.attr.sizeS, monSpriteMan->imageProxy.attr.sizeT, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, monSpriteMan->imageProxy.attr.plttUse, monSpriteMan->charBaseAddr);
++            } else if (monSpriteMan->sprites[i].transforms.partialDraw) {
 +                int uv[4];
 +
 +                platrevamp_spriteframe_uv(monSpriteMan, i, monSpriteMan->sprites[i].currSpriteFrame, uv);
@@ -197,7 +212,7 @@
                      monSpriteMan->sprites[i].transforms.zCenter + monSpriteMan->sprites[i].transforms.zOffset,
                      monSpriteMan->sprites[i].transforms.drawWidth,
                      monSpriteMan->sprites[i].transforms.drawHeight,
-@@ -509,14 +473,17 @@
+@@ -509,27 +482,38 @@
              } else {
                  width = (MON_SPRITE_FRAME_WIDTH * monSpriteMan->sprites[i].transforms.scaleX) >> MON_AFFINE_SHIFT;
                  height = (MON_SPRITE_FRAME_HEIGHT * monSpriteMan->sprites[i].transforms.scaleY) >> MON_AFFINE_SHIFT;
@@ -206,21 +221,52 @@
 -                v0 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][1];
 -                v1 = sMonSpriteTextureCoords[i][monSpriteMan->sprites[i].currSpriteFrame][3];
 +                int uv[4];
-+
+ 
+-                NNS_G2dDrawSpriteFast(
+-                    monSpriteMan->sprites[i].transforms.xCenter - width / 2 + monSpriteMan->sprites[i].transforms.xOffset,
+-                    monSpriteMan->sprites[i].transforms.yCenter - height / 2 + monSpriteMan->sprites[i].transforms.yOffset - monSpriteMan->sprites[i].shadow.height,
+-                    monSpriteMan->sprites[i].transforms.zCenter + monSpriteMan->sprites[i].transforms.zOffset,
+-                    width,
+-                    height,
+-                    u0,
+-                    v0,
+-                    u1,
+-                    v1);
 +                platrevamp_spriteframe_uv(monSpriteMan, i, monSpriteMan->sprites[i].currSpriteFrame, uv);
 +                u0 = uv[0];
 +                u1 = uv[2];
 +                v0 = uv[1];
 +                v1 = uv[3];
++
++                /* platrevamp: a species with a battle model draws it here instead
++                 * (mods/platrevamp/src/platrevamp_battle3d.c); the model's materials
++                 * leave their own texture state, so the sprites' is put back */
++                if (platrevamp_battle3d_draw(&monSpriteMan->sprites[i], i)) {
++                    G3_TexImageParam(monSpriteMan->imageProxy.attr.fmt, GX_TEXGEN_TEXCOORD, monSpriteMan->imageProxy.attr.sizeS, monSpriteMan->imageProxy.attr.sizeT, GX_TEXREPEAT_NONE, GX_TEXFLIP_NONE, monSpriteMan->imageProxy.attr.plttUse, monSpriteMan->charBaseAddr);
++                } else {
++                    NNS_G2dDrawSpriteFast(
++                        monSpriteMan->sprites[i].transforms.xCenter - width / 2 + monSpriteMan->sprites[i].transforms.xOffset,
++                        monSpriteMan->sprites[i].transforms.yCenter - height / 2 - ((MON_SPRITE_FRAME_LIFT * monSpriteMan->sprites[i].transforms.scaleY) >> MON_AFFINE_SHIFT) + monSpriteMan->sprites[i].transforms.yOffset - monSpriteMan->sprites[i].shadow.height,
++                        monSpriteMan->sprites[i].transforms.zCenter + monSpriteMan->sprites[i].transforms.zOffset,
++                        width,
++                        height,
++                        u0,
++                        v0,
++                        u1,
++                        v1);
++                }
+             }
  
-                 NNS_G2dDrawSpriteFast(
-                     monSpriteMan->sprites[i].transforms.xCenter - width / 2 + monSpriteMan->sprites[i].transforms.xOffset,
--                    monSpriteMan->sprites[i].transforms.yCenter - height / 2 + monSpriteMan->sprites[i].transforms.yOffset - monSpriteMan->sprites[i].shadow.height,
-+                    monSpriteMan->sprites[i].transforms.yCenter - height / 2 - ((MON_SPRITE_FRAME_LIFT * monSpriteMan->sprites[i].transforms.scaleY) >> MON_AFFINE_SHIFT) + monSpriteMan->sprites[i].transforms.yOffset - monSpriteMan->sprites[i].shadow.height,
-                     monSpriteMan->sprites[i].transforms.zCenter + monSpriteMan->sprites[i].transforms.zOffset,
-                     width,
-                     height,
-@@ -553,10 +520,13 @@
+             if (monSpriteMan->sprites[i].shadow.plttSlot
+                 && monSpriteMan->sprites[i].shadow.size != SHADOW_SIZE_NONE
+                 && monSpriteMan->sprites[i].transforms.partialDraw == FALSE
+-                && (monSpriteMan->hideShadows & 1) == 0) {
++                && (monSpriteMan->hideShadows & 1) == 0
++                && !platrevamp_battle3d_drew(i)) {
+ 
+                 if (monSpriteMan->excludeIdentity != TRUE) {
+                     G3_Identity();
+@@ -553,10 +537,13 @@
                      monSpriteMan->sprites[i].shadow.y = monSpriteMan->sprites[i].transforms.yCenter + monSpriteMan->sprites[i].transforms.yOffset + monSpriteMan->sprites[i].shadow.yOffset;
                  }
  
@@ -238,7 +284,7 @@
  
                  NNS_G2dDrawSpriteFast(monSpriteMan->sprites[i].shadow.x - width / 2, monSpriteMan->sprites[i].shadow.y - height / 2, -1000, width, height, u0, v0, u1, v1);
              }
-@@ -572,6 +542,7 @@
+@@ -572,6 +559,7 @@
          pc_sprite_mirror_forget(&monSpriteMan->sprites[i]);
      }
  
@@ -246,7 +292,7 @@
      Heap_Free(monSpriteMan->charRawData);
      Heap_Free(monSpriteMan->plttRawData);
      Heap_Free(monSpriteMan->plttRawDataUnfaded);
-@@ -1339,10 +1310,25 @@
+@@ -1339,10 +1327,32 @@
  
              rawCharData = charData->pRawData;
  
@@ -266,6 +312,13 @@
              TryDrawSpindaSpots(&monSpriteMan->sprites[i], rawCharData);
  
 -            if (i == 3) {
++            /* platrevamp: the art's size, which a battle model is fitted to */
++            {
++                extern void platrevamp_battle3d_measure(int slot, const unsigned char *rawPair);
++
++                platrevamp_battle3d_measure(i, rawCharData);
++            }
++
 +            if (platrevamp_spriteframe_buffer(monSpriteMan, i, rawCharData)) {
 +                /* platrevamp: a layout wider than the cartridge's lays the sheet -- or the
 +                 * plugin's composed picture -- into the slot's cell itself; the copies

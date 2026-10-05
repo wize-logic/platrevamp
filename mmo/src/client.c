@@ -133,6 +133,9 @@ struct platrevamp_client {
     /* Nonzero pins every ClientHello's timestamp instead of reading the clock,
      * so an offline fixture can be signed for one (platrevamp_client_pin_hello_time). */
     s64                pinned_hello_time;
+    /* Non-NULL trusts this root key instead of the pinned one
+     * (platrevamp_client_trust_root). */
+    const u8          *trusted_root;
     mmo_game_stream    gstream;
     mmo_gs_nodes       nodes;
     mmo_buf            acc;        /* frame accumulator across pumps */
@@ -487,6 +490,7 @@ static void begin_handshake(platrevamp_client *c, phase next, platrevamp_status 
         fail(c, c->sess.errmsg[0] ? c->sess.errmsg : "handshake: no entropy");
         return;
     }
+    c->sess.root_pub = c->trusted_root;   /* start memsets it; NULL is the pin */
     if (mmo_net_send(&c->net, out.data, out.len) != 0) {
         mmo_wbuf_free(&out);
         fail(c, "handshake: could not queue ClientHello");
@@ -4192,7 +4196,13 @@ static void apply_presence(platrevamp_client *c, u8 opcode, size_t n)
         if (mmo_game_read_entity_snap(c->gbuf, n, &sn) != 0)
             break;
         if (entity_is_self(c, sn.entity_id)) {
-            self_correct(c, sn.bank_id, sn.map_id, sn.x, sn.y, sn.direction);
+            /* The server's hard seat for a step it had us on another tile for.
+             * A Sinnoh map's bank/map is the matrix zone, which this client
+             * does not track, so only a GBA seat may move the map. */
+            if (c->ws.map_is_nds)
+                self_correct(c, -1, -1, sn.x, sn.y, sn.direction);
+            else
+                self_correct(c, sn.bank_id, sn.map_id, sn.x, sn.y, sn.direction);
             break;
         }
         /* A whole pose, not a step: the game client drops the entity's queued
@@ -6038,6 +6048,12 @@ void platrevamp_client_pin_hello_time(platrevamp_client *c, s64 timestamp)
 {
     if (c)
         c->pinned_hello_time = timestamp;
+}
+
+void platrevamp_client_trust_root(platrevamp_client *c, const u8 *root)
+{
+    if (c)
+        c->trusted_root = root;
 }
 
 int platrevamp_client_flush(platrevamp_client *c, int ms)

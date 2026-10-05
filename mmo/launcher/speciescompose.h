@@ -214,4 +214,34 @@ int mmo_speciescompose_ensure(const mmo_launch_settings *s,
                               void (*note)(void *ud, const char *line),
                               void *ud, char *err, size_t errcap);
 
+/*
+ * The `imports` the ensure above leaves alone: one somebody staged by hand,
+ * with no stamp of this build's in it. Nothing on the screen said one was
+ * there, and a hand-staged package can carry modport swaps that paint over
+ * the game's own art (Falkner on every Youngster, from the demo recipe).
+ *
+ * 1 when the install's `imports` is staged by hand, with `out` saying what it
+ * changes ("5 changes: leader falkner -> youngster, ..." from its port.log);
+ * 0 when it is ours or absent.
+ */
+int mmo_speciescompose_staged(const mmo_launch_settings *s,
+                              const char *port_exe, char *out, size_t cap);
+
+/*
+ * The press that replaces it: the staged package is renamed beside itself to
+ * `imports.mine-YYYYMMDD` (kept, never deleted; the load list names only
+ * `imports`, so the kept copy is not loaded) and the ensure above fills a
+ * fresh one from the player's cartridges. Refused before anything moves when
+ * the cartridges the fill needs are not chosen.
+ *
+ * 1 when the fresh package is in place, `out` naming where the old one went;
+ * 0 when refused before anything moved; -1 when the fill failed, the player's
+ * own put back as `imports` and the half fill left beside it as
+ * `imports.unfilled`.
+ */
+int mmo_speciescompose_rebuild(const mmo_launch_settings *s,
+                               const char *port_exe,
+                               void (*note)(void *ud, const char *line),
+                               void *ud, char *out, size_t cap);
+
 #endif

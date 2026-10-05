@@ -416,6 +416,42 @@ else
     fi
 fi
 
+# A HAND-STAGED `imports` IS SAID, NOT TRUSTED SILENTLY. The fill leaves a
+# package with no stamp alone, so one built from modport's demo recipe painted
+# Falkner over every Youngster with nothing on any screen saying why. The seam
+# names what it swaps, once per swap however many runs appended to port.log,
+# and the Rebuild press refuses before moving anything when the cartridge it
+# would fill from cannot be opened.
+if [ -x "$BUILD/platrevamp-launch" ]; then
+    stg="$tmp/staged"
+    mkdir -p "$stg/mods/imports"
+    printf 'id = "imports"\n' > "$stg/mods/imports/mod.toml"
+    for _ in 1 2; do
+        printf '%s\n' \
+            'pokemon IPKE:heartgold chikorita (152) -> turtwig (387) poketool/pokegra/pl_pokegra.narc/2322..2327' \
+            'trainer IPKE:a/0/5/8/330..334 (leader_falkner) -> narc/poketool/trgra/trfgra.narc/10..14 (youngster)'
+    done > "$stg/mods/imports/port.log"
+    printf 'rom %s/absent.nds\nmods-dir %s/mods\n' "$stg" "$stg" > "$stg/launcher.cfg"
+    said=$("$BUILD/platrevamp-launch" --config "$stg/launcher.cfg" --fill-imports 2>&1 | tail -1)
+    case "$said" in
+        *"staged by hand, not rebuilt: 2 changes: chikorita -> turtwig, leader falkner -> youngster)")
+            ok "a hand-staged imports is named with each swap once" ;;
+        *) bad "a hand-staged imports is named with each swap once"
+           echo "       $said" ;;
+    esac
+    # refused, so it exits 2; the folder is what is checked
+    "$BUILD/platrevamp-launch" --config "$stg/launcher.cfg" --rebuild-imports \
+        > "$stg/rebuild.log" 2>&1 || true
+    if [ -f "$stg/mods/imports/port.log" ] \
+       && [ -z "$(find "$stg/mods" -maxdepth 1 -name 'imports.*' -print -quit)" ]; then
+        ok "Rebuild with no cartridge to fill from moves nothing"
+    else
+        bad "Rebuild with no cartridge to fill from moves nothing"
+        echo "       $(tail -1 "$stg/rebuild.log")"
+    fi
+    rm -rf "$stg"
+fi
+
 # And the header the client compiles is what that tool emits. It carries the
 # bases the fill writes at, so a drift here is members written in one place and
 # read from another -- and, since the machine pairing joined it, which of this

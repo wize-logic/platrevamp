@@ -186,10 +186,10 @@ the play behind it and can still be checked there. `--slot N`,
 `--export-save FILE` and `--import-save FILE` are the same three without the
 window.
 
-`launcher.cfg`, 55 keys, eleven of them retired and four the handheld's own,
+`launcher.cfg`, 57 keys, eleven of them retired and four the handheld's own,
 all fifteen read as nothing, named
 at the end of this section — unknown key refused rather than dropped:
-`user`, `rom`, `rom-hg`, `rom-bw`, `slot`,
+`user`, `rom`, `rom-hg`, `rom-bw`, `rom-xy`, `battle3d`, `slot`,
 `audio-device`, `feed`, `feed-key`, `feed-url`, `feed-ca`, `scale`, `viewport`, `camera-distance`,
 `render-scale`, `hd3d`, `hd3d-dynamic`, `pace`, `field-hz`, `light`, `lamps`,
 `water`, `grade`, `clouds`, `textures`, `haze`, `outlines`, `view-depth`, `view-2d`, `layout`,
@@ -203,6 +203,13 @@ trusted beside the compiled-in roots for an https channel under a private
 authority. A release compiles the first three in and a player sets none of
 them; each row overrides its compiled half for a tester -- all of it in
 FEED.md.
+
+`fit` defaults to integer: the picture at whole multiples, every DS pixel
+the same size (the panel's Scaling row; aspect and stretch are the others).
+`view-2d` (smooth text) and `textures` (smooth textures) default to nearest
+and off and are debug-build rows: a release (RELEASE=1, no DEV_FEATURES)
+shows them as the DS's pixels and launches them off whatever the file says
+(mmo_launch_smoothing_allowed).
 
 **The graphics rows a NEW install starts with come from the machine rather
 than from this page.** A launch that finds no `launcher.cfg` at all asks the
@@ -409,7 +416,12 @@ door onto the same engine, and tests/soundtrack_test.sh holds the two
 implementations to identical rendering, sequence by sequence. A `mods-dir`
 row whose folder is not there any more reads as unset -- the install's own
 mods folder -- rather than taking Play with it: old installs wrote their
-own absolute path into the row and deleting one left it behind. The row is
+own absolute path into the row and deleting one left it behind. `battle3d`
+(0 by default; the Settings face's "3D battle models" box, the menu's
+3D BATTLERS row) draws battlers as their Pokemon X/Y models, which Play
+composes once, in the launcher, out of the decrypted X or Y image `rom-xy`
+names into the "xymodels" package (docs/XYMODELS.md); off, the package is
+not named even if it is on disk. The row is
 kept, since a folder on an unplugged drive comes back. `discord` is 0 or 1 (default 1) and travels
 as `PLATREVAMP_DISCORD`: the game's own connection to a Discord running on the
 same machine, showing the location and the character name while a session is

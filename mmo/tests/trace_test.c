@@ -18,6 +18,7 @@
 #include "trace.h"
 #include "mockserver.h"
 #include "session.h"
+#include "capture_root.h"
 #include "codec.h"
 
 static int failures;
@@ -217,8 +218,10 @@ static void test_recorded_login_replays(void)
           "it pins the AUTHED login as rendered state");
 
     err[0] = 0;
-    int rc = mmo_trace_replay(&t, NULL, err, sizeof err);
-    CHECK(rc == 0, "it replays byte- and render-clean under the pinned root");
+    /* recorded from the server the capture vectors came from, so under its
+     * key (tests/capture_root.h), whatever this build pins */
+    int rc = mmo_trace_replay(&t, MMO_CAPTURE_ROOT, err, sizeof err);
+    CHECK(rc == 0, "it replays byte- and render-clean under the server's root");
     if (rc != 0) printf("       (%s: %s)\n", path, err);
 }
 

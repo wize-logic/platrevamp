@@ -13,10 +13,19 @@
 #include "cartridge.h"
 #include "feed.h"
 #include "launch_plan.h"
+#include "../include/endpoint.h"
 #include "../include/offline_chain.h"
 #include "../include/offline_import.h"
 #include "../include/save_bundle.h"
 #include "platform.h"
+
+/* Whether smooth text and smooth textures may be on: in a debug build (this
+ * tree's working build, DEV_FEATURES) only. A release keeps the rows' values
+ * in its file but draws the DS's pixels. */
+int mmo_launch_smoothing_allowed(void)
+{
+    return platrevamp_dev_features();
+}
 
 static const char *const layout_names[MMO_LAYOUT_N] = {
     "smart", "stacked", "wide", "fill"
@@ -401,19 +410,20 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->hd3d_dynamic = 1;
     s->water        = 1;
     s->clouds       = 1;
+    s->battle3d     = 0;
     s->grade        = 1;
     /* Eight bits through the 2D engine's fades and blends (PC_VIEW_DEPTH,
      * pc/hw/pc_gpu2d.c): every pixel no effect touches is the DS's own, and
      * a fade stops stepping. Six is the oracle's, one switch away. */
     s->view_depth   = 8;
     /* The 2D layer filled by its own edges at an internal resolution above
-     * one (PC_VIEW_2D, pc/src/pc_view.c): the text a player reads stops
-     * being four-pixel blocks beside a world drawn at four times. */
-    s->smooth_2d    = 1;
-    /* The world's textures filtered, sprites left exact (PC_GPU3D_FILTER,
-     * the gl producer's): the ground stops shimmering and stops being
-     * blocks at HD. */
-    s->filter_world = 1;
+     * one (PC_VIEW_2D, pc/src/pc_view.c), and the world's textures filtered
+     * (PC_GPU3D_FILTER, the gl producer's). Both off: the picture is the
+     * DS's pixels at every scale (owner, 2026-10-04), and both are debug
+     * build rows only -- a release draws them off whatever its file says
+     * (mmo_launch_smoothing_allowed). */
+    s->smooth_2d    = 0;
+    s->filter_world = 0;
     /* The game's outlines kept at the DS's width instead of thinning to a
      * hairline as the 3D detail rises (PC_GPU3D_OUTLINE). */
     s->outlines_ds  = 1;
@@ -426,7 +436,9 @@ void mmo_launch_defaults(mmo_launch_settings *s)
     s->hd3d         = MMO_LAUNCH_HD3D_MIN + 1;
     s->layout       = MMO_LAYOUT_FILL;
     s->filter       = MMO_FILTER_LINEAR;
-    s->fit          = MMO_FIT_ASPECT;
+    /* Whole multiples of the picture, so every DS pixel is the same size
+     * (owner, 2026-10-04); aspect and stretch are one row away. */
+    s->fit          = MMO_FIT_INTEGER;
     s->audio        = 1;
     s->discord      = 1;
     s->music        = 100;
@@ -834,6 +846,11 @@ int mmo_launch_parse(const char *text, mmo_launch_settings *s,
         else if (strcmp(key, "rom-bw") == 0)
             rc = copy_field(s->rom_bw, sizeof s->rom_bw, v, line, key,
                             err, errcap);
+        else if (strcmp(key, "rom-xy") == 0)
+            rc = copy_field(s->rom_xy, sizeof s->rom_xy, v, line, key,
+                            err, errcap);
+        else if (strcmp(key, "battle3d") == 0)
+            rc = int_field(&s->battle3d, v, 0, 1, line, key, err, errcap);
         else if (strcmp(key, "mods") == 0)
             rc = copy_field(s->mods, sizeof s->mods, v, line, key, err, errcap);
         else if (strcmp(key, "mods-dir") == 0)
@@ -909,6 +926,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "water %d\n", s->water);
     addf(out, cap, &at, "grade %d\n", s->grade);
     addf(out, cap, &at, "clouds %d\n", s->clouds);
+    addf(out, cap, &at, "battle3d %d\n", s->battle3d);
     addf(out, cap, &at, "view-depth %d\n", s->view_depth == 8 ? 8 : 6);
     addf(out, cap, &at, "view-2d %s\n", view_2d_names[s->smooth_2d ? 1 : 0]);
     addf(out, cap, &at, "textures %s\n", texture_filter_names[s->filter_world ? 1 : 0]);
@@ -922,6 +940,7 @@ int mmo_launch_format(const mmo_launch_settings *s, char *out, size_t cap)
     addf(out, cap, &at, "soundtrack %s\n", soundtrack_names[s->soundtrack]);
     if (s->rom_hg[0] != '\0')      addf(out, cap, &at, "rom-hg %s\n", s->rom_hg);
     if (s->rom_bw[0] != '\0')      addf(out, cap, &at, "rom-bw %s\n", s->rom_bw);
+    if (s->rom_xy[0] != '\0')      addf(out, cap, &at, "rom-xy %s\n", s->rom_xy);
     if (s->mods[0] != '\0')         addf(out, cap, &at, "mods %s\n", s->mods);
     if (s->mods_dir[0] != '\0')     addf(out, cap, &at, "mods-dir %s\n", s->mods_dir);
     if (s->theme[0] != '\0')        addf(out, cap, &at, "theme %s\n", s->theme);
@@ -1652,6 +1671,25 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
             named_a_package = 1;
         }
     }
+    /* The X/Y battle models, when the player asked for them and the compose
+     * has made them (battle3dcompose.c). Never named for an install that
+     * left the option off, whatever is on disk. */
+    if (s->battle3d && !mods_list_has(base, MMO_BATTLE3D_PACKAGE)) {
+        char toml[MMO_LAUNCH_PATH + 32];
+        FILE *probe;
+
+        snprintf(toml, sizeof toml, "%s/%s/mod.toml", modroot, MMO_BATTLE3D_PACKAGE);
+        probe = fopen(toml, "rb");
+        if (probe != NULL) {
+            fclose(probe);
+            if (base[0] != '\0')
+                snprintf(base + strlen(base), sizeof base - strlen(base),
+                         "," MMO_BATTLE3D_PACKAGE);
+            else
+                snprintf(base, sizeof base, MMO_BATTLE3D_PACKAGE);
+            named_a_package = 1;
+        }
+    }
 
     /* The soundtrack rides the same door: a composed package whose one claim
      * replaces the sound archive. It is appended LAST so its claim wins, and
@@ -1901,8 +1939,12 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
     bad |= push_env(p, "PC_GPU3D_GRADE", s->grade ? "1" : "0");
     bad |= push_env(p, "PC_GPU3D_CLOUDS", s->clouds ? "1" : "0");
     bad |= push_env(p, "PC_VIEW_DEPTH", s->view_depth == 8 ? "8" : "6");
-    bad |= push_env(p, "PC_VIEW_2D", view_2d_names[s->smooth_2d ? 1 : 0]);
-    bad |= push_env(p, "PC_GPU3D_FILTER", s->filter_world ? "world" : "off");
+    /* Stated either way, and off in a release whatever the file says: the
+     * two smoothing rows belong to a debug build. */
+    bad |= push_env(p, "PC_VIEW_2D",
+                    view_2d_names[s->smooth_2d && mmo_launch_smoothing_allowed() ? 1 : 0]);
+    bad |= push_env(p, "PC_GPU3D_FILTER",
+                    s->filter_world && mmo_launch_smoothing_allowed() ? "world" : "off");
     bad |= push_env(p, "PC_GPU3D_OUTLINE", s->outlines_ds ? "1" : "0");
     /* The mixer's output, the same in every session and stated for the reason
      * above: 48,000 a second with cubic interpolation between a channel's

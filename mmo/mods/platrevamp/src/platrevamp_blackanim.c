@@ -383,6 +383,24 @@ static int dips_below_seat(struct face *f)
     return 0;
 }
 
+/* Hold the loop on its resting pose, for a battler the sprite stands in for
+ * (platrevamp_battle3d.c): 2 when the page must be rebuilt to show it, else 0. */
+int platrevamp_blackanim_rest(int slot)
+{
+    struct face *f;
+
+    if (slot < 0 || slot >= MAX_MON_SPRITES)
+        return 0;
+    f = &s_face[slot];
+    if (!f->loaded || f->period <= 1)
+        return 0;
+    f->held = 1;
+    if (f->t == 0)
+        return 0;
+    f->t = 0;
+    return 2;
+}
+
 int platrevamp_blackanim_tick(int slot, int partial, int step)
 {
     struct face *f;

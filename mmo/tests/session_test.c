@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "session.h"
+#include "capture_root.h"
 
 static int failures;
 
@@ -144,7 +145,7 @@ static const char *SERVER_HELLO_BODY =
 #define HELLO_TS ((s64)1700000000000LL)
 
 /* The same captured point, signed by `openssl dgst -sha256 -sign` under the
- * server's game.private.pem — the key mmo_root_pubkey is the public half of —
+ * server's game.private.pem — the key MMO_CAPTURE_ROOT is the public half of —
  * over (point || checksum size || big-endian HELLO_TS). */
 /* provenance: transport | SERVER_HELLO_BOUND16 — openssl over MMO_HS_SIGNED, size 16 */
 static const char *SERVER_HELLO_BOUND16 =
@@ -182,9 +183,9 @@ static void test_server_hello_decode(void)
     /* The captured signature still verifies over the point on its own — the
      * server did sign that once. What has changed is that the point on its own
      * is no longer what a ServerHello is signed over. */
-    CHECK(mmo_p256_ecdsa_verify(mmo_root_pubkey, sh.ephemeral_pub, MMO_P256_POINT,
+    CHECK(mmo_p256_ecdsa_verify(MMO_CAPTURE_ROOT, sh.ephemeral_pub, MMO_P256_POINT,
                                 sh.signature, sh.siglen) == 1,
-          "captured signature verifies under the pinned root over the point alone");
+          "captured signature verifies under its root over the point alone");
 }
 
 /* --- what the signature covers ----------------------------------------- */
@@ -218,6 +219,7 @@ static void hello_sent(mmo_session *s, s64 ts)
     mmo_p256_derive_pub(s->eph_priv, s->eph_pub);
     s->hello_timestamp = ts;
     s->phase = MMO_SESS_HELLO_SENT;
+    s->root_pub = MMO_CAPTURE_ROOT;     /* the vectors' key, not the build's pin */
 }
 
 static void test_handshake_driver(void)

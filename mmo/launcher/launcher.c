@@ -47,6 +47,7 @@
 #include "followcompose.h"
 #include "lookcompose.h"
 #include "speciescompose.h"
+#include "battle3dcompose.h"
 #include "launch_plan.h"
 #include "update.h"
 #include "status_channel.h"
@@ -147,6 +148,19 @@ static void note_say(void *ud, const char *line)
 static void note_warn(void *ud, const char *line)
 {
     say(ud, 1, "%s", line);
+}
+
+/* An `imports` staged by hand is loaded as it stands and never refilled, and
+ * whatever it swaps (Falkner on every Youngster, in modport's demo recipe)
+ * looks like the game's own art. So every Play says it is there, in the
+ * warning colour and into the front door's log. */
+static void say_staged_imports(struct ui *u, const char *port_exe)
+{
+    char what[400];
+
+    if (mmo_speciescompose_staged(&u->set, port_exe, what, sizeof what))
+        say(u, 1, "imports is your own package and is not rebuilt (%s); "
+            "Settings > Rebuild replaces it", what);
 }
 
 /* And the same in the ordinary colour, for a caller that reports what it did
@@ -1077,6 +1091,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     if (mmo_speciescompose_ensure(&u->set, port_exe, note_say, u,
                                   err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
+    say_staged_imports(u, port_exe);
     /* And the four trainers the creator offers past Platinum's own two --
      * HeartGold's and Black's boy and girl -- out of all three cartridges,
      * kept the same way. Last, because its bases are allocated past every
@@ -1084,6 +1099,11 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
      * serves draws as the gender's Platinum trainer. */
     if (mmo_lookcompose_ensure(&u->set, port_exe, note_say, u,
                                err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
+    /* The X/Y battle models, when the option is on: refused like the others,
+     * since a battler with no model draws as its sprite. */
+    if (mmo_battle3dcompose_ensure(&u->set, port_exe, note_say, u,
+                                   err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* What an earlier launch could not adopt and kept instead. Before this
@@ -1225,6 +1245,7 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
     if (mmo_speciescompose_ensure(&u->set, port_exe, note_say, u,
                                   err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
+    say_staged_imports(u, port_exe);
     /* And the four trainers the creator offers past Platinum's own two --
      * HeartGold's and Black's boy and girl -- out of all three cartridges,
      * kept the same way. Last, because its bases are allocated past every
@@ -1232,6 +1253,11 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
      * serves draws as the gender's Platinum trainer. */
     if (mmo_lookcompose_ensure(&u->set, port_exe, note_say, u,
                                err, sizeof err) < 1 && err[0] != '\0')
+        say(u, 1, "%s", err);
+    /* The X/Y battle models, when the option is on: refused like the others,
+     * since a battler with no model draws as its sprite. */
+    if (mmo_battle3dcompose_ensure(&u->set, port_exe, note_say, u,
+                                   err, sizeof err) < 1 && err[0] != '\0')
         say(u, 1, "%s", err);
     mmo_launch_install_root(port_exe, root, sizeof root);
     /* Here too, and here it decides which game is played: a handoff an earlier
@@ -1390,6 +1416,25 @@ static int gui_restore_cb(void *ctx, const char *stamp)
  * next Play: a player who picks slot 2, reads what is in it and closes the
  * front door has chosen slot 2, and coming back to slot 1 would be the window
  * forgetting the last thing they did. */
+/* The settings face's row for an `imports` staged by hand, and its press. */
+static int gui_imports_staged_cb(void *ctx, char *out, size_t cap)
+{
+    struct gui_play_args *a = ctx;
+
+    return mmo_speciescompose_staged(&a->u->set, a->port, out, cap);
+}
+
+static int gui_imports_rebuild_cb(void *ctx)
+{
+    struct gui_play_args *a = ctx;
+    char out[MMO_LAUNCH_PATH + 512];
+    int rc = mmo_speciescompose_rebuild(&a->u->set, a->port, note_say, a->u,
+                                        out, sizeof out);
+
+    say(a->u, rc < 1, "%s", out);
+    return rc;
+}
+
 static int gui_slot_cb(void *ctx)
 {
     struct gui_play_args *a = ctx;
@@ -1851,6 +1896,10 @@ static void usage(const char *argv0)
            "                 decode BW's ported cries into one pack\n"
            "  --fill-imports the whole of the above through the seam Play\n"
            "                 uses, into the install's mods folder\n"
+           "  --rebuild-imports keep a hand-staged imports under another\n"
+           "                 name and fill a fresh one, as Settings does\n"
+           "  --fill-battle3d compose the X/Y battle models as Play does\n"
+           "                 (the battle3d option and rom-xy), and exit\n"
            "  --compose-pair T F PT HG BW OUT\n"
            "                 run the sound compose alone (0 platinum, 1\n"
            "                 heartgold, 2 blackwhite; three cartridge paths,\n"
@@ -1953,6 +2002,8 @@ int main(int argc, char **argv)
     char feed_msg[MMO_FEED_MESSAGE];
     int print_plan = 0, play_now = 0, check_feed = 0, do_update = 0;
     int fill_imports = 0;
+    int rebuild_imports = 0;
+    int fill_battle3d = 0;
     int play_offline = 0, list_saves = 0;
     int and_menu = 0, resume_session = 0;
     const char *restore_stamp = NULL;
@@ -2003,6 +2054,10 @@ int main(int argc, char **argv)
             return 0;
         } else if (strcmp(a, "--fill-imports") == 0) {
             fill_imports = 1;
+        } else if (strcmp(a, "--rebuild-imports") == 0) {
+            rebuild_imports = 1;
+        } else if (strcmp(a, "--fill-battle3d") == 0) {
+            fill_battle3d = 1;
         } else if (strcmp(a, "--print-plan") == 0) {
             print_plan = 1;
         } else if (strcmp(a, "--play") == 0) {
@@ -2515,8 +2570,37 @@ int main(int argc, char **argv)
             fprintf(stderr, "platrevamp-launch: %s\n", ferr);
             return 1;
         }
-        printf("%s\n", rc2 == 1 ? "imports: ready"
-                                 : (ferr[0] != '\0' ? ferr : "imports: not filled"));
+        if (rc2 == 1 && mmo_speciescompose_staged(&u.set, port_exe, ferr,
+                                                  sizeof ferr))
+            printf("imports: ready (staged by hand, not rebuilt: %s)\n", ferr);
+        else
+            printf("%s\n", rc2 == 1 ? "imports: ready"
+                                     : (ferr[0] != '\0' ? ferr : "imports: not filled"));
+        return rc2 == 1 ? 0 : 2;
+    }
+
+    /* And the Settings face's Rebuild press, through the same seam. */
+    if (rebuild_imports) {
+        char rout[MMO_LAUNCH_PATH + 512];
+        int rc2 = mmo_speciescompose_rebuild(&u.set, port_exe, note_say, &u,
+                                             rout, sizeof rout);
+
+        printf("imports: %s\n", rout);
+        return rc2 == 1 ? 0 : (rc2 == 0 ? 2 : 1);
+    }
+
+    /* The battle models the same way: what a press of Play composes. */
+    if (fill_battle3d) {
+        char ferr[512] = "";
+        int rc2 = mmo_battle3dcompose_ensure(&u.set, port_exe, note_say, &u,
+                                             ferr, sizeof ferr);
+
+        if (rc2 < 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", ferr);
+            return 1;
+        }
+        printf("%s\n", rc2 == 1 ? "battle3d: ready"
+                                 : (ferr[0] != '\0' ? ferr : "battle3d: off"));
         return rc2 == 1 ? 0 : 2;
     }
 
@@ -2632,6 +2716,8 @@ int main(int argc, char **argv)
         host.set_slot = gui_set_slot_cb;
         host.save_export = gui_save_export_cb;
         host.save_import = gui_save_import_cb;
+        host.imports_staged = gui_imports_staged_cb;
+        host.imports_rebuild = gui_imports_rebuild_cb;
         host.ctx = &gp;
         launch_gui_run(&host);
     }
