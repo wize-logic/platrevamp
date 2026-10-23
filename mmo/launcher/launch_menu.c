@@ -38,7 +38,7 @@ static const struct launch_row rows[MMO_LAUNCH_R_COUNT] = {
     { "BUTTONS",      MMO_LAUNCH_ROW_CHOICE },
     { "DISCORD",      MMO_LAUNCH_ROW_CHOICE },
     { "PLAY",         MMO_LAUNCH_ROW_ACTION },
-    { "PLAY OFFLINE", MMO_LAUNCH_ROW_ACTION },
+    { "PLAY ONLINE",  MMO_LAUNCH_ROW_ACTION },
     { "QUIT",         MMO_LAUNCH_ROW_ACTION },
 };
 

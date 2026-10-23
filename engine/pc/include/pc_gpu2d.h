@@ -84,6 +84,16 @@ void pc_gpu2d_render(uint64_t frame);
 uint32_t pc_gpu2d_present_px(uint32_t bgr6, uint16_t master_bright_reg);
 
 /*
+ * The presenter's word for a frame whose 3D layer a shader composes (keep
+ * mode, pc_gpu3d_combine.h): MASTER_BRIGHT in bits 0-15 as the register
+ * holds it, and with PC_VIEW_DEPTH=8 bit 31 set and the fade's brightness in
+ * 1/128ths, plus 2048, in bits 16-27 -- the value pc_gpu2d_present_px fades
+ * by. Without depth 8 it is the register alone, so a shader reading only the
+ * low half draws exactly what it drew before.
+ */
+uint32_t pc_gpu2d_present_word(uint16_t master_bright_reg);
+
+/*
  * The brightness a screen fade means this frame, finer than the register can
  * say. The game's fade task (src/screen_fade_funcs.c) keeps its brightness in
  * 1/128ths and writes only the integer to MASTER_BRIGHT, holding each step

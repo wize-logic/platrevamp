@@ -53,7 +53,7 @@
 #include "view_ui_party.h"
 #include "view_ui_wins.h"
 
-#define VIEW_NAME    "PlatRevamp"
+#define VIEW_NAME    "Platinum Revamped"
 #define VIEW_DEFAULT_CHANNEL "platrevamp"
 
 /* ------------------------------------------------------------------ */

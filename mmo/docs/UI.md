@@ -234,7 +234,7 @@ window / cancel field), F8 and F9 (the world's clock forward and back, a
 development build's), F10 (UI canvas), F11 (fullscreen), F12
 (screenshot), Enter (chat / Start), Backspace (Select), Z X S A Q W (the
 pad map), B C D G H I N P V (the HUD bar and its popups, on 31914's own
-defaults), K (the Poketch) and M (the Pokegear, both ours), O (fold the
+defaults), K (the Poketch, ours), O (fold the
 party strip), and every key
 while `f->typing` is set. A new chord picks something else.
 
@@ -248,7 +248,7 @@ carries the `origin: retail` marker and the derivation; the short version:
 |---|---|---|
 | the HUD bar | `f/x71`: bottom right, 630x42, ten `f/HU` buttons of textWidth + 35 floored at 66 by 32, gap 5, border 7 | `view_ui_bar.c` over `view_ui_bar_place` |
 | its ten labels and their order | strings 1100, 1101, 1126, 1161, 1 (a dex the en table has no string for), 1471, 8034, 2353, 1116, 1102 | `bar_items[]`, in that order |
-| its keys | `config/main.properties` `client.controls.gdx.*`, libGDX key codes: B bag, C trainer, N codex, D gamemenu, V friendlist, G team, I incubator, P tradelink, H faq | the `key` field of each item; K (the Poketch) and M (the Pokegear) are ours, on letters 31914 leaves free |
+| its keys | `config/main.properties` `client.controls.gdx.*`, libGDX key codes: B bag, C trainer, N codex, D gamemenu, V friendlist, G team, I incubator, P tradelink, H faq | the `key` field of each item; K (the Poketch) is ours, on a letter 31914 leaves free |
 | the three popups | `f/NA0.VD` (Community, five entries with `f/ON0.Ml0`'s submenu as its fifth row), `.M0` (PvP; its fifth entry is behind a feature flag and absent from a default session), `f/x71.r81` (Menu) | `menus[]` |
 | the frame chrome | `init.xml` `resizableframe`: 30px title bar, title inset 11, close button 24 in from the right at y 6 | `view_ui_frame_place` |
 | four frame sizes | `f/NA0.Kq` 470x320, `.oI1` 485x300, `f/Gx0` 550x370 | `wins[]` |

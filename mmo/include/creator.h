@@ -4,11 +4,13 @@
  *
  * The netcode already walks the list and can send CreateCharacter. This is
  * the screen in front of those verbs: a list with a "new character" row,
- * then name, gender, region and a body from the offered catalog. The name
+ * then name, gender and a body from the offered catalog. The name
  * is typed through the engine naming screen in the lobby, and through
  * entry.h in the portable suite. Gender
  * is the same two-way choice the engine's opening asks (boy / girl, values
- * 0 / 1). Region is region.h. Appearance is appearance.h.
+ * 0 / 1). There is no region step: a character is made in region.h's one
+ * playable region, and the list row names the region they are in now.
+ * Appearance is appearance.h.
  *
  * Portable and engine-free so the suite can hold the steps without a
  * window. The lobby after the title draws what this exposes with the
@@ -31,7 +33,6 @@ typedef enum {
     MMO_CREATOR_DELETE,   /* keep it or delete it, and nothing else */
     MMO_CREATOR_NAME,
     MMO_CREATOR_GENDER,
-    MMO_CREATOR_REGION,
     MMO_CREATOR_APPEAR,
     MMO_CREATOR_WAIT
 } mmo_creator_step;
@@ -106,7 +107,7 @@ int mmo_creator_needs_entry(const mmo_creator *c);
 void mmo_creator_move(mmo_creator *c, mmo_creator_dir dir);
 
 /* A. On select, an existing row becomes the pick; NEW CHARACTER starts
- * the creator. On a greyed region, nothing happens. Returns 1 when the
+ * the creator. Returns 1 when the
  * step changed or a pick/submit became ready. */
 int mmo_creator_confirm(mmo_creator *c);
 

@@ -57,7 +57,7 @@
 #include "inproc.h"
 #endif
 
-#define LAUNCH_NAME "PlatRevamp"
+#define LAUNCH_NAME "Platinum Revamped"
 #define UI_W 384
 #define UI_H 400
 
@@ -528,7 +528,7 @@ static void say_offline_is_there(struct ui *u, const struct sess_watch *w)
         return;
     if (w->flags & PLATREVAMP_STATUS_F_WAS_LIVE)
         return;
-    say(u, 0, "PLAY OFFLINE needs no server -- the save under save/ is the "
+    say(u, 0, "PLAY needs no server -- the save under save/ is the "
               "game, and it is on this machine");
 }
 
@@ -700,7 +700,7 @@ static int play_inproc(const mmo_launch_plan *p, struct ui *u)
     watch.mem.fd = -1;
 
     if (mmo_inproc_game_state(NULL) != MMO_INPROC_IDLE) {
-        say(u, 1, "a game has already run in this window; start PlatRevamp again");
+        say(u, 1, "a game has already run in this window; start Platinum Revamped again");
         return -1;
     }
     session_env(p);
@@ -844,7 +844,7 @@ static void session_restart(struct ui *u, const char *cfg_path,
     say_logged("starting again for the next session", 0);
     mmo_plat_exec_self_args(args);
     mmo_plat_unsetenv("PLATREVAMP_RESTART_PASS");
-    say(u, 1, "could not start PlatRevamp again for the next session: %s",
+    say(u, 1, "could not start Platinum Revamped again for the next session: %s",
         mmo_plat_error());
 }
 
@@ -1114,7 +1114,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
     if (mmo_launch_export_sweep(port_exe, mmo_feed_installed_revision(root),
                                 note_warn, u) > 0)
         say(u, 0, "a game from an earlier session is saved for offline play;"
-                  " PLAY OFFLINE opens it from the character select -- and any"
+                  " PLAY opens it from the character select -- and any"
                   " earlier save is under Restore save");
     rc = mmo_launch_plan_build_session(&u->set, port_exe, view_exe, NULL,
                                        (long)mmo_plat_pid(),
@@ -1166,7 +1166,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
          * row on it and no way to create or delete, so there is nothing left
          * to warn about and the sentence just says where the game is.
          */
-        say(u, 0, "your game is saved for offline play; PLAY OFFLINE opens it"
+        say(u, 0, "your game is saved for offline play; PLAY opens it"
                   " from the character select -- and any earlier save is under"
                   " Restore save");
         if (aside)
@@ -1180,7 +1180,7 @@ static int start_play(struct ui *u, const char *cfg_path, const char *argv0,
      * is cleared rather than left to warn about a report that is gone. */
     if (exp.import[0] != '\0' && mmo_launch_import_landed(exp.import)) {
         u->take_save_online = 0;
-        say(u, 0, "your offline save is on the server now; PLAY carries on"
+        say(u, 0, "your offline save is on the server now; Play online carries on"
                   " as that character");
     }
     leave_if_signalled();
@@ -1312,7 +1312,7 @@ static int start_play_offline(struct ui *u, const char *cfg_path,
 
         if (mmo_launch_import_offer(port_exe, u->set.slot, &back) == 1)
             say(u, 0, "to take this game online, tick \"Take your offline"
-                      " save online\" on the front door and press PLAY;"
+                      " save online\" under Play online and press LOGIN;"
                       " nothing here is thrown away either way");
         else if (back.unsure[0] != '\0')
             say(u, 1, "%s", back.unsure);
@@ -1500,7 +1500,7 @@ static int gui_save_export_cb(void *ctx)
     mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
     bundle_name(a->u->set.slot, suggest, sizeof suggest);
     picked = mmo_plat_pick_save_file("Carry this saved game out to a file",
-                                     dir, suggest, "PlatRevamp saved game",
+                                     dir, suggest, "Platinum Revamped saved game",
                                      "*.omsb", chosen, sizeof chosen);
     /* Closed without choosing: the player changed their mind, and a front door
      * that announced something anyway would be answering a question nobody
@@ -1530,7 +1530,7 @@ static int gui_save_import_cb(void *ctx)
 
     mmo_launch_save_dir(a->port, a->u->set.slot, dir, sizeof dir);
     picked = mmo_plat_pick_file("Bring a saved game in from a file", dir,
-                                "PlatRevamp saved game", "*.omsb",
+                                "Platinum Revamped saved game", "*.omsb",
                                 chosen, sizeof chosen);
     if (picked == 1)
         return 0;
@@ -1858,19 +1858,19 @@ static void usage(const char *argv0)
 {
     printf("usage: %s [options]\n"
            "\n"
-           "The front door: account, cartridges, how the picture is drawn,\n"
-           "and Play. The server is not among them -- this client is built\n"
-           "for one and dials it, and Play is that session: there is no\n"
-           "single-player boot here and no save file to name, because the\n"
-           "party and position are the server's. Settings are remembered in\n"
-           "a file (--config says which); no cartridge is supplied by this\n"
-           "build.\n"
+           "Platinum Revamped's front door: cartridges, how the picture is\n"
+           "drawn, and Play. Play is the game, on this machine: the save\n"
+           "file under save/ is the game, and no account or server is ever\n"
+           "needed. Play online is optional -- an account, and a server this\n"
+           "client is built for and dials, where the party and position are\n"
+           "the server's. Settings are remembered in a file (--config says\n"
+           "which); no cartridge is supplied by this build.\n"
            "CARTRIDGES is the folder holding your own backups of three\n"
            "cartridges -- Platinum, Heart Gold and Black, under any file\n"
            "names (SoulSilver and White stand in for the last two) -- or the\n"
            "Platinum file itself with the other two beside it. Play refuses\n"
-           "until all three are there. An account is created on the login\n"
-           "server (create-user), not from this window.\n"
+           "until all three are there. An online account is created on the\n"
+           "login server (create-user), not from this window.\n"
            "\n"
            "  --config PATH  the settings file (default:\n"
            "                 $XDG_CONFIG_HOME/platrevamp/launcher.cfg)\n"
@@ -1900,17 +1900,19 @@ static void usage(const char *argv0)
            "                 name and fill a fresh one, as Settings does\n"
            "  --fill-battle3d compose the X/Y battle models as Play does\n"
            "                 (the battle3d option and rom-xy), and exit\n"
+           "  --fill-looks   compose the HeartGold and Black trainers as Play\n"
+           "                 does (followers first, then looks), and exit\n"
            "  --compose-pair T F PT HG BW OUT\n"
            "                 run the sound compose alone (0 platinum, 1\n"
            "                 heartgold, 2 blackwhite; three cartridge paths,\n"
            "                 one output archive) and exit -- the door the\n"
            "                 test drives; Play composes on its own\n"
-           "  --play         press Play on the saved settings without opening\n"
-           "                 the menu, and exit when the session ends\n"
-           "  --play-offline the other row: no server, no update and no feed\n"
-           "                 check. The save file under save/ is the game, the\n"
-           "                 clock is this machine's, and the session is\n"
-           "                 recorded beside it\n"
+           "  --play-offline press Play without opening the menu: no server,\n"
+           "                 no update and no feed check. The save file under\n"
+           "                 save/ is the game, the clock is this machine's,\n"
+           "                 and the session is recorded beside it\n"
+           "  --play         press Play online on the saved settings without\n"
+           "                 opening the menu, and exit when the session ends\n"
            "  --list-saves   the earlier saved games kept under save/, newest\n"
            "                 first, and exit\n"
            "  --slot N       which of this install's saved games to play,\n"
@@ -1945,7 +1947,7 @@ static void usage(const char *argv0)
            "                 install to it, print the verdict and exit\n"
            "  --update       fetch the update the configured feed-url\n"
            "                 publishes, prove it against the signed feed,\n"
-           "                 install it and exit; Play also does this first\n"
+           "                 install it and exit; Play online also does this first\n"
            "  --latest       ask the feed-url what revision it publishes,\n"
            "                 say whether this install is behind it, and exit\n"
            "                 without downloading or changing anything\n"
@@ -2004,6 +2006,7 @@ int main(int argc, char **argv)
     int fill_imports = 0;
     int rebuild_imports = 0;
     int fill_battle3d = 0;
+    int fill_looks = 0;
     int play_offline = 0, list_saves = 0;
     int and_menu = 0, resume_session = 0;
     const char *restore_stamp = NULL;
@@ -2058,6 +2061,8 @@ int main(int argc, char **argv)
             rebuild_imports = 1;
         } else if (strcmp(a, "--fill-battle3d") == 0) {
             fill_battle3d = 1;
+        } else if (strcmp(a, "--fill-looks") == 0) {
+            fill_looks = 1;
         } else if (strcmp(a, "--print-plan") == 0) {
             print_plan = 1;
         } else if (strcmp(a, "--play") == 0) {
@@ -2601,6 +2606,26 @@ int main(int argc, char **argv)
         }
         printf("%s\n", rc2 == 1 ? "battle3d: ready"
                                  : (ferr[0] != '\0' ? ferr : "battle3d: off"));
+        return rc2 == 1 ? 0 : 2;
+    }
+
+    /* The four trainers the same way, after the follower fill they are
+     * allocated past. */
+    if (fill_looks) {
+        char ferr[512] = "";
+        int rc2;
+
+        (void)mmo_followcompose_ensure(&u.set, port_exe, note_say, &u,
+                                       ferr, sizeof ferr);
+        ferr[0] = '\0';
+        rc2 = mmo_lookcompose_ensure(&u.set, port_exe, note_say, &u,
+                                     ferr, sizeof ferr);
+        if (rc2 < 0) {
+            fprintf(stderr, "platrevamp-launch: %s\n", ferr);
+            return 1;
+        }
+        printf("%s\n", rc2 == 1 ? "looks: ready"
+                                 : (ferr[0] != '\0' ? ferr : "looks: not filled"));
         return rc2 == 1 ? 0 : 2;
     }
 

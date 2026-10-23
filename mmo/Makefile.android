@@ -402,8 +402,23 @@ $(APPOBJ)/feed/tls.o: $(ROOTSGEN) $(MBEDTLS_CONF)
 # (mmo_frontdoor_launch.c is what points them at the app's directory). Their
 # tables live in src/, hence the second include.
 PLANSRCS := launch_plan.c nitrorom.c soundcompose.c followcompose.c \
-            speciescompose.c
-PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o)
+            speciescompose.c lookcompose.c battle3dcompose.c
+# The X/Y battle models' reader and the model kit it writes through, the
+# desktop launcher's own pair (mmo/Makefile XYLIBSRC, MKLIBSRC) less the two
+# programs' mains.
+XYSRCS   := $(filter-out %/xyport.c,$(wildcard $(NROOT)/xymodel/*.c))
+MKSRCS   := $(filter-out %/mk_main.c %/mk_view.c,$(wildcard $(NROOT)/modelkit/*.c))
+PLANOBJS := $(PLANSRCS:%.c=$(APPOBJ)/plan/%.o) \
+            $(XYSRCS:$(NROOT)/xymodel/%.c=$(APPOBJ)/xy/%.o) \
+            $(MKSRCS:$(NROOT)/modelkit/%.c=$(APPOBJ)/mk/%.o)
+
+$(APPOBJ)/xy/%.o: $(NROOT)/xymodel/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(APPCFLAGS) -I$(NROOT)/xymodel -I$(NROOT)/modelkit -c -o $@ $<
+
+$(APPOBJ)/mk/%.o: $(NROOT)/modelkit/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(APPCFLAGS) -I$(NROOT)/modelkit -c -o $@ $<
 
 $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
 	@mkdir -p $(dir $@)
@@ -583,7 +598,7 @@ TARGET_SDK ?= 35
 # installs BESIDE the old one and can never receive an update meant for it.
 # That is a distribution decision, not a branding one; aapt2's
 # --rename-manifest-package is the flag for anyone taking it deliberately.
-APK_LABEL   ?= Platinum Online
+APK_LABEL   ?= Platinum Revamped
 APK_ICON    ?= $(NROOT)/../web/public/icon-512.png
 APK_ICON_BG ?= FFFFFF
 

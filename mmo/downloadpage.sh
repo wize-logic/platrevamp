@@ -149,12 +149,12 @@ cat > "$DEST/download.html" <<HTML
 <body>
 <div class="sky" aria-hidden="true"><div></div><div></div><div></div></div>
 <header class="bar">
-  <a class="brand" href="/"><span class="mark"></span>Platinum Online</a>
+  <a class="brand" href="/"><span class="mark"></span>Platinum Revamped</a>
   <nav>
     <a href="/">Home</a>
     <a href="/news.html">News</a>
     <a href="/download.html">Download</a>
-    <a class="cta" href="/register.html">Play now</a>
+    <a class="cta" href="/download.html">Play now</a>
   </nav>
 </header>
 
@@ -183,9 +183,10 @@ $sums  </details>
     </div>
 
     <div class="card">
-      <h2>Play offline, or online, or both</h2>
-      <p>Pick <strong>Play offline</strong> and the whole game is yours with no
-      account and nothing else running. Sign in whenever you like and bring that
+      <h2>Play offline; go online if you like</h2>
+      <p>Press <strong>Play</strong> and the whole game is yours with no
+      account and nothing else running. Pick <strong>Play online</strong> and
+      sign in whenever you like to bring that
       save with you &mdash; party, boxes, badges, dex, key items and money all
       come across, and you can take a session back out again.</p>
       <p>Consumables, TMs, mail, Frontier points and Underground

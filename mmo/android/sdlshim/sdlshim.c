@@ -484,6 +484,14 @@ SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h,
 
 void SDL_DestroyWindow(SDL_Window *win) { (void)win; }
 
+/* The one window is always the one the keys go to. */
+SDL_Window *SDL_GetKeyboardFocus(void) { return &g_win_obj; }
+
+int SDL_SetRelativeMouseMode(SDL_bool enabled)
+{
+    return enabled ? -1 : 0;
+}
+
 void SDL_SetWindowTitle(SDL_Window *win, const char *title)
 {
     (void)win;
@@ -657,7 +665,22 @@ int SDL_GetRendererInfo(SDL_Renderer *ren, SDL_RendererInfo *info)
         return -1;
     info->name = "gles2-shim";
     info->flags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
+    /* The three tex_mode() uploads, XRGB first: it is the frame's own. */
+    info->num_texture_formats = 3;
+    info->texture_formats[0] = SDL_PIXELFORMAT_XRGB8888;
+    info->texture_formats[1] = SDL_PIXELFORMAT_ARGB8888;
+    info->texture_formats[2] = SDL_PIXELFORMAT_ABGR8888;
     return 0;
+}
+
+const char *SDL_GetPixelFormatName(Uint32 format)
+{
+    switch (format) {
+    case SDL_PIXELFORMAT_XRGB8888: return "SDL_PIXELFORMAT_XRGB8888";
+    case SDL_PIXELFORMAT_ARGB8888: return "SDL_PIXELFORMAT_ARGB8888";
+    case SDL_PIXELFORMAT_ABGR8888: return "SDL_PIXELFORMAT_ABGR8888";
+    default:                       return "SDL_PIXELFORMAT_UNKNOWN";
+    }
 }
 
 int SDL_GetRendererOutputSize(SDL_Renderer *ren, int *w, int *h)

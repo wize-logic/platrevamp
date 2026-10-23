@@ -248,7 +248,8 @@ client reports is its own claim and nothing stops it lying, which is why this is
 a gate for getting players onto a current build and not a fence; the fences are
 on the game server.
 
-**PLAY OFFLINE never asks any of it.** That row states `PLATREVAMP_SESSION=0` and
+**PLAY (the offline game, the front door's default) never asks any of it.**
+That row states `PLATREVAMP_SESSION=0` and
 carries no account (`tests/launcher_test.c`, "PLATREVAMP_SESSION is STATED as 0"),
 so it opens no session, reaches no login server, and runs no update.
 

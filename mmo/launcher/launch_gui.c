@@ -4,10 +4,12 @@
  * strings 1000–1002, 1008–1009, 1025 from 31914 rF0 / strings_en.xml /
  * main-widgets.xml logingui. Art is original; theme PNGs are not shipped.
  *
- * raylib draws; raygui is the widgets. The face is logingui: a full-window
- * picture, the wordmark, a small centered LOGIN frame (username and password
- * side by side, Remember Me, LOGIN), and Settings / Exit on the right rail.
- * Everything else lives behind Settings. Browse is a file list in this window.
+ * raylib draws; raygui is the widgets. The face is a full-window picture, the
+ * wordmark, a small centered PLAY frame (PLAY, Saved games, Play online) and
+ * Settings / Exit on the right rail. The game is offline; Play online opens
+ * logingui's LOGIN frame (username and password side by side, Remember Me,
+ * LOGIN) in the same place. Everything else lives behind Settings. Browse is
+ * a file list in this window.
  */
 
 #include "launch_gui.h"
@@ -59,7 +61,8 @@ enum {
     VIEW_GRAPHICS,
     VIEW_CONTROLS,
     VIEW_BROWSE,
-    VIEW_RESTORE
+    VIEW_RESTORE,
+    VIEW_ONLINE
 };
 
 static const char *const layout_opts = "smart;stacked;wide;fill";
@@ -1109,7 +1112,8 @@ static const char *saved_signin(int forget)
 }
 
 static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
-                               bool *edit, bool *remember, int *playing)
+                               bool *edit, bool *remember, int *playing,
+                               int online)
 {
     mmo_launch_settings *s = host->set;
     int sw = GetScreenWidth();
@@ -1122,6 +1126,8 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     int browse = 0;
     int offline = 0;
     int restore = 0;
+    int go_online = 0;
+    int go_back = 0;
     /* Latched across frames: the answer is a session's, so it survives a
      * repaint, and the poll behind it opens files and must not run per frame. */
     static mmo_launch_import offer;
@@ -1154,7 +1160,7 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                        (Rectangle){ logo_x, logo_y, logo_w, logo_h },
                        (Vector2){ 0, 0 }, 0.0f, WHITE);
     } else {
-        const char *t = "PLATREVAMP";
+        const char *t = "PLATINUM REVAMPED";
         Vector2 ts = text_dim(1, t, 42.0f);
 
         logo_y = (float)sh * 0.18f;
@@ -1175,201 +1181,245 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         offered = host->offer(host->ctx, &offer);
     }
 
-    /* login-window: min 300x150, dialog padding 60,20,20,20, two columns. */
-    ww = 440.0f;
-    /* Two rows on this door, so the panel carries the second one and the
-     * button that goes back to an earlier one of its saves. A save waiting to
-     * go online adds the line that says so and the box that answers it. */
-    wh = (saved ? 268.0f : 214.0f) + 44.0f + (offered ? 42.0f : 0.0f);
-    if (ww > (float)sw - 40.0f)
-        ww = (float)sw - 40.0f;
-    wx = ((float)sw - ww) * 0.5f;
-    wy = logo_y + logo_h + 18.0f;
-    if (wy + wh > (float)sh - 56.0f)
-        wy = (float)sh - wh - 56.0f;
-    if (wy < 8.0f)
-        wy = 8.0f;
-    panel = (Rectangle){ wx, wy, ww, wh };
-    draw_frame(panel, "LOGIN");
-
-    pad = 20.0f;
-    top = 52.0f;
-    gap = 16.0f;
-    col_w = (ww - pad * 2.0f - gap) * 0.5f;
-    user_l = (Rectangle){ wx + pad, wy + top, col_w, 20.0f };
-    pass_l = (Rectangle){ wx + pad + col_w + gap, wy + top, col_w, 20.0f };
-    user_b = (Rectangle){ wx + pad, wy + top + 22.0f, col_w, 28.0f };
-    pass_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 22.0f, col_w, 28.0f };
-    rem_b  = (Rectangle){ wx + pad, wy + top + 70.0f, 20.0f, 20.0f };
-    login_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 56.0f, col_w, 50.0f };
-
-    GuiLabel(user_l, "Username:");
-    GuiLabel(pass_l, "Password:");
-    hint_box(user_b, s->user, (int)sizeof s->user, &edit[ED_USER],
-             "account name");
-    if (saved) {
+    if (!online) {
         /*
-         * THE FORM IS GONE, NOT IGNORED. A box that still takes a password
-         * while a saved sign-in is being used is the confusing part: either it
-         * does nothing, or it quietly overrides the thing the panel below says
-         * is happening. So there is no box, the label answers the question a
-         * player will actually ask of the empty space, and Sign out is the way
-         * back to it. Typing another name in the box beside it does the same,
-         * because a saved sign-in belongs to one account.
+         * THE GAME IS THE SAVE FILE. Offline is the front door: one press,
+         * no account and no server, and the character select it opens is
+         * this game's own. Online is a door beside it, never in the way.
          */
-        edit[ED_PASS] = false;
-        s->pass[0] = '\0';
-        text_at(0, "not needed", pass_b.x + 2.0f,
-                pass_b.y + (pass_b.height - 15.0f) * 0.5f, 15.0f,
-                (Color){ 146, 154, 162, 255 });
-        /* Nothing to tab to, so the name field's Enter is the press. */
-        if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
-            edit[ED_USER] = false;
-            submitted = 1;
-        }
-        if (edit[ED_USER] && IsKeyPressed(KEY_TAB))
-            edit[ED_USER] = false;
-    } else {
-        if (edit[ED_USER] && IsKeyPressed(KEY_TAB)) {
-            edit[ED_USER] = false;
-            edit[ED_PASS] = true;
-        }
-        if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
-            edit[ED_USER] = false;
-            edit[ED_PASS] = true;
-        }
-        if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
-            submitted = 1;
-    }
-    /* The name only. The password used to be written beside it as plain text
-     * and is not written anywhere now, so the box must not promise otherwise. */
-    GuiCheckBox(rem_b, "Remember My Name", remember);
-    /* Nothing can start without a game to start. The press used to open
-     * the file browser, under a button renamed for it; a button that keeps
-     * changing its name is what made the cartridges hard to understand. So
-     * LOGIN stays LOGIN, a press with a cartridge missing says why under
-     * the button and does nothing else, and the footer's own button is the
-     * way to the folder. Enter in the password field does the same. */
-    if (GuiButton(login_b, "LOGIN"))
-        submitted = 1;
-    if (submitted && !rom_ok) {
-        submitted = 0;
-        rom_warn = 1;
-    }
-    if (rom_ok)
-        rom_warn = 0;
-    if (rom_warn)
-        text_at(0, "Choose your three cartridges first (button below).",
-                wx + pad, login_b.y + login_b.height + 10.0f, 15.0f,
-                (Color){ 240, 176, 150, 255 });
-
-    /*
-     * The second row. It asks for no account and reaches no server: the save
-     * file is the game. It still needs the cartridges, which is what the
-     * footer below is already saying, so it is disabled exactly when LOGIN
-     * would be turned into CHOOSE ROM.
-     */
-    if (offered) {
-        /*
-         * THE ONE PRESS ON THIS DOOR THAT OVERWRITES SOMETHING, so it says
-         * which side is newer in the numbers a player can check against their
-         * own trainer card, and it is off until they tick it. A save that
-         * never came from a session has no server-side reading to compare
-         * against and says so instead of showing a fake one.
-         */
-        Rectangle box = { wx + pad, wy + wh - 78.0f, 20.0f, 20.0f };
-        char line[192];
-        /*
-         * WHOSE SAVE IT IS. A save with no export beside it used to be read
-         * out here as a New Game played offline, which is the truth on an
-         * install that has never been online and a lie on the machine the save
-         * was carried to -- where the box would have told a player their
-         * fortnight of play was a new file, in the one press on this door that
-         * overwrites a character. A save that came in from a file says so.
-         */
-        const char *what = offer.from_elsewhere
-            ? "Take the save from another machine online"
-            : "Take your offline save online";
-
-        if (offer.server_seconds < 0)
-            snprintf(line, sizeof line, "%s (%ldh %02ldm played)", what,
-                     offer.save_seconds / 3600,
-                     (offer.save_seconds / 60) % 60);
-        else
-            snprintf(line, sizeof line,
-                     "%s (%ldh %02ldm, %ldh %02ldm newer)", what,
-                     offer.save_seconds / 3600, (offer.save_seconds / 60) % 60,
-                     (offer.save_seconds - offer.server_seconds) / 3600,
-                     ((offer.save_seconds - offer.server_seconds) / 60) % 60);
-        GuiCheckBox(box, line, &take);
-        if (host->take != NULL)
-            host->take(host->ctx, take);
-    }
-
-    {
-        Rectangle off_b = { wx + pad, wy + wh - 40.0f, col_w, 30.0f };
-        Rectangle res_b = { wx + pad + col_w + gap, wy + wh - 40.0f,
-                            col_w, 30.0f };
-        char play_off[32];
+        Rectangle play_b, res_b, on_b;
+        char title[32];
         int slot = host->slot != NULL ? host->slot(host->ctx) : 1;
 
-        /* The slot only where it is not the one everybody has. A player who
-         * has never opened that window is not being asked to learn what a
-         * slot is; a player on slot 2 is being told which game PLAY OFFLINE
-         * is about to open. */
-        if (slot > 1)
-            snprintf(play_off, sizeof play_off, "PLAY OFFLINE (SLOT %d)", slot);
-        else
-            snprintf(play_off, sizeof play_off, "PLAY OFFLINE");
-        if (!rom_ok || host->play_offline == NULL)
+        ww = 440.0f;
+        wh = 174.0f + (rom_warn ? 22.0f : 0.0f);
+        if (ww > (float)sw - 40.0f)
+            ww = (float)sw - 40.0f;
+        wx = ((float)sw - ww) * 0.5f;
+        wy = logo_y + logo_h + 18.0f;
+        if (wy + wh > (float)sh - 56.0f)
+            wy = (float)sh - wh - 56.0f;
+        if (wy < 8.0f)
+            wy = 8.0f;
+        panel = (Rectangle){ wx, wy, ww, wh };
+        /* The frame names the save the button plays, so the panel does not
+         * say PLAY twice. */
+        snprintf(title, sizeof title, "SAVE SLOT %d", slot > 0 ? slot : 1);
+        draw_frame(panel, title);
+
+        pad = 20.0f;
+        top = 52.0f;
+        gap = 16.0f;
+        col_w = (ww - pad * 2.0f - gap) * 0.5f;
+        play_b = (Rectangle){ wx + pad, wy + top, ww - pad * 2.0f, 50.0f };
+        res_b = (Rectangle){ wx + pad, wy + top + 62.0f, col_w, 30.0f };
+        on_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 62.0f,
+                            col_w, 30.0f };
+
+        if (host->play_offline == NULL)
             GuiDisable();
-        if (GuiButton(off_b, play_off))
+        if (GuiButton(play_b, "PLAY"))
             offline = 1;
-        if (!rom_ok || host->play_offline == NULL)
+        if (host->play_offline == NULL)
             GuiEnable();
+        if (offline && !rom_ok) {
+            offline = 0;
+            rom_warn = 1;
+        }
+        if (rom_ok)
+            rom_warn = 0;
         if (host->saves == NULL)
             GuiDisable();
         if (GuiButton(res_b, "Saved games..."))
             restore = 1;
         if (host->saves == NULL)
             GuiEnable();
-    }
+        if (host->play == NULL)
+            GuiDisable();
+        if (GuiButton(on_b, "Play online..."))
+            go_online = 1;
+        if (host->play == NULL)
+            GuiEnable();
+        if (rom_warn)
+            text_at(0, "Choose your three cartridges first (button below).",
+                    wx + pad, wy + top + 100.0f, 15.0f,
+                    (Color){ 240, 176, 150, 255 });
+    } else {
+        /* login-window: min 300x150, dialog padding 60,20,20,20, two columns. */
+        ww = 440.0f;
+        /* The login form, and a row under it for the way back to the offline
+         * door. A save waiting to go online adds the line that says so and
+         * the box that answers it. */
+        wh = (saved ? 268.0f : 214.0f) + 44.0f + (offered ? 42.0f : 0.0f);
+        if (ww > (float)sw - 40.0f)
+            ww = (float)sw - 40.0f;
+        wx = ((float)sw - ww) * 0.5f;
+        wy = logo_y + logo_h + 18.0f;
+        if (wy + wh > (float)sh - 56.0f)
+            wy = (float)sh - wh - 56.0f;
+        if (wy < 8.0f)
+            wy = 8.0f;
+        panel = (Rectangle){ wx, wy, ww, wh };
+        draw_frame(panel, "LOGIN");
 
-    /*
-     * WHY THIS IS HERE AT ALL. With a saved sign-in the player presses LOGIN
-     * on an empty password box and is let straight in, and a login window that
-     * does that without a word reads as broken authentication rather than as a
-     * session being resumed. So it says whose session it is, says the thing a
-     * player actually wants to know -- that no password of theirs is sitting
-     * on this disk -- and offers the one thing they can do about a credential
-     * they cannot see, which is end it.
-     *
-     * It follows the box rather than sitting still: type a password and this
-     * says the typed one wins, because that is what the client does with it.
-     */
-    if (saved) {
-        Rectangle note = { wx + pad, wy + top + 112.0f,
-                           ww - pad * 2.0f, 50.0f };
-        Rectangle out_b = { note.x + note.width - 86.0f, note.y + 13.0f,
-                            78.0f, 24.0f };
-        char line[MMO_TOKEN_NAME + 40];
+        pad = 20.0f;
+        top = 52.0f;
+        gap = 16.0f;
+        col_w = (ww - pad * 2.0f - gap) * 0.5f;
+        user_l = (Rectangle){ wx + pad, wy + top, col_w, 20.0f };
+        pass_l = (Rectangle){ wx + pad + col_w + gap, wy + top, col_w, 20.0f };
+        user_b = (Rectangle){ wx + pad, wy + top + 22.0f, col_w, 28.0f };
+        pass_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 22.0f, col_w, 28.0f };
+        rem_b  = (Rectangle){ wx + pad, wy + top + 70.0f, 20.0f, 20.0f };
+        login_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 56.0f, col_w, 50.0f };
 
-        DrawRectangleRounded(note, 0.18f, 6, (Color){ 26, 34, 30, 255 });
-        DrawRectangleRoundedLinesEx(note, 0.18f, 6, 1.0f,
-                                    (Color){ 58, 92, 74, 255 });
-        /* Capped: a long account name would otherwise run under the Sign out
-         * button rather than stopping before it. */
-        snprintf(line, sizeof line, "Signed in as %.24s", who);
-        text_at(0, line, note.x + 12.0f, note.y + 9.0f, 15.0f,
-                (Color){ 150, 222, 150, 255 });
-        text_at(0, "No password is stored on this device.",
-                note.x + 12.0f, note.y + 27.0f, 14.0f,
-                (Color){ 146, 154, 162, 255 });
-        /* No sentence needed underneath: the green block goes, the panel
-         * closes up and the box turns into an ordinary empty one, which is
-         * the whole of what signing out means. */
-        if (GuiButton(out_b, "Sign out"))
-            saved_signin(1);
+        GuiLabel(user_l, "Username:");
+        GuiLabel(pass_l, "Password:");
+        hint_box(user_b, s->user, (int)sizeof s->user, &edit[ED_USER],
+                 "account name");
+        if (saved) {
+            /*
+             * THE FORM IS GONE, NOT IGNORED. A box that still takes a password
+             * while a saved sign-in is being used is the confusing part: either it
+             * does nothing, or it quietly overrides the thing the panel below says
+             * is happening. So there is no box, the label answers the question a
+             * player will actually ask of the empty space, and Sign out is the way
+             * back to it. Typing another name in the box beside it does the same,
+             * because a saved sign-in belongs to one account.
+             */
+            edit[ED_PASS] = false;
+            s->pass[0] = '\0';
+            text_at(0, "not needed", pass_b.x + 2.0f,
+                    pass_b.y + (pass_b.height - 15.0f) * 0.5f, 15.0f,
+                    (Color){ 146, 154, 162, 255 });
+            /* Nothing to tab to, so the name field's Enter is the press. */
+            if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
+                edit[ED_USER] = false;
+                submitted = 1;
+            }
+            if (edit[ED_USER] && IsKeyPressed(KEY_TAB))
+                edit[ED_USER] = false;
+        } else {
+            if (edit[ED_USER] && IsKeyPressed(KEY_TAB)) {
+                edit[ED_USER] = false;
+                edit[ED_PASS] = true;
+            }
+            if (edit[ED_USER] && IsKeyPressed(KEY_ENTER)) {
+                edit[ED_USER] = false;
+                edit[ED_PASS] = true;
+            }
+            if (password_box(pass_b, s->pass, (int)sizeof s->pass, &edit[ED_PASS]))
+                submitted = 1;
+        }
+        /* The name only. The password used to be written beside it as plain text
+         * and is not written anywhere now, so the box must not promise otherwise. */
+        GuiCheckBox(rem_b, "Remember My Name", remember);
+        /* Nothing can start without a game to start. The press used to open
+         * the file browser, under a button renamed for it; a button that keeps
+         * changing its name is what made the cartridges hard to understand. So
+         * LOGIN stays LOGIN, a press with a cartridge missing says why under
+         * the button and does nothing else, and the footer's own button is the
+         * way to the folder. Enter in the password field does the same. */
+        if (GuiButton(login_b, "LOGIN"))
+            submitted = 1;
+        if (submitted && !rom_ok) {
+            submitted = 0;
+            rom_warn = 1;
+        }
+        if (rom_ok)
+            rom_warn = 0;
+        if (rom_warn)
+            text_at(0, "Choose your three cartridges first (button below).",
+                    wx + pad, login_b.y + login_b.height + 10.0f, 15.0f,
+                    (Color){ 240, 176, 150, 255 });
+
+        /*
+         * The bottom row is the way back to the offline door, and above it the
+         * box that offers an offline save to the server.
+         */
+        if (offered) {
+            /*
+             * THE ONE PRESS ON THIS DOOR THAT OVERWRITES SOMETHING, so it says
+             * which side is newer in the numbers a player can check against their
+             * own trainer card, and it is off until they tick it. A save that
+             * never came from a session has no server-side reading to compare
+             * against and says so instead of showing a fake one.
+             */
+            Rectangle box = { wx + pad, wy + wh - 78.0f, 20.0f, 20.0f };
+            char line[192];
+            /*
+             * WHOSE SAVE IT IS. A save with no export beside it used to be read
+             * out here as a New Game played offline, which is the truth on an
+             * install that has never been online and a lie on the machine the save
+             * was carried to -- where the box would have told a player their
+             * fortnight of play was a new file, in the one press on this door that
+             * overwrites a character. A save that came in from a file says so.
+             */
+            const char *what = offer.from_elsewhere
+                ? "Take the save from another machine online"
+                : "Take your offline save online";
+
+            if (offer.server_seconds < 0)
+                snprintf(line, sizeof line, "%s (%ldh %02ldm played)", what,
+                         offer.save_seconds / 3600,
+                         (offer.save_seconds / 60) % 60);
+            else
+                snprintf(line, sizeof line,
+                         "%s (%ldh %02ldm, %ldh %02ldm newer)", what,
+                         offer.save_seconds / 3600, (offer.save_seconds / 60) % 60,
+                         (offer.save_seconds - offer.server_seconds) / 3600,
+                         ((offer.save_seconds - offer.server_seconds) / 60) % 60);
+            GuiCheckBox(box, line, &take);
+            if (host->take != NULL)
+                host->take(host->ctx, take);
+        }
+
+        {
+            Rectangle back_b = { wx + pad, wy + wh - 40.0f, col_w, 30.0f };
+
+            /* The way back to the game that needs no server. */
+            if (GuiButton(back_b, "< Back"))
+                go_back = 1;
+            if (IsKeyPressed(KEY_ESCAPE) && !edit[ED_USER] && !edit[ED_PASS])
+                go_back = 1;
+        }
+
+        /*
+         * WHY THIS IS HERE AT ALL. With a saved sign-in the player presses LOGIN
+         * on an empty password box and is let straight in, and a login window that
+         * does that without a word reads as broken authentication rather than as a
+         * session being resumed. So it says whose session it is, says the thing a
+         * player actually wants to know -- that no password of theirs is sitting
+         * on this disk -- and offers the one thing they can do about a credential
+         * they cannot see, which is end it.
+         *
+         * It follows the box rather than sitting still: type a password and this
+         * says the typed one wins, because that is what the client does with it.
+         */
+        if (saved) {
+            Rectangle note = { wx + pad, wy + top + 112.0f,
+                               ww - pad * 2.0f, 50.0f };
+            Rectangle out_b = { note.x + note.width - 86.0f, note.y + 13.0f,
+                                78.0f, 24.0f };
+            char line[MMO_TOKEN_NAME + 40];
+
+            DrawRectangleRounded(note, 0.18f, 6, (Color){ 26, 34, 30, 255 });
+            DrawRectangleRoundedLinesEx(note, 0.18f, 6, 1.0f,
+                                        (Color){ 58, 92, 74, 255 });
+            /* Capped: a long account name would otherwise run under the Sign out
+             * button rather than stopping before it. */
+            snprintf(line, sizeof line, "Signed in as %.24s", who);
+            text_at(0, line, note.x + 12.0f, note.y + 9.0f, 15.0f,
+                    (Color){ 150, 222, 150, 255 });
+            text_at(0, "No password is stored on this device.",
+                    note.x + 12.0f, note.y + 27.0f, 14.0f,
+                    (Color){ 146, 154, 162, 255 });
+            /* No sentence needed underneath: the green block goes, the panel
+             * closes up and the box turns into an ordinary empty one, which is
+             * the whole of what signing out means. */
+            if (GuiButton(out_b, "Sign out"))
+                saved_signin(1);
+        }
     }
 
     /* Right rail: retail CP1 buttons are 200x26, stacked from the bottom. */
@@ -1441,14 +1491,18 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     }
 
     if (browse)
-        return rom_browse(s, VIEW_LOGIN);
+        return rom_browse(s, online ? VIEW_ONLINE : VIEW_LOGIN);
     if (offline)
         do_play_offline(host, playing);
     else if (submitted)
         do_play(host, playing);
     if (restore)
         return VIEW_RESTORE;
-    return VIEW_LOGIN;
+    if (go_online)
+        return VIEW_ONLINE;
+    if (go_back)
+        return VIEW_LOGIN;
+    return online ? VIEW_ONLINE : VIEW_LOGIN;
 }
 
 static int draw_settings(struct launch_gui_host *host, bool *edit)
@@ -2360,7 +2414,7 @@ int launch_gui_run(struct launch_gui_host *host)
      * frames arriving faster than any display draws them (frame_pacing). */
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     SetTraceLogLevel(LOG_WARNING);
-    InitWindow(WIN_W, WIN_H, "PlatRevamp");
+    InitWindow(WIN_W, WIN_H, "Platinum Revamped");
     SetExitKey(KEY_NULL);
     SetTargetFPS(0);
 
@@ -2406,6 +2460,8 @@ int launch_gui_run(struct launch_gui_host *host)
                 view = VIEW_GRAPHICS;
             else if (strcmp(shot_view, "controls") == 0)
                 view = VIEW_CONTROLS;
+            else if (strcmp(shot_view, "online") == 0)
+                view = VIEW_ONLINE;
             else if (strcmp(shot_view, "browse") == 0) {
                 browse_open(s, VIEW_LOGIN);
                 view = VIEW_BROWSE;
@@ -2437,7 +2493,8 @@ int launch_gui_run(struct launch_gui_host *host)
         else if (view == VIEW_CONTROLS)
             next = draw_controls(host, ctl_from_settings);
         else
-            next = launch_gui_logingui(host, wordmark, edit, &remember, &playing);
+            next = launch_gui_logingui(host, wordmark, edit, &remember, &playing,
+                                       view == VIEW_ONLINE);
 
         if (next == VIEW_GRAPHICS && view != VIEW_GRAPHICS)
             gfx_from_settings = view == VIEW_SETTINGS;

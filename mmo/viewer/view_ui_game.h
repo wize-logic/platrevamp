@@ -108,9 +108,6 @@ enum view_ui_bar_id {
     VIEW_UI_BAR_MAIL,
     VIEW_UI_BAR_SHOP,
     VIEW_UI_BAR_POKETCH,    /* ours: the game's own second screen, on or off */
-#if PLATREVAMP_PIN_DEV_FEATURES
-    VIEW_UI_BAR_POKEGEAR,   /* a working build's; a release has no Pokegear */
-#endif
     VIEW_UI_BAR_MENU,
     VIEW_UI_BAR_N
 };

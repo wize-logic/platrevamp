@@ -286,6 +286,7 @@ extern void platrevamp_card_attach(platrevamp_client *c);              /* platre
 extern void platrevamp_look_attach(platrevamp_client *c);              /* platrevamp_look.c */
 extern int platrevamp_look_body_gfx(int gfx, int gender);           /* platrevamp_look.c */
 extern int platrevamp_look_state_gfx(int look, int playerState);    /* platrevamp_look.c */
+extern void platrevamp_look_set_offline(int look);                  /* platrevamp_look.c */
 extern void platrevamp_fieldmove_tick(FieldSystem *fs);
 extern int platrevamp_encounter_field_busy(const FieldSystem *fs);  /* platrevamp_encounter.c */
 extern void platrevamp_encounter_defer(int foe_species, int foe_level);
@@ -314,6 +315,8 @@ extern int platrevamp_import_tick(platrevamp_client *c);
 /* platrevamp_playtime.c: the play-time clock, wound from the host's clock
  * because the port fires no timer for the engine's own counter. */
 extern void platrevamp_playtime_tick(void);
+extern int platrevamp_pokegear_map(int header, int *region, int *wx, int *wy,
+                                int *radio, int *calls, int *enc); /* platrevamp_pokegear.c */
 extern void platrevamp_grade_frame(FieldSystem *fs); /* platrevamp_grade.c */
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
@@ -940,9 +943,22 @@ static int session_configured(void)
 static int g_offline_lobby;
 
 /* And which of the two the player picked, because they end in different engine
- * applications: a saved game continues, a new one runs the cartridge's own
- * opening. */
+ * applications: a saved game continues, a new one starts the cartridge's own
+ * new game. OFFLINE_NEW_OPENING is the one-press row (mmo_creator_direct_new)
+ * that hands the name and gender to Rowan's opening; OFFLINE_NEW_CREATED is the
+ * mod's own creator, which has already asked them. */
+enum { OFFLINE_NEW_NONE = 0, OFFLINE_NEW_OPENING, OFFLINE_NEW_CREATED };
 static int g_offline_new_game;
+
+/* What the creator answered for an offline new character, held from A on the
+ * body to the moment the lobby hands over to the game. */
+static char g_offline_name[MMO_TEXT_BYTES(MMO_CHAR_NAME_MAX)];
+static int g_offline_gender;
+static int g_offline_look = -1;
+
+/* The look waits here for the trainer id GameStartNewSave rolls, so the file
+ * beside the save can name which trainer wears it (offline_look_settle). */
+static int g_offline_look_unsaved;
 
 /* Whether the front door pressed PLAY OFFLINE.
  *
@@ -988,6 +1004,92 @@ static void offline_lobby_taken(void)
  * The row needs a name and a gender and nothing else: an appearance may be
  * empty (game.h) and the lobby only draws a body on the APPEAR step, which
  * neither of these two lists ever reaches. */
+/* A map this client did not ship. The porter appends a ported header after the
+ * engine's own last one, so 594 is the first (tools/portmap.py). Four places
+ * ask: the sight scan, the script gate, the A press and the select card. */
+#define PLATREVAMP_PORTED_HEADER_FIRST 594
+
+/* The region the save stands in now, for the select card. A ported map is
+ * Johto or Kanto by the device's own table (platrevamp_pokegear.c); one the
+ * table does not place came over with HeartGold, whose home is Johto. */
+static int offline_save_region(SaveData *saveData)
+{
+    Location *loc = FieldOverworldState_GetPlayerLocation(
+        SaveData_GetFieldOverworldState(saveData));
+    int region = 0;
+
+    if (loc == NULL || (int)loc->mapHeaderID < PLATREVAMP_PORTED_HEADER_FIRST)
+        return MMO_REGION_SINNOH;
+    if (platrevamp_pokegear_map((int)loc->mapHeaderID, &region, NULL, NULL,
+                             NULL, NULL, NULL))
+        return region == 1 ? MMO_REGION_KANTO : MMO_REGION_JOHTO;
+    return MMO_REGION_JOHTO;
+}
+
+/* THE BODY AN OFFLINE CHARACTER CHOSE, kept beside the save.
+ *
+ * Online the body is the server's record; offline there is no record, and the
+ * cartridge's save has no field for a look it never had. So it is a line in
+ * `<PC_SAVE>.look`, naming the trainer id it belongs to: a save carried in from
+ * elsewhere, or a new game begun some other way, has another id and comes up
+ * in its own gender's Platinum trainer rather than in somebody else's look. */
+static int offline_look_path(char *out, size_t cap)
+{
+    const char *save = getenv("PC_SAVE");
+    int n;
+
+    if (save == NULL || save[0] == '\0' || strcmp(save, "none") == 0)
+        return -1;
+    n = snprintf(out, cap, "%s.look", save);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+static void offline_look_restore(TrainerInfo *info)
+{
+    char path[1100];
+    unsigned long id = 0;
+    int look = -1;
+    FILE *f;
+
+    platrevamp_look_set_offline(-1);
+    if (info == NULL || offline_look_path(path, sizeof path) != 0)
+        return;
+    f = fopen(path, "r");
+    if (f == NULL)
+        return;
+    if (fscanf(f, "look %d id %lu", &look, &id) == 2
+        && (u32)id == TrainerInfo_ID(info) && look >= 0
+        && look < MMO_APPEAR_LOOK_COUNT) {
+        platrevamp_look_set_offline(look);
+        printf("platrevamp: offline look %d for this save\n", look);
+    }
+    fclose(f);
+}
+
+/* Written once the field is up, because the trainer id it is keyed on is
+ * rolled by GameStartNewSave, after the lobby has already handed over. A
+ * Platinum body writes the file too, so an older look beside the same save
+ * cannot come back. */
+static void offline_look_settle(FieldSystem *fs)
+{
+    char path[1100];
+    FILE *f;
+
+    if (!g_offline_look_unsaved || fs == NULL || fs->saveData == NULL)
+        return;
+    g_offline_look_unsaved = 0;
+    if (offline_look_path(path, sizeof path) != 0)
+        return;
+    f = fopen(path, "w");
+    if (f == NULL) {
+        printf("platrevamp: cannot keep the offline look in %s\n", path);
+        return;
+    }
+    fprintf(f, "look %d id %lu\n", g_offline_look,
+            (unsigned long)TrainerInfo_ID(SaveData_GetTrainerInfo(fs->saveData)));
+    fclose(f);
+}
+
 static int offline_lobby_seat(SaveData *saveData)
 {
     mmo_character_list list;
@@ -1002,27 +1104,26 @@ static int offline_lobby_seat(SaveData *saveData)
         info = SaveData_GetTrainerInfo(saveData);
 
     mmo_creator_reset(&g_creator);
-    g_offline_new_game = 0;
+    g_offline_new_game = OFFLINE_NEW_NONE;
 
     if (info == NULL) {
-        /* Nothing has been played or carried out here yet. One row, NEW GAME,
-         * and A on it runs the cartridge's own opening -- which is where the
-         * name and the gender are asked, so the creator's four steps are not.
-         * This is the same shape an account with no characters meets online:
-         * the list is the screen, and the row past the end is how you get one.
-         */
-        mmo_creator_direct_new(&g_creator, 1);
+        /* Nothing has been played or carried out here yet. One row, NEW
+         * CHARACTER, and A on it walks the same creator an account with no
+         * characters meets online: the name, the gender, the body. What it
+         * answers starts the cartridge's own new game without Rowan asking
+         * any of it again (offline_new_character). */
         mmo_creator_set_list(&g_creator, &list);
         offline_lobby_taken();
-        printf("platrevamp: offline character select: nothing saved here, so NEW GAME\n");
+        printf("platrevamp: offline character select: nothing saved here, so NEW CHARACTER\n");
         return 1;
     }
+    offline_look_restore(info);
 
     list.count = 1;
     list.held = 1;
     list.entry[0].id = (s64)TrainerInfo_ID(info);
     list.entry[0].gender = (int)TrainerInfo_Gender(info);
-    list.entry[0].region = MMO_REGION_SINNOH;
+    list.entry[0].region = offline_save_region(saveData);
     mmo_charcode_to_utf8((const mmo_charcode *)TrainerInfo_Name(info),
                          list.entry[0].name, sizeof list.entry[0].name);
 
@@ -1105,11 +1206,11 @@ int platrevamp_boot_kind(void *saveDataVoid)
 void platrevamp_title_name(void *stringVoid)
 {
     String *s = stringVoid;
-    mmo_charcode buf[16];
+    mmo_charcode buf[24];
 
     if ((!session_configured() && !g_offline_lobby) || s == NULL)
         return;
-    mmo_utf8_to_charcode("PLATREVAMP", buf, sizeof buf / sizeof buf[0]);
+    mmo_utf8_to_charcode("PLATINUM REVAMPED", buf, sizeof buf / sizeof buf[0]);
     String_Clear(s);
     String_CopyChars(s, (const charcode_t *)buf);
 }
@@ -1517,9 +1618,38 @@ void platrevamp_lobby_commit(void)
     creator_submit();
 }
 
+/* Whether this lobby is PLAY OFFLINE's, for the lobby's own naming screen. */
+int platrevamp_lobby_offline(void)
+{
+    return g_offline_lobby;
+}
+
 int platrevamp_lobby_ready_to_field(void)
 {
     return g_leave_field && (g_have_seat || g_offline_lobby);
+}
+
+/* The cartridge's own new game, with the creator's answers where Rowan's
+ * opening would have asked for them: the same clear, start location, 3000 and
+ * bag (pc_lab_start_new_save is StartNewSave), then the name, the gender and
+ * the rival's default, then GameStartNewSave -- which is where the opening
+ * itself ends, rolling the trainer id and dressing the save for the field. */
+static void offline_new_character(SaveData *save)
+{
+    TrainerInfo *info;
+    mmo_charcode name[TRAINER_NAME_LEN + 1];
+
+    pc_lab_start_new_save(save);
+    info = SaveData_GetTrainerInfo(save);
+    mmo_utf8_to_charcode(g_offline_name, name, TRAINER_NAME_LEN + 1);
+    TrainerInfo_SetName(info, (const charcode_t *)name);
+    TrainerInfo_SetGender(info, g_offline_gender);
+    platrevamp_rival_name_default(save);
+    platrevamp_look_set_offline(g_offline_look);
+    g_offline_look_unsaved = 1;
+    EnqueueApplication(FS_OVERLAY_ID(game_start), &gGameStartNewSaveAppTemplate);
+    printf("platrevamp: leaving the lobby for a new offline game as \"%s\"\n",
+           g_offline_name);
 }
 
 void platrevamp_lobby_enter_field(SaveData *save)
@@ -1532,7 +1662,9 @@ void platrevamp_lobby_enter_field(SaveData *save)
          * gGameStartRowanIntroAppTemplate is the port's own NEW GAME -- clear,
          * start location, 3000, then the opening that asks the name -- which is
          * what the row past the end asked for. */
-        if (g_offline_new_game) {
+        if (g_offline_new_game == OFFLINE_NEW_CREATED) {
+            offline_new_character(save);
+        } else if (g_offline_new_game == OFFLINE_NEW_OPENING) {
             EnqueueApplication(FS_OVERLAY_ID(game_start),
                                &gGameStartRowanIntroAppTemplate);
             printf("platrevamp: leaving the lobby for a new offline game\n");
@@ -1541,7 +1673,7 @@ void platrevamp_lobby_enter_field(SaveData *save)
                                &gGameStartLoadSaveAppTemplate);
             printf("platrevamp: leaving the lobby for the offline save\n");
         }
-        g_offline_new_game = 0;
+        g_offline_new_game = OFFLINE_NEW_NONE;
     } else if (g_have_seat)
         seat_and_enter_field(save);
     g_in_lobby = 0;
@@ -1987,11 +2119,6 @@ static void scene_hold_orphan(void)
         platrevamp_client_hold_records(g_client, 1);
     }
 }
-
-/* A map this client did not ship. The porter appends a ported header after the
- * engine's own last one, so 594 is the first (tools/portmap.py). Three places
- * ask: the sight scan, the script gate, and the A press. */
-#define PLATREVAMP_PORTED_HEADER_FIRST 594
 
 static int on_ported_map(const FieldSystem *fs)
 {
@@ -3638,7 +3765,7 @@ static void creator_submit(void)
          * name and the gender itself. */
         printf("platrevamp: offline character select: starting a new game\n");
         s_pending_gfx = -1;
-        g_offline_new_game = 1;
+        g_offline_new_game = OFFLINE_NEW_OPENING;
         g_leave_field = 1;
         mmo_creator_begin_wait(&g_creator);
         return;
@@ -3685,6 +3812,23 @@ static void creator_submit(void)
             printf("platrevamp: character delete: send failed\n");
         else
             mmo_creator_begin_wait(&g_creator);
+        return;
+    }
+    if (g_offline_lobby && mmo_creator_ready(&g_creator)) {
+        /* Nobody to make the character on: what the creator answered is
+         * held until the lobby hands over, and goes into the save there. */
+        const mmo_appearance *body = mmo_appearance_at(g_creator.appear);
+
+        snprintf(g_offline_name, sizeof g_offline_name, "%s", g_creator.name);
+        g_offline_gender = g_creator.gender & 1;
+        g_offline_look = body != NULL ? body->look : -1;
+        printf("platrevamp: offline character create: \"%s\" %s %s\n",
+               g_offline_name, g_offline_gender ? "girl" : "boy",
+               body != NULL ? body->name : "?");
+        s_pending_gfx = -1;
+        g_offline_new_game = OFFLINE_NEW_CREATED;
+        g_leave_field = 1;
+        mmo_creator_begin_wait(&g_creator);
         return;
     }
     if (mmo_creator_ready(&g_creator)) {
@@ -7170,6 +7314,7 @@ static void mod_frame_body(void)
     /* The season and the place over the world's colour: online, offline and
      * before a session alike, so it sits above the gate below. */
     platrevamp_grade_frame(pc_lab_field_system());
+    offline_look_settle(pc_lab_field_system());
     if (platrevamp_import_tick(g_client))
         leave_session("your save is this character now; back to the launcher,"
                       " and Play carries on as it", LEAVE_SUPERSEDED);

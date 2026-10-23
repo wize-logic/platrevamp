@@ -801,7 +801,7 @@
 +        view_map->hd3d_slot = (uint32_t)kept;
 +        view_map->hd3d_w = (uint32_t)pc_gpu3d_gl_grid_w();
 +        view_map->hd3d_h = (uint32_t)pc_gpu3d_gl_grid_h();
-+        view_map->hd3d_mb = *(volatile uint16_t *)0x0400006Cu;
++        view_map->hd3d_mb = pc_gpu2d_present_word(*(volatile uint16_t *)0x0400006Cu);
 +        {
 +            int line;
 +

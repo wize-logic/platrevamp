@@ -77,14 +77,10 @@ static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
      * window draws it. K is a key 31914 leaves free. Every build has it —
      * the device is Sinnoh's and so is the release. */
     { "Poketch", "Ptch", 'k', VIEW_UI_ACT_POKETCH, 0, NULL },
-#if PLATREVAMP_PIN_DEV_FEATURES
-    /* Not retail's: HeartGold's device, drawn by the guest from the package
-     * that carries Johto (mods/platrevamp/src/platrevamp_pokegear.c). M is a key
-     * 31914 leaves free. A working build's button; a release is a Sinnoh
-     * client and has none (endpoint_pin.h, DEV_FEATURES). */
-    { "Pokegear", "Gear", 'm', VIEW_UI_ACT_SCREEN, PLATREVAMP_HUD_SCREEN_POKEGEAR,
-      NULL },
-#endif
+    /* No Pokegear button in any build (owner, 2026-10-23). HeartGold's
+     * device is still the guest's (mods/platrevamp/src/platrevamp_pokegear.c),
+     * reached by PLATREVAMP_POKEGEAR_AT on a working build, but the bar does
+     * not offer it. */
     { "Menu",    "Menu", 'd', VIEW_UI_ACT_MENU, VIEW_UI_MENU_GAME, NULL }
 };
 

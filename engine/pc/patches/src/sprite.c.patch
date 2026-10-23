@@ -1,0 +1,26 @@
+--- a/src/sprite.c
++++ b/src/sprite.c
+@@ -927,3 +927,23 @@
+ 
+     return TRUE;
+ }
++
++/* pc port: a list's sprites written to OAM without advancing their
++ * animations, for a frame on which the task that owns the list does not run
++ * (PC_FIELD_HZ=60 runs field tasks on every second tick, pc/src/pc_tick.c).
++ * SpriteList_Update would draw them too, but it also steps every animation,
++ * and the owner's next tick does that at the console's own rate. */
++void pc_sprite_list_draw(const SpriteList *list)
++{
++    Sprite *sprite;
++
++    if (list == NULL || list->active == FALSE) {
++        return;
++    }
++
++    for (sprite = list->sentinelData.next; sprite != &list->sentinelData; sprite = sprite->next) {
++        if (sprite->draw) {
++            SpriteList_DrawSprite(list, sprite);
++        }
++    }
++}

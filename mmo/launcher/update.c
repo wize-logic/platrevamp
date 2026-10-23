@@ -453,7 +453,7 @@ int mmo_update_run(const char *url, const char *ca, const char *feed_dir,
                 docs_free(&docs);
                 return fail(msg, msgcap, "%.300s is in the way and cannot be "
                                          "moved aside -- close any other "
-                                         "PlatRevamp and try again", f->name,
+                                         "Platinum Revamped and try again", f->name,
                             NULL);
             }
         }

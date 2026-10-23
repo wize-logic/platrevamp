@@ -1,6 +1,6 @@
 --- a/src/field_task.c
 +++ b/src/field_task.c
-@@ -67,6 +67,18 @@
+@@ -67,6 +67,25 @@
          return FALSE;
      }
  
@@ -11,7 +11,14 @@
 +    {
 +        extern int pc_tick_counts(void);
 +
++        extern void pc_start_menu_frame(FieldTask *task);
++
 +        if (!pc_tick_counts()) {
++            /* A task that draws sprites refills OAM every frame it runs,
++             * and the frames it does not run went out with none: the start
++             * menu's icons and cursor blinked at 30 Hz. They are drawn
++             * again here, unanimated, so they hold still between ticks. */
++            pc_start_menu_frame(fieldSys->task);
 +            return FALSE;
 +        }
 +    }

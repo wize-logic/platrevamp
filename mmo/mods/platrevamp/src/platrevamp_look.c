@@ -144,6 +144,16 @@ int platrevamp_look_drawable(int gfx)
     return pc_modfs_billboard(gfx, &row) && row.like >= 0;
 }
 
+/* The look an offline character chose in the creator, or -1. Offline has no
+ * record to ask, so platrevamp_boot.c states it from the file beside the save
+ * (or from the creator, on the new game that wrote it). */
+static int s_offline_look = -1;
+
+void platrevamp_look_set_offline(int look)
+{
+    s_offline_look = look;
+}
+
 /* The local player's look, or -1 for Platinum's pair, for no session, and
  * for a look no package serves. PLATREVAMP_LOOK=<n> is the development door
  * that dresses a session-less run (the battle lab, a card opened offline)
@@ -157,6 +167,10 @@ int platrevamp_look_local(void)
         look = atoi(forced);
         gfx = mmo_appearance_look_gfx(look, MMO_APPEAR_STATE_WALK);
         return gfx >= 0 && platrevamp_look_drawable(gfx) ? look : -1;
+    }
+    if (s_offline_look >= 0) {
+        gfx = mmo_appearance_look_gfx(s_offline_look, MMO_APPEAR_STATE_WALK);
+        return gfx >= 0 && platrevamp_look_drawable(gfx) ? s_offline_look : -1;
     }
     if (s_client == NULL)
         return -1;

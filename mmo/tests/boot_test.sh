@@ -39,8 +39,8 @@
 #      game's character select, never Platinum's title. With a save the row is
 #      that save's own trainer and the pick is the port's CONTINUE -- the
 #      seat's NEW SAVE would erase the character. With NO save the row is NEW
-#      GAME and the pick is the port's own opening; standing aside there was
-#      the bug a fresh install hit. It also never wanders off: the port replays
+#      CHARACTER and the pick opens the mod's creator; standing aside there
+#      was the bug a fresh install hit. It also never wanders off: the port replays
 #      its opening after 900 idle frames and our title does not. Without that
 #      variable the same binary is the port's own title, replay and all, which
 #      is what the measurement boots want.
@@ -348,9 +348,9 @@ else
     # AND THE FRESH INSTALL, which is the case the first cut of this got wrong.
     # A player who unzips a build and presses PLAY OFFLINE has no save at all,
     # and standing aside for the port's title there means the one screen they
-    # were promised is the one they cannot reach. The row is NEW GAME, and A on
-    # it runs the cartridge's own opening rather than four creator steps that
-    # would ask the name the opening is about to ask.
+    # were promised is the one they cannot reach. The row is NEW CHARACTER, and
+    # A on it opens the mod's own creator at its name field, the way it does for
+    # an account with no characters online -- not the cartridge's opening.
     nrc=0
     rm -f "$tmp/fresh.sav"
     env PLATREVAMP_ASSERT=warn PLATREVAMP_HUD=0 PLATREVAMP_OFFLINE=1 \
@@ -360,12 +360,13 @@ else
     if [ "$nrc" -ne 0 ]; then
         bad "an offline boot with no save opens the character select (exit $nrc)"
         tail -2 "$tmp/fresh.log" | sed 's/^/       /'
-    elif grep -q 'nothing saved here, so NEW GAME' "$tmp/fresh.log" \
+    elif grep -q 'nothing saved here, so NEW CHARACTER' "$tmp/fresh.log" \
             && grep -q 'platrevamp: character lobby' "$tmp/fresh.log" \
-            && grep -q 'leaving the lobby for a new offline game' "$tmp/fresh.log"; then
-        ok "an offline boot with no save opens the character select on NEW GAME"
+            && grep -q 'character create: naming screen (7)' "$tmp/fresh.log" \
+            && ! grep -q 'leaving the lobby for a new offline game' "$tmp/fresh.log"; then
+        ok "an offline boot with no save opens the creator from NEW CHARACTER"
     else
-        bad "an offline boot with no save opens the character select on NEW GAME"
+        bad "an offline boot with no save opens the creator from NEW CHARACTER"
         grep -E 'platrevamp: (offline|character|leaving)' "$tmp/fresh.log" | sed 's/^/       /'
     fi
 

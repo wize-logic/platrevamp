@@ -1,4 +1,4 @@
-# PlatRevamp
+# Platinum Revamped (PlatRevamp)
 
 ## ToC
 - [Description](#description)
@@ -15,8 +15,13 @@
 
 > PlatRevamp is currently in development and not yet ready for any real use.
 
-PlatRevamp is an open-source implementation of the PokeMMO server.
-The goal is it to provide a free and open-source alternative to the PokeMMO server.
+Platinum Revamped is Platinum running natively as a single-player game: the
+launcher's PLAY is the whole game on this machine, from its own save, with no
+account and no server. Online play is optional, behind **Play online**.
+
+PlatRevamp, the codename the tree, binaries and settings still carry, is also an
+open-source implementation of the PokeMMO server, which is what the online
+side dials.
 
 ## Building
 

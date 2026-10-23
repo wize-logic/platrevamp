@@ -12,6 +12,8 @@
 #include "platform.h"
 #include "soundcompose.h"
 #include "followcompose.h"
+#include "lookcompose.h"
+#include "battle3dcompose.h"
 #include "speciescompose.h"
 
 static char s_root[MMO_LAUNCH_PATH];
@@ -313,6 +315,12 @@ int fdl_prepare_offline(char *note, size_t cap)
     setenv("PC_RTC", o.rtc, 1);
     setenv("PC_RECORD_INPUT", o.record, 1);
     setenv("PLATREVAMP_SESSION", "0", 1);
+    /* WHICH ROW WAS PRESSED, the desktop plan's own line: the mod's offline
+     * front door -- its title, the character select with the saved
+     * character on it or NEW GAME -- belongs to this row only. Without it
+     * the app booted the cartridge's own opening and none of that ran
+     * (measured on the RG556, 2026-10-22). */
+    setenv("PLATREVAMP_OFFLINE", "1", 1);
     push_revision();
     /* Remembered for the next door, which closes it (fdl_housekeep). */
     open_record_path(path, sizeof path);
@@ -441,4 +449,49 @@ int fdl_compose_followers(const char *hg, int world,
     if (world)
         snprintf(s.mods, sizeof s.mods, "hgss");
     return mmo_followcompose_ensure(&s, s_exe, note, ud, err, errcap);
+}
+
+int fdl_xy_ok(const char *path, char *why, size_t cap)
+{
+    return mmo_battle3dcompose_identify(path, why, cap);
+}
+
+int fdl_compose_battle3d(const char *xy,
+                         void (*note)(void *ud, const char *line), void *ud,
+                         char *err, size_t errcap)
+{
+    mmo_launch_settings s;
+
+    if (s_root[0] == '\0') {
+        snprintf(err, errcap, "the app has no directory of its own to"
+                 " fill into");
+        return -1;
+    }
+    mmo_launch_defaults(&s);
+    s.battle3d = 1;
+    snprintf(s.rom_xy, sizeof s.rom_xy, "%s", xy != NULL ? xy : "");
+    return mmo_battle3dcompose_ensure(&s, s_exe, note, ud, err, errcap);
+}
+
+/* The desktop's fill, through the same seam the follower takes: the mods row
+ * names `hgss` for the same reason, so the trainer classes land past its 159
+ * when Johto is on, and the fill counts the follower package itself. */
+int fdl_compose_looks(const char *pt, const char *hg, const char *bw,
+                      int world, void (*note)(void *ud, const char *line),
+                      void *ud, char *err, size_t errcap)
+{
+    mmo_launch_settings s;
+
+    if (s_root[0] == '\0') {
+        snprintf(err, errcap, "the app has no directory of its own to"
+                 " fill into");
+        return -1;
+    }
+    mmo_launch_defaults(&s);
+    snprintf(s.rom, sizeof s.rom, "%s", pt != NULL ? pt : "");
+    snprintf(s.rom_hg, sizeof s.rom_hg, "%s", hg != NULL ? hg : "");
+    snprintf(s.rom_bw, sizeof s.rom_bw, "%s", bw != NULL ? bw : "");
+    if (world)
+        snprintf(s.mods, sizeof s.mods, "hgss");
+    return mmo_lookcompose_ensure(&s, s_exe, note, ud, err, errcap);
 }

@@ -389,7 +389,7 @@ the 1080 rows on that panel.
 
 ## The name and the icon
 
-The app is **Platinum Online** and its icon is the site's favicon on white.
+The app is **Platinum Revamped** and its icon is the site's favicon on white.
 Both are set as defaults in `mmo/Makefile.android`, so every APK carries them
 -- a hand build, an emulator run and the one `mmo/dist.sh` hands to
 `publish.sh` are the same app with the same name and the same mark. Neither
@@ -405,7 +405,7 @@ editing a tracked file:
          APK_ICON=~/art/kanto.png APK_ICON_BG=2E7D32 apk
 
 `APK_LABEL` is the name a launcher writes under the icon and the name the
-installer says it is about to install. It defaults to `Platinum Online`. The
+installer says it is about to install. It defaults to `Platinum Revamped`. The
 manifest carries `@string/app_name` in both places rather than a literal,
 which is the change that made the knob possible at all;
 `mmo/android/res/values/strings.xml` holds the same name, but only as what

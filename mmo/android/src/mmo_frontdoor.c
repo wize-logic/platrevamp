@@ -53,9 +53,6 @@
  * into a build that has no probe: then the constants below stand. */
 void mmo_device_defaults(struct mmo_device_defaults *out)
     __attribute__((weak));
-/* What the last measured session asked for and mostly ran at
- * (mmo_calibrate.c), weak for the same reason. */
-int mmo_calibrate_last(int *level, int *ran) __attribute__((weak));
 
 #define FD_USER_MAX 64
 #define FD_PASS_MAX 64
@@ -66,10 +63,21 @@ enum { FOCUS_NONE = 0, FOCUS_USER, FOCUS_PASS };
  * The settings, in the desktop file's own keys (fd_settings_load below says
  * which). Held on the door so the settings face edits what LOGIN applies.
  */
+/* The three cartridges Play needs, and the X or Y the 3D battle models are
+ * made from, which it does not (the desktop's rom-xy row). */
+#define FD_SLOT_XY 3
+#define FD_SLOTS   4
+
 struct fd_settings {
     char user[FD_USER_MAX];
     int hd3d;          /* 2 sd, 3 hd, 4 ultra; sd, hd or ultra in the file */
-    int viewport;      /* 0 auto, 1 native */
+    int viewport;      /* fd_viewports: auto, native, 16:9, 16:10, 4:3 */
+    int fit;           /* fd_fits: aspect, integer, stretch (the desktop's) */
+    int field_hz;      /* 0 the console's 30, 1 sixty */
+    int hd3d_dynamic;  /* 1 the engine may step the 3D detail down */
+    int clouds;        /* 1 cloud shadows, drawn only when lit */
+    int view_depth8;   /* 1 eight-bit fades and blends, 0 the DS's six */
+    int outlines_ds;   /* 1 outlines kept at the DS's width */
     int filter;        /* 0 nearest, 1 linear, 2 scale2x */
     int rs;            /* 1..4 */
     int layout;        /* 0 smart, 1 stacked, 2 wide, 3 fill */
@@ -83,6 +91,8 @@ struct fd_settings {
                           deleted, and nothing could explain why. */
     char rom_hg[512];  /* the Heart Gold cartridge, the desktop's rom-hg */
     char rom_bw[512];  /* the Black cartridge, the desktop's rom-bw */
+    char rom_xy[512];  /* the X or Y the battle models come from, rom-xy */
+    int battle3d;      /* 1 the 3D battle models, the desktop's battle3d */
     int touch;         /* 0 off, 1 auto, 2 on -- the drawn pad */
     int touch_alpha;   /* 0..100 */
     int touch_size;    /* 60..140, percent */
@@ -178,13 +188,14 @@ struct frontdoor {
     struct fd_settings set;
     /* The three cartridge slots, each asked every frame the way rom_ok is,
      * and the slot the picker that is up is answering for. */
-    int slot_ok[3];
-    char slot_why[3][160];
+    int slot_ok[FD_SLOTS];
+    char slot_why[FD_SLOTS][160];
     int rom_slot;                /* the slot the picker that is up answers for */
     int slots_ready;             /* how many of the three are, for the footer */
     char warn[120];              /* LOGIN pressed with a cartridge missing */
     int on_carts;                /* the cartridges face owns the glass */
     int on_restore;              /* the restore face does */
+    int on_online;               /* the LOGIN face is up, not the PLAY one */
     /* One line under the panel: what the last run left, what this press
      * did, what is being copied or composed right now. */
     char note[240];
@@ -195,7 +206,7 @@ struct frontdoor {
     /* The stamped saves the restore face lists. */
     char saves[MMO_LAUNCH_SAVE_KEEP][MMO_LAUNCH_STAMP];
     int nsaves;
-    int offline;                 /* PLAY OFFLINE was the press */
+    int offline;                 /* PLAY (no server) was the press */
     /* What a progress line is drawn over while a press is being prepared. */
     int sw, sh;
     const struct fd_rects *R;
@@ -341,6 +352,15 @@ static const char *const fd_tracks[3]  = { "platinum", "heartgold",
 static const char *const fd_track_pkg[3] = { "pt", "hg", "bw" };
 /* launch_plan.c's spelling, because the two files read as each other. */
 static const char *const fd_lights[3]  = { "vanilla", "soft", "full" };
+/* The desktop's rows, in its own spelling and its own captions, so a
+ * launcher.cfg carried between the two reads the same on both. */
+static const char *const fd_viewports[5] = { "auto", "native", "16:9", "16:10",
+                                             "4:3" };
+static const char *const fd_fits[3]      = { "aspect", "integer", "stretch" };
+static const char *const fd_fit_caps[3]  = { "fit to window", "integer",
+                                             "stretch" };
+static const char *const fd_field_hz[2]  = { "30", "60" };
+static const char *const fd_outlines[2]  = { "thin", "ds" };
 
 static void fd_settings_defaults(struct fd_settings *s)
 {
@@ -356,6 +376,16 @@ static void fd_settings_defaults(struct fd_settings *s)
     s->touch_size = 100;
     s->soundtrack = 0;         /* platinum, the game's own */
     s->viewport = 0;
+    /* The desktop's own defaults (launch_plan.c mmo_launch_defaults), row for
+     * row: whole multiples of the picture, the overworld at sixty, the
+     * engine free to step the detail down, clouds, eight-bit fades and the
+     * DS's outline width. */
+    s->fit = 1;
+    s->field_hz = 1;
+    s->hd3d_dynamic = 1;
+    s->clouds = 1;
+    s->view_depth8 = 1;
+    s->outlines_ds = 1;
     s->filter = 1;
     s->rs = 2;
     s->layout = 3;
@@ -407,20 +437,19 @@ static const char *fd_hd3d_name(int v)
 }
 
 /*
- * THE ROW SAYS WHAT WILL RUN, NOT ONLY WHAT WAS ASKED. Three things can
- * come between the two, and the face used to show none of them: platrevamp.env
- * wins over every row (mmo_frontdoor_apply sets with no overwrite), the
- * calibration caps AUTO to what the device was measured to hold, and the
- * engine's own scaler steps a session down for a scene it cannot draw --
- * so an RG556 with `hd3d ultra` in the file played at SD all evening while
- * the row went on saying ULTRA (2026-09-12). Each case names itself here,
- * in the order it takes effect.
+ * THE ROW SAYS WHAT WILL RUN, NOT ONLY WHAT WAS ASKED, where the run is
+ * this face's to decide: platrevamp.env wins over every row
+ * (mmo_frontdoor_apply sets with no overwrite), and the calibration caps
+ * AUTO to what the device was measured to hold. A named level is the
+ * player's own choice and the row says it as chosen; what the engine's
+ * scaler stepped a scene down to is the session's log, not the face
+ * (owner, 2026-10-23: ULTRA does not say "ran at HD").
  */
 static void fd_hd3d_caption(const struct fd_settings *s, char *out, size_t cap)
 {
     int v = fd_hd3d_resolved(s);
     const char *env = getenv("PC_HD3D");
-    int last = 0, ran = 0, measured = 0;
+    int measured = 0;
 
     if (env != NULL && env[0] >= '1' && env[0] <= '4') {
         snprintf(out, cap, "%s (env)", fd_hd3d_name(atoi(env)));
@@ -435,12 +464,6 @@ static void fd_hd3d_caption(const struct fd_settings *s, char *out, size_t cap)
         }
         snprintf(out, cap, measured ? "AUTO (%s, measured)" : "AUTO (%s)",
                  fd_hd3d_name(v));
-        return;
-    }
-    if (mmo_calibrate_last != NULL && mmo_calibrate_last(&last, &ran)
-        && last == v && ran >= 2 && ran < v) {
-        snprintf(out, cap, "%s (ran at %s)", fd_hd3d_name(v),
-                 fd_hd3d_name(ran));
         return;
     }
     snprintf(out, cap, "%s", fd_hd3d_name(v));
@@ -527,6 +550,10 @@ static void fd_settings_load(struct fd_settings *s)
             snprintf(s->rom_hg, sizeof s->rom_hg, "%s", sp + 1);
         else if (strcmp(line, "rom-bw") == 0)
             snprintf(s->rom_bw, sizeof s->rom_bw, "%s", sp + 1);
+        else if (strcmp(line, "rom-xy") == 0)
+            snprintf(s->rom_xy, sizeof s->rom_xy, "%s", sp + 1);
+        else if (strcmp(line, "battle3d") == 0)
+            s->battle3d = fd_clampi(atoi(sp + 1), 0, 1);
         else if (strcmp(line, "touch") == 0)
             s->touch = fd_name_index(fd_touch, 3, sp + 1, 1);
         else if (strcmp(line, "touch-alpha") == 0)
@@ -536,7 +563,19 @@ static void fd_settings_load(struct fd_settings *s)
         else if (strcmp(line, "soundtrack") == 0)
             s->soundtrack = fd_name_index(fd_tracks, 3, sp + 1, 0);
         else if (strcmp(line, "viewport") == 0)
-            s->viewport = strcmp(sp + 1, "native") == 0;
+            s->viewport = fd_name_index(fd_viewports, 5, sp + 1, 0);
+        else if (strcmp(line, "fit") == 0)
+            s->fit = fd_name_index(fd_fits, 3, sp + 1, 1);
+        else if (strcmp(line, "field-hz") == 0)
+            s->field_hz = fd_name_index(fd_field_hz, 2, sp + 1, 1);
+        else if (strcmp(line, "hd3d-dynamic") == 0)
+            s->hd3d_dynamic = fd_clampi(atoi(sp + 1), 0, 1);
+        else if (strcmp(line, "clouds") == 0)
+            s->clouds = fd_clampi(atoi(sp + 1), 0, 1);
+        else if (strcmp(line, "view-depth") == 0)
+            s->view_depth8 = atoi(sp + 1) == 8;
+        else if (strcmp(line, "outlines") == 0)
+            s->outlines_ds = fd_name_index(fd_outlines, 2, sp + 1, 1);
         else if (strcmp(line, "filter") == 0)
             s->filter = fd_name_index(fd_filters, 3, sp + 1, 1);
         else if (strcmp(line, "render-scale") == 0)
@@ -599,7 +638,13 @@ static void fd_settings_save(const struct fd_settings *s)
     if (s->user[0] != '\0')
         fprintf(f, "user %s\n", s->user);
     fprintf(f, "hd3d %s\n", fd_hd3d[fd_clampi(s->hd3d, 1, 4) - 1]);
-    fprintf(f, "viewport %s\n", s->viewport ? "native" : "auto");
+    fprintf(f, "viewport %s\n", fd_viewports[fd_clampi(s->viewport, 0, 4)]);
+    fprintf(f, "fit %s\n", fd_fits[fd_clampi(s->fit, 0, 2)]);
+    fprintf(f, "field-hz %s\n", fd_field_hz[s->field_hz ? 1 : 0]);
+    fprintf(f, "hd3d-dynamic %d\n", s->hd3d_dynamic ? 1 : 0);
+    fprintf(f, "clouds %d\n", s->clouds ? 1 : 0);
+    fprintf(f, "view-depth %d\n", s->view_depth8 ? 8 : 6);
+    fprintf(f, "outlines %s\n", fd_outlines[s->outlines_ds ? 1 : 0]);
     fprintf(f, "filter %s\n", fd_filters[s->filter]);
     fprintf(f, "render-scale %d\n", s->rs);
     fprintf(f, "layout %s\n", fd_layouts[s->layout]);
@@ -621,6 +666,9 @@ static void fd_settings_save(const struct fd_settings *s)
         fprintf(f, "rom-hg %s\n", s->rom_hg);
     if (s->rom_bw[0] != '\0')
         fprintf(f, "rom-bw %s\n", s->rom_bw);
+    if (s->rom_xy[0] != '\0')
+        fprintf(f, "rom-xy %s\n", s->rom_xy);
+    fprintf(f, "battle3d %d\n", s->battle3d ? 1 : 0);
     fprintf(f, "touch %s\n", fd_touch[s->touch]);
     fprintf(f, "touch-alpha %d\n", s->touch_alpha);
     fprintf(f, "touch-size %d\n", s->touch_size);
@@ -655,17 +703,26 @@ int mmo_android_rom_uri_fd(const char *uri);
 struct frontdoor;
 static void fd_rom_ask(struct frontdoor *d, int slot);
 
+/* A slot's name for the player: the launcher's three, and the desktop's own
+ * label for the fourth. */
+static const char *fd_cart_name(int slot)
+{
+    return slot == FD_SLOT_XY ? "X / Y" : mmo_launch_cart_name(slot);
+}
+
 /* The slot a setting belongs to, both ways. */
 static const char *fd_slot_get(const struct fd_settings *s, int slot)
 {
     return slot == MMO_LAUNCH_CART_HEARTGOLD ? s->rom_hg
-         : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw : s->rom;
+         : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw
+         : slot == FD_SLOT_XY                ? s->rom_xy : s->rom;
 }
 
 static void fd_slot_set(struct fd_settings *s, int slot, const char *v)
 {
     char *dst = slot == MMO_LAUNCH_CART_HEARTGOLD ? s->rom_hg
-              : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw : s->rom;
+              : slot == MMO_LAUNCH_CART_BLACK     ? s->rom_bw
+              : slot == FD_SLOT_XY                ? s->rom_xy : s->rom;
 
     snprintf(dst, sizeof s->rom, "%s", v);
 }
@@ -810,15 +867,46 @@ static int fd_platinum_dir(const struct fd_settings *s, char *out, size_t cap)
 static int fd_slot_status(const struct fd_settings *s, int slot, char *out,
                           size_t cap)
 {
-    static char last[3][512];
-    static char last_why[3][160];
-    static int last_ok[3], age[3];
+    static char last[FD_SLOTS][512];
+    static char last_why[FD_SLOTS][160];
+    static int last_ok[FD_SLOTS], age[FD_SLOTS];
     const char *v = fd_slot_get(s, slot);
-    const char *name = mmo_launch_cart_name(slot);
+    const char *name = fd_cart_name(slot);
     char file[512], why[160], dir[512];
     const char *base;
     struct stat st;
 
+    /* The X or Y is asked the desktop's question, the battle-model reader's
+     * own (mmo_battle3dcompose_identify); a picked document can only be
+     * asked whether it opens, and is identified once it is cached. */
+    if (slot == FD_SLOT_XY) {
+        if (v[0] == '\0') {
+            snprintf(out, cap, "None (only 3D battle models use one)");
+            return 0;
+        }
+        if (strncmp(v, "content://", 10) == 0) {
+            if (!mmo_android_rom_uri_ok(v)) {
+                snprintf(out, cap, "That X / Y cannot be read");
+                return 0;
+            }
+            fd_uri_name(v, file, sizeof file);
+            snprintf(out, cap, "X / Y chosen: %s", file);
+            return 1;
+        }
+        if (!fdl_xy_ok(v, why, sizeof why)) {
+            /* The reader names the whole path; the face has room for the
+             * file's own name. */
+            base = strrchr(v, '/');
+            if (base != NULL && strncmp(why, v, strlen(v)) == 0)
+                snprintf(out, cap, "%s%s", base + 1, why + strlen(v));
+            else
+                snprintf(out, cap, "%s", why);
+            return 0;
+        }
+        base = strrchr(v, '/');
+        snprintf(out, cap, "X / Y ready: %s", base != NULL ? base + 1 : v);
+        return 1;
+    }
     if (v[0] == '\0') {
         if (slot != MMO_LAUNCH_CART_PLATINUM
             && fd_platinum_dir(s, dir, sizeof dir) == 0
@@ -882,6 +970,9 @@ static void fd_slots_status(struct frontdoor *d)
     d->slots_ready = 0;
     for (slot = 0; slot < 3; slot++)
         d->slots_ready += d->slot_ok[slot] ? 1 : 0;
+    d->slot_ok[FD_SLOT_XY] = fd_slot_status(&d->set, FD_SLOT_XY,
+                                            d->slot_why[FD_SLOT_XY],
+                                            sizeof d->slot_why[FD_SLOT_XY]);
     /* The count comes first when one is missing: a player who reads "No
      * Platinum cartridge chosen yet" and finds one has done a third of the
      * job, and the line should say so before it names the next slot. */
@@ -905,8 +996,10 @@ static void fd_slots_status(struct frontdoor *d)
 static int fd_rom_cache(int fd, const char *uri, int slot, char *out,
                         size_t cap)
 {
-    static const char *const names[3] = { "rom-cache.nds", "rom-cache-hg.nds",
-                                          "rom-cache-bw.nds" };
+    static const char *const names[FD_SLOTS] = {
+        "rom-cache.nds", "rom-cache-hg.nds", "rom-cache-bw.nds",
+        "rom-cache-xy.3ds"
+    };
     const char *ext = getenv("PLATREVAMP_EXTERNAL_DIR");
     char cache[560], stamp[572], tmp[572], want[700], have[700];
     struct stat st;
@@ -918,7 +1011,10 @@ static int fd_rom_cache(int fd, const char *uri, int slot, char *out,
 
     if (ext == NULL || ext[0] == '\0' || fstat(fd, &st) != 0)
         return -1;
-    if (slot < 0 || slot > 2)
+    /* All four slots, the X or Y included: clamped at the three cartridges,
+     * a picked X / Y was cut into Platinum's cache and its stamp, and the
+     * next boot found a 2 GB 3DS image where its game should be. */
+    if (slot < 0 || slot >= FD_SLOTS)
         slot = 0;
     snprintf(cache, sizeof cache, "%s/%s", ext, names[slot]);
     snprintf(stamp, sizeof stamp, "%s.stamp", cache);
@@ -1017,7 +1113,18 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
      * oracle's, and was never a row worth offering a player. */
     setenv("PC_AUDIO_RATE", "48000", 0);
     setenv("PC_AUDIO_INTERP", "cubic", 0);
-    setenv("PC_ASPECT", s.viewport ? "native" : "auto", 0);
+    setenv("PC_ASPECT", fd_viewports[fd_clampi(s.viewport, 0, 4)], 0);
+    /* The rest of the desktop plan's picture, stated the way it states them
+     * so the two platforms draw the same game from the same file. The two
+     * smoothing rows are a debug build's on the desktop and drawn off by a
+     * release; this app is a release, so they are stated off. */
+    setenv("PC_FIELD_HZ", fd_field_hz[s.field_hz ? 1 : 0], 0);
+    setenv("PC_HD3D_DYNAMIC", s.hd3d_dynamic ? "1" : "0", 0);
+    setenv("PC_GPU3D_CLOUDS", s.clouds ? "1" : "0", 0);
+    setenv("PC_VIEW_DEPTH", s.view_depth8 ? "8" : "6", 0);
+    setenv("PC_GPU3D_OUTLINE", s.outlines_ds ? "1" : "0", 0);
+    setenv("PC_VIEW_2D", "nearest", 0);
+    setenv("PC_GPU3D_FILTER", "off", 0);
     /* The lighting row, and the two the lit producer draws. NOT PC_GPU3D:
      * gl is keep mode on this device and mmo_android_main.c asks for it on
      * its own terms, so the DS's lighting here is the lit program standing
@@ -1120,7 +1227,9 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
          * makes for them.
          */
         {
-            static const char *const content[] = { "imports" };
+            /* `looks` beside it, the desktop's content list: the four
+             * trainers the creator offers past Platinum's own two. */
+            static const char *const content[] = { "imports", "looks" };
             size_t i;
 
             for (i = 0; i < sizeof content / sizeof content[0]; i++) {
@@ -1180,6 +1289,26 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
                 fprintf(stderr, "frontdoor: Johto and Kanto asked for, but"
                         " %s/hgss is not on this device -- Sinnoh is the only"
                         " region this session can walk into\n", root);
+            }
+        }
+
+        /* The X/Y battle models, the desktop plan's rule: named only when
+         * the row is on and the fill has made them, whatever is on disk. */
+        if (s.battle3d) {
+            snprintf(probe, sizeof probe, "%s/xymodels/mod.toml", root);
+            f = fopen(probe, "rb");
+            if (f != NULL) {
+                fclose(f);
+                if (list[0] != '\0')
+                    snprintf(list + strlen(list), sizeof list - strlen(list),
+                             ",xymodels");
+                else
+                    snprintf(list, sizeof list, "xymodels");
+                fprintf(stderr, "frontdoor: 3D battle models (xymodels)\n");
+            } else {
+                fprintf(stderr, "frontdoor: 3D battle models asked for, but"
+                        " %s/xymodels is not made yet -- battlers draw as"
+                        " their sprites\n", root);
             }
         }
 
@@ -1245,8 +1374,33 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
      * keeps its scale. */
     rs = (s.filter != 2) ? 1 : s.rs;
     if (view_args != NULL)
-        snprintf(view_args, cap, "--layout %s --filter %s --render-scale %d",
-                 fd_layouts[s.layout], fd_filters[s.filter], rs);
+        snprintf(view_args, cap, "--layout %s --filter %s --render-scale %d%s",
+                 fd_layouts[s.layout], fd_filters[s.filter], rs,
+                 s.fit == 1 ? " --integer" : s.fit == 2 ? " --stretch" : "");
+    /* The picture this session was handed, as the game will read it (no
+     * overwrite above, so platrevamp.env shows through here too): one line a
+     * desktop plan can be held to. */
+    {
+        static const char *const keys[] = {
+            "PC_HD3D", "PC_HD3D_DYNAMIC", "PC_FIELD_HZ", "PC_ASPECT",
+            "PC_GPU3D_LIGHT", "PC_GPU3D_LAMPS", "PC_GPU3D_WATER",
+            "PC_GPU3D_GRADE", "PC_GPU3D_CLOUDS", "PC_GPU3D_OUTLINE",
+            "PC_VIEW_DEPTH", "PC_VIEW_2D", "PC_GPU3D_FILTER",
+            "PC_AUDIO_RATE", "PC_AUDIO_INTERP", "PLATREVAMP_CAMERA_DISTANCE"
+        };
+        char line[768];
+        size_t at = 0, k;
+
+        line[0] = '\0';
+        for (k = 0; k < sizeof keys / sizeof keys[0] && at < sizeof line; k++) {
+            const char *v = getenv(keys[k]);
+
+            at += (size_t)snprintf(line + at, sizeof line - at, " %s=%s",
+                                   keys[k], v != NULL ? v : "-");
+        }
+        fprintf(stderr, "frontdoor: picture%s | window %s\n", line,
+                view_args != NULL ? view_args : "-");
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1451,16 +1605,16 @@ struct fd_rects {
     /* The updater's own button on the rail; it writes the label
      * (mmo_update_notice_label), the door only draws it. */
     struct platrevamp_rect update_b;
-    /* The desktop's second row and its two neighbours: PLAY OFFLINE, the
-     * restore button beside it, and the take-my-save-online box above. */
-    struct platrevamp_rect off_b, restore_b, take_b;
+    /* The PLAY face, the desktop's: PLAY, SAVED GAMES beside PLAY ONLINE.
+     * On the LOGIN face, BACK and the take-my-save-online box above it. */
+    struct platrevamp_rect play_b, online_b, off_b, restore_b, take_b;
     int saved;
 };
 
-/* The cartridges face: three slots, each with its line and a CHOOSE. */
+/* The cartridges face: four slots, each with its line and a CHOOSE. */
 struct fd_crects {
-    struct platrevamp_rect panel, choose[3], done_b;
-    int row_y[3];
+    struct platrevamp_rect panel, choose[FD_SLOTS], done_b;
+    int row_y[FD_SLOTS];
 };
 
 /* The restore face: the stamped saves, newest first, a RESTORE each. */
@@ -1478,7 +1632,7 @@ struct fd_vrects {
  * output, retired the same way on 2026-09-07: every session mixes at 48,000
  * with cubic interpolation, which is the rate AAudio opens at here anyway.
  */
-#define FD_SROWS 18
+#define FD_SROWS 25
 
 struct fd_srects {
     struct platrevamp_rect panel, row[FD_SROWS], dec[FD_SROWS], inc[FD_SROWS];
@@ -1598,42 +1752,53 @@ static void fd_slayout(int sw, int sh, struct fd_srects *o)
                                        wy + wh - 44, 120, 32 };
 }
 
+/* Drawn as what it draws: at the DS's lighting the lit program never runs,
+ * so a row it feeds is off whatever the file remembers -- the desktop's
+ * boxes are greyed for the same reason. */
+static const char *fd_lit_onoff(const struct fd_settings *s, int on)
+{
+    return s->light == 0 ? "off (DS lighting)" : on ? "on" : "off";
+}
+
+/* The desktop's Graphics face first, in its order and with its captions,
+ * then this device's own rows (UI scale, the volumes, the pad, World). */
 static void fd_srow_value(const struct fd_settings *s, int i, char *out,
                           size_t cap)
 {
     switch (i) {
     case 0: fd_hd3d_caption(s, out, cap); break;
     case 1: snprintf(out, cap, "%s",
-                     s->light == 2 ? "per pixel + shadows"
-                     : s->light == 1 ? "per pixel" : "DS"); break;
-    /* All three say what they DRAW, not what they hold: at the DS's lighting
-     * the producer's lit program never runs, so none is on whatever the file
-     * remembers -- the desktop's rows read the same way. */
+                     s->field_hz ? "60 fps" : "30 fps (console)"); break;
     case 2: snprintf(out, cap, "%s",
-                     s->light == 0 ? "off (DS lighting)"
-                     : s->lamps ? "on" : "off"); break;
-    case 3: snprintf(out, cap, "%s",
-                     s->light == 0 ? "off (DS lighting)"
-                     : s->water ? "on" : "off"); break;
-    case 4: snprintf(out, cap, "%s",
-                     s->light == 0 ? "off (DS lighting)"
-                     : s->grade ? "on" : "off"); break;
-    case 5: snprintf(out, cap, "%s", s->viewport ? "native" : "auto"); break;
-    case 6: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
-    case 7: snprintf(out, cap, "%dx", s->rs); break;
-    case 8: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
-    case 9: snprintf(out, cap, "%dx", s->ui_scale); break;
-    case 10: snprintf(out, cap, "%d", s->music); break;
-    case 11: snprintf(out, cap, "%d", s->sfx); break;
+                     s->light == 2 ? "per pixel + shadows"
+                     : s->light == 1 ? "per pixel" : "DS (vanilla)"); break;
+    case 3: snprintf(out, cap, "%s", fd_lit_onoff(s, s->lamps)); break;
+    case 4: snprintf(out, cap, "%s", fd_lit_onoff(s, s->water)); break;
+    case 5: snprintf(out, cap, "%s", fd_lit_onoff(s, s->grade)); break;
+    case 6: snprintf(out, cap, "%s", fd_lit_onoff(s, s->clouds)); break;
+    case 7: snprintf(out, cap, "%s", fd_lit_onoff(s, s->outlines_ds)); break;
+    case 8: snprintf(out, cap, "%s", s->view_depth8 ? "on" : "off"); break;
+    case 9: snprintf(out, cap, "%s", s->hd3d_dynamic ? "on" : "off"); break;
+    case 10: snprintf(out, cap, "%s",
+                      fd_viewports[fd_clampi(s->viewport, 0, 4)]); break;
+    case 11: snprintf(out, cap, "%dx", s->rs); break;
+    case 12: snprintf(out, cap, "%s", fd_layouts[s->layout]); break;
+    case 13: snprintf(out, cap, "%s", fd_filters[s->filter]); break;
+    case 14: snprintf(out, cap, "%s", fd_fit_caps[fd_clampi(s->fit, 0, 2)]);
+             break;
+    case 15: snprintf(out, cap, "%dx", s->ui_scale); break;
+    case 16: snprintf(out, cap, "%d", s->music); break;
+    case 17: snprintf(out, cap, "%d", s->sfx); break;
     /* EXPLICIT, not the default it used to be. The default arm here and in
      * fd_srow_step is the LAST row, so a row added without a case of its own
      * does not sit inert -- it silently edits that one instead. Every row
      * above the last has its own case for exactly that reason. */
-    case 12: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
-    case 13: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
-    case 14: snprintf(out, cap, "%d%%", s->touch_alpha); break;
-    case 15: snprintf(out, cap, "%d%%", s->touch_size); break;
-    case 16: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    case 18: snprintf(out, cap, "%s", fd_buttons[s->button]); break;
+    case 19: snprintf(out, cap, "%s", fd_touch[s->touch]); break;
+    case 20: snprintf(out, cap, "%d%%", s->touch_alpha); break;
+    case 21: snprintf(out, cap, "%d%%", s->touch_size); break;
+    case 22: snprintf(out, cap, "%s", fd_tracks[s->soundtrack]); break;
+    case 23: snprintf(out, cap, "%s", s->battle3d ? "on" : "off"); break;
     default: snprintf(out, cap, "%s",
                       s->world ? "Johto and Kanto" : "Sinnoh only"); break;
     }
@@ -1646,36 +1811,48 @@ static void fd_srow_step(struct fd_settings *s, int i, int dir)
      * rather than pacing when a device cannot keep up, so the row is the
      * player's to try. */
     case 0: s->hd3d = fd_clampi(s->hd3d + dir, 1, 4); break;
+    case 1: s->field_hz = !s->field_hz; break;
     /* Stepped rather than wrapped: DS is one end of this row and the
      * shadows are the other, and a player walking down for the frame rate
      * should not land back on the most expensive one. */
-    case 1: s->light = fd_clampi(s->light + dir, 0, 2); break;
-    case 2: s->lamps = !s->lamps; break;
-    case 3: s->water = !s->water; break;
-    case 4: s->grade = !s->grade; break;
-    case 5: s->viewport = !s->viewport; break;
-    case 6: s->filter = (s->filter + dir + 3) % 3; break;
-    case 7: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
-    case 8: s->layout = (s->layout + dir + 4) % 4; break;
-    case 9: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
-    case 10: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
-    case 11: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
-    case 12: s->button = (s->button + dir + 3) % 3; break;
-    case 13: s->touch = (s->touch + dir + 3) % 3; break;
-    case 14: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
+    case 2: s->light = fd_clampi(s->light + dir, 0, 2); break;
+    /* The lit rows hold their value at the DS's lighting and do not move,
+     * the desktop's guard: a press on a row that draws nothing would change
+     * what the file keeps for the day the lighting comes back. */
+    case 3: if (s->light) s->lamps = !s->lamps; break;
+    case 4: if (s->light) s->water = !s->water; break;
+    case 5: if (s->light) s->grade = !s->grade; break;
+    case 6: if (s->light) s->clouds = !s->clouds; break;
+    case 7: if (s->light) s->outlines_ds = !s->outlines_ds; break;
+    case 8: s->view_depth8 = !s->view_depth8; break;
+    case 9: s->hd3d_dynamic = !s->hd3d_dynamic; break;
+    case 10: s->viewport = (s->viewport + dir + 5) % 5; break;
+    case 11: s->rs = fd_clampi(s->rs + dir, 1, 4); break;
+    case 12: s->layout = (s->layout + dir + 4) % 4; break;
+    case 13: s->filter = (s->filter + dir + 3) % 3; break;
+    case 14: s->fit = (s->fit + dir + 3) % 3; break;
+    case 15: s->ui_scale = fd_clampi(s->ui_scale + dir, 1, 4); break;
+    case 16: s->music = fd_clampi(s->music + dir * 10, 0, 100); break;
+    case 17: s->sfx = fd_clampi(s->sfx + dir * 10, 0, 100); break;
+    case 18: s->button = (s->button + dir + 3) % 3; break;
+    case 19: s->touch = (s->touch + dir + 3) % 3; break;
+    case 20: s->touch_alpha = fd_clampi(s->touch_alpha + dir * 10, 0, 100);
              break;
-    case 15: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
+    case 21: s->touch_size = fd_clampi(s->touch_size + dir * 10, 60, 140);
              break;
-    case 16: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    case 22: s->soundtrack = (s->soundtrack + dir + 3) % 3; break;
+    case 23: s->battle3d = !s->battle3d; break;
     default: s->world = !s->world; break;
     }
 }
 
 static const char *const fd_srow_label[FD_SROWS] = {
-    "3D resolution", "Lighting", "Lamps at night", "Water", "Seasons",
-    "Viewport", "Filter", "Render scale", "Layout",
-    "UI scale (next start)", "Music", "SFX", "Button mode",
-    "Touch controls", "Pad opacity", "Pad size", "Soundtrack", "World"
+    "3D detail", "Overworld rate", "Lighting", "Lamps at night", "Water",
+    "Seasons", "Cloud shadows", "DS outline width", "Smooth fades",
+    "Lower 3D when heavy", "Viewport", "Render scale", "Layout", "Filter",
+    "Scaling", "UI scale (next start)", "Music", "SFX", "Button mode",
+    "Touch controls", "Pad opacity", "Pad size", "Soundtrack",
+    "3D battle models", "World"
 };
 
 static void fd_rom_ask(struct frontdoor *d, int slot)
@@ -1740,8 +1917,11 @@ static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
                  22, 26, 32, 255);
     view_ui_border(d->ren, R->panel.x, R->panel.y, R->panel.w, R->panel.h,
                    74, 85, 96);
-    snprintf(line, sizeof line, "CHOOSE YOUR %s CARTRIDGE (%d OF 3)",
-             mmo_launch_cart_name(d->rom_slot), d->rom_slot + 1);
+    if (d->rom_slot == FD_SLOT_XY)
+        snprintf(line, sizeof line, "CHOOSE YOUR X / Y");
+    else
+        snprintf(line, sizeof line, "CHOOSE YOUR %s CARTRIDGE (%d OF 3)",
+                 mmo_launch_cart_name(d->rom_slot), d->rom_slot + 1);
     for (i = 0; line[i] != '\0'; i++)
         if (line[i] >= 'a' && line[i] <= 'z')
             line[i] = (char)(line[i] - 'a' + 'A');
@@ -1756,10 +1936,11 @@ static void fd_draw_rom(struct frontdoor *d, int sw, int sh,
          * precisely enough to follow without guessing.
          */
         fd_text(d, R->panel.x + 14, R->panel.y + 40,
-                "Android is not letting PlatRevamp read your files yet.",
+                "Android is not letting Platinum Revamped read your files"
+                " yet.",
                 0xF2F2F2u);
         fd_text(d, R->panel.x + 14, R->panel.y + 68,
-                "Settings > Apps > PlatRevamp > Permissions,", 0x96DE96u);
+                "Settings > Apps > Platinum Revamped > Permissions,", 0x96DE96u);
         fd_text(d, R->panel.x + 14, R->panel.y + 90,
                 "then turn on 'All files access'.", 0x96DE96u);
         fd_text(d, R->panel.x + 14, R->panel.y + 120,
@@ -1864,11 +2045,16 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
     int pad = 20, top = 52, gap = 16, col_w;
     int wx, wy;
 
-    /* The desktop's own arithmetic: a row for PLAY OFFLINE, and one more
-     * for the offer while a save is waiting to go online. */
-    wh += 44;
-    if (d->offered)
-        wh += 42;
+    /* The desktop's own arithmetic. The PLAY face is the game and asks for
+     * nothing; the LOGIN face has a row for BACK, and one more for the
+     * offer while a save is waiting to go online. */
+    if (!d->on_online) {
+        wh = 174 + (d->warn[0] != '\0' && !d->rom_ok ? 22 : 0);
+    } else {
+        wh += 44;
+        if (d->offered)
+            wh += 42;
+    }
     if (ww > sw - 40)
         ww = sw - 40;
     col_w = (ww - pad * 2 - gap) / 2;
@@ -1878,8 +2064,18 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
         wx = 16;
         wy = 30;
     } else {
+        /* Under the wordmark as it is drawn, the desktop's arithmetic
+         * (logo_y + logo_h + 18): a fixed 14% put the panel over the badge
+         * the day the badge grew taller than the old text pill. */
+        int mh = sh * 14 / 100;
+
+        if (d->mark != NULL && d->mark_w > 0) {
+            mh = d->mark_h;
+            if (d->mark_w > sw * 48 / 100)
+                mh = d->mark_h * (sw * 48 / 100) / d->mark_w;
+        }
         wx = (sw - ww) / 2;
-        wy = sh * 16 / 100 + sh * 14 / 100 + 18;
+        wy = sh * 16 / 100 + mh + 18;
         if (wy + wh > sh - 56)
             wy = sh - wh - 56;
     }
@@ -1894,8 +2090,10 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
     o->out_b = (struct platrevamp_rect){ wx + ww - pad - 86,
                                       wy + top + 112 + 13, 86, 24 };
     o->off_b = (struct platrevamp_rect){ wx + pad, wy + wh - 40, col_w, 30 };
-    o->restore_b = (struct platrevamp_rect){ wx + pad + col_w + gap, wy + wh - 40,
-                                          col_w, 30 };
+    o->play_b = (struct platrevamp_rect){ wx + pad, wy + top, ww - pad * 2, 50 };
+    o->restore_b = (struct platrevamp_rect){ wx + pad, wy + top + 62, col_w, 30 };
+    o->online_b = (struct platrevamp_rect){ wx + pad + col_w + gap,
+                                         wy + top + 62, col_w, 30 };
     o->take_b = (struct platrevamp_rect){ wx + pad, wy + wh - 40 - 36, 20, 20 };
     /* The right rail, stacked from the bottom the way the desktop's is. */
     o->exit_b = (struct platrevamp_rect){ sw - 208, sh - 34, 200, 26 };
@@ -1906,7 +2104,8 @@ static void fd_layout(struct frontdoor *d, int sw, int sh, int saved,
 
 static void fd_clayout(int sw, int sh, struct fd_crects *o)
 {
-    int ww = 480, wh = 52 + 3 * 70 + 56;
+    int ww = 480, wh = 52 + FD_SLOTS * 70 + 56;
+    int pitch = 70;
     int wx, wy, i;
 
     if (ww > sw - 40)
@@ -1915,9 +2114,15 @@ static void fd_clayout(int sw, int sh, struct fd_crects *o)
     wy = (sh - wh) / 2;
     if (wy < 4)
         wy = 4;
+    /* A short face gives the rows up before the DONE button. */
+    if (wh > sh - 8) {
+        pitch = (sh - 8 - 52 - 56) / FD_SLOTS;
+        wh = 52 + FD_SLOTS * pitch + 56;
+        wy = 4;
+    }
     o->panel = (struct platrevamp_rect){ wx, wy, ww, wh };
-    for (i = 0; i < 3; i++) {
-        o->row_y[i] = wy + 46 + i * 70;
+    for (i = 0; i < FD_SLOTS; i++) {
+        o->row_y[i] = wy + 46 + i * pitch;
         o->choose[i] = (struct platrevamp_rect){ wx + ww - 16 - 120,
                                               o->row_y[i] + 4, 120, 32 };
     }
@@ -1972,8 +2177,8 @@ static void fd_draw_carts(struct frontdoor *d, int sw, int sh,
 
     fd_draw_bg(d, sw, sh);
     fd_frame(d, &C->panel, "CARTRIDGES");
-    for (i = 0; i < 3; i++) {
-        fd_text(d, C->panel.x + 16, C->row_y[i] + 2, mmo_launch_cart_name(i),
+    for (i = 0; i < FD_SLOTS; i++) {
+        fd_text(d, C->panel.x + 16, C->row_y[i] + 2, fd_cart_name(i),
                 0xF2F2F2u);
         fd_text(d, C->panel.x + 16, C->row_y[i] + 24, d->slot_why[i],
                 d->slot_ok[i] ? 0x96DE96u : 0xF0B096u);
@@ -1982,7 +2187,7 @@ static void fd_draw_carts(struct frontdoor *d, int sw, int sh,
     /* Above the DONE row, not beside it: on the same line the sentence ran
      * under the button. */
     fd_text(d, C->panel.x + 16, C->done_b.y - 26,
-            "Your own backups of all three; Play needs every one.", 0x929AA2u);
+            "Your own backups; Play needs the first three.", 0x929AA2u);
     fd_button(d, &C->done_b, "DONE");
     SDL_RenderPresent(d->ren);
 }
@@ -2033,76 +2238,90 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
             dst.h = mh;
             SDL_RenderCopy(d->ren, d->mark, NULL, &dst);
         } else {
-            int w = view_ui_text_width(&d->gpu, "PLATREVAMP");
+            int w = view_ui_text_width(&d->gpu, "PLATINUM REVAMPED");
 
-            fd_text(d, (sw - w) / 2, sh * 16 / 100, "PLATREVAMP", 0xFFFFFFu);
+            fd_text(d, (sw - w) / 2, sh * 16 / 100, "PLATINUM REVAMPED",
+                    0xFFFFFFu);
         }
     }
 
-    fd_frame(d, &R->panel, "LOGIN");
-    fd_text(d, R->user_b.x, R->user_b.y - 20, "Username:", 0xF2F2F2u);
-    fd_text(d, R->pass_b.x, R->pass_b.y - 20, "Password:", 0xF2F2F2u);
-    fd_field(d, &R->user_b, d->user, d->focus == FOCUS_USER, "account name");
-    if (R->saved) {
-        fd_text(d, R->pass_b.x + 2, R->pass_b.y + 5, "not needed", 0x929AA2u);
+    if (!d->on_online) {
+        /* THE GAME IS THE SAVE FILE: one press, no account, no server. */
+        /* The save the button plays, so the panel does not say PLAY twice;
+         * the app plays slot 1 (FDL_SLOT). */
+        fd_frame(d, &R->panel, "SAVE SLOT 1");
+        fd_button(d, &R->play_b, "PLAY");
+        /* Always, the desktop's way: the face it opens says when nothing
+         * earlier is kept yet. */
+        fd_button(d, &R->restore_b, "SAVED GAMES...");
+        fd_button(d, &R->online_b, "PLAY ONLINE...");
+        if (d->warn[0] != '\0' && !d->rom_ok)
+            fd_text(d, R->panel.x + 20, R->play_b.y + 100, d->warn,
+                    0xF0B096u);
     } else {
-        /* Retail's editfield masks with '#' (passwordChar 35). */
-        for (i = 0; d->pass[i] != '\0' && i < sizeof masked - 1; i++)
-            masked[i] = '#';
-        masked[i] = '\0';
-        fd_field(d, &R->pass_b, masked, d->focus == FOCUS_PASS, "password");
+        fd_frame(d, &R->panel, "LOGIN");
+        fd_text(d, R->user_b.x, R->user_b.y - 20, "Username:", 0xF2F2F2u);
+        fd_text(d, R->pass_b.x, R->pass_b.y - 20, "Password:", 0xF2F2F2u);
+        fd_field(d, &R->user_b, d->user, d->focus == FOCUS_USER, "account name");
+        if (R->saved) {
+            fd_text(d, R->pass_b.x + 2, R->pass_b.y + 5, "not needed", 0x929AA2u);
+        } else {
+            /* Retail's editfield masks with '#' (passwordChar 35). */
+            for (i = 0; d->pass[i] != '\0' && i < sizeof masked - 1; i++)
+                masked[i] = '#';
+            masked[i] = '\0';
+            fd_field(d, &R->pass_b, masked, d->focus == FOCUS_PASS, "password");
+        }
+
+        view_ui_fill(d->ren, R->rem_b.x, R->rem_b.y, R->rem_b.w, R->rem_b.h,
+                     0x16, 0x1a, 0x20, 255);
+        view_ui_border(d->ren, R->rem_b.x, R->rem_b.y, R->rem_b.w, R->rem_b.h,
+                       0x6a, 0x88, 0x9b);
+        if (d->remember)
+            view_ui_fill(d->ren, R->rem_b.x + 4, R->rem_b.y + 4, R->rem_b.w - 8,
+                         R->rem_b.h - 8, 0x81, 0xdd, 0xf1, 255);
+        fd_text(d, R->rem_b.x + R->rem_b.w + 8, R->rem_b.y + 1,
+                "Remember My Name", 0xF2F2F2u);
+
+        /* LOGIN is LOGIN. It used to turn into CHOOSE PLATINUM... while a
+         * cartridge was missing and open a picker when pressed, and a button
+         * named after one game read as one game being the whole price. Now a
+         * press that cannot start says so, here under the button, and the
+         * CARTRIDGES button on the rail is the way in. */
+        fd_button(d, &R->login_b, "LOGIN");
+        if (d->warn[0] != '\0' && !d->rom_ok)
+            fd_text(d, R->panel.x + 20, R->login_b.y + R->login_b.h + 10,
+                    d->warn, 0xF0B096u);
+
+        /* The offer, in the desktop's words: the offline save is newer than the
+         * copy the server was last given, and the box is the player's answer. */
+        if (d->offered) {
+            char line[120];
+
+            view_ui_fill(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
+                         R->take_b.h, 0x16, 0x1a, 0x20, 255);
+            view_ui_border(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
+                           R->take_b.h, 0x6a, 0x88, 0x9b);
+            if (d->take)
+                view_ui_fill(d->ren, R->take_b.x + 4, R->take_b.y + 4,
+                             R->take_b.w - 8, R->take_b.h - 8, 0x81, 0xdd, 0xf1,
+                             255);
+            if (d->offer_server < 0)
+                snprintf(line, sizeof line,
+                         "Take my offline save online (%ld:%02ld played)",
+                         d->offer_save / 3600, (d->offer_save / 60) % 60);
+            else
+                snprintf(line, sizeof line,
+                         "Take my offline save online (%ld:%02ld played,"
+                         " %ld:%02ld newer)",
+                         d->offer_save / 3600, (d->offer_save / 60) % 60,
+                         (d->offer_save - d->offer_server) / 3600,
+                         ((d->offer_save - d->offer_server) / 60) % 60);
+            fd_text(d, R->take_b.x + R->take_b.w + 8, R->take_b.y + 1, line,
+                    0xF2F2F2u);
+        }
+        fd_button(d, &R->off_b, "< BACK");
     }
-
-    view_ui_fill(d->ren, R->rem_b.x, R->rem_b.y, R->rem_b.w, R->rem_b.h,
-                 0x16, 0x1a, 0x20, 255);
-    view_ui_border(d->ren, R->rem_b.x, R->rem_b.y, R->rem_b.w, R->rem_b.h,
-                   0x6a, 0x88, 0x9b);
-    if (d->remember)
-        view_ui_fill(d->ren, R->rem_b.x + 4, R->rem_b.y + 4, R->rem_b.w - 8,
-                     R->rem_b.h - 8, 0x81, 0xdd, 0xf1, 255);
-    fd_text(d, R->rem_b.x + R->rem_b.w + 8, R->rem_b.y + 1,
-            "Remember My Name", 0xF2F2F2u);
-
-    /* LOGIN is LOGIN. It used to turn into CHOOSE PLATINUM... while a
-     * cartridge was missing and open a picker when pressed, and a button
-     * named after one game read as one game being the whole price. Now a
-     * press that cannot start says so, here under the button, and the
-     * CARTRIDGES button on the rail is the way in. */
-    fd_button(d, &R->login_b, "LOGIN");
-    if (d->warn[0] != '\0' && !d->rom_ok)
-        fd_text(d, R->panel.x + 20, R->login_b.y + R->login_b.h + 10,
-                d->warn, 0xF0B096u);
-
-    /* The offer, in the desktop's words: the offline save is newer than the
-     * copy the server was last given, and the box is the player's answer. */
-    if (d->offered) {
-        char line[120];
-
-        view_ui_fill(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
-                     R->take_b.h, 0x16, 0x1a, 0x20, 255);
-        view_ui_border(d->ren, R->take_b.x, R->take_b.y, R->take_b.w,
-                       R->take_b.h, 0x6a, 0x88, 0x9b);
-        if (d->take)
-            view_ui_fill(d->ren, R->take_b.x + 4, R->take_b.y + 4,
-                         R->take_b.w - 8, R->take_b.h - 8, 0x81, 0xdd, 0xf1,
-                         255);
-        if (d->offer_server < 0)
-            snprintf(line, sizeof line,
-                     "Take my offline save online (%ld:%02ld played)",
-                     d->offer_save / 3600, (d->offer_save / 60) % 60);
-        else
-            snprintf(line, sizeof line,
-                     "Take my offline save online (%ld:%02ld played,"
-                     " %ld:%02ld newer)",
-                     d->offer_save / 3600, (d->offer_save / 60) % 60,
-                     (d->offer_save - d->offer_server) / 3600,
-                     ((d->offer_save - d->offer_server) / 60) % 60);
-        fd_text(d, R->take_b.x + R->take_b.w + 8, R->take_b.y + 1, line,
-                0xF2F2F2u);
-    }
-    fd_button(d, &R->off_b, "PLAY OFFLINE");
-    if (d->nsaves > 0)
-        fd_button(d, &R->restore_b, "RESTORE SAVE...");
 
     /* And its footer, in the desktop's colours: the cartridges' one line,
      * because a first run cannot start without them and a player should
@@ -2123,7 +2342,7 @@ static void fd_draw(struct frontdoor *d, int sw, int sh, const char *who,
     fd_text(d, 12, sh - 26, d->rom_why,
             d->rom_ok ? 0x96DE96u : 0xF0B096u);
 
-    if (R->saved) {
+    if (R->saved && d->on_online) {
         struct platrevamp_rect note = { R->panel.x + 20, R->panel.y + 52 + 112,
                                      R->panel.w - 40, 50 };
 
@@ -2198,7 +2417,7 @@ static int fd_slot_cache(const struct fd_settings *s, int slot, char *out,
     char dir[512];
 
     if (v[0] == '\0') {
-        if (slot != MMO_LAUNCH_CART_PLATINUM
+        if (slot != MMO_LAUNCH_CART_PLATINUM && slot != FD_SLOT_XY
             && fd_platinum_dir(s, dir, sizeof dir) == 0
             && mmo_launch_cart_scan(dir, slot, out, cap))
             return 0;
@@ -2372,6 +2591,60 @@ static int fd_go(struct frontdoor *d)
                                        fd_progress, d, err, sizeof err) < 1) {
             fprintf(stderr, "frontdoor: the imported species were not filled"
                     " (%s); the game starts on Platinum's own\n", err);
+        }
+        d->note[0] = '\0';
+    }
+
+    /*
+     * AND THE FOUR TRAINERS, last of the fills because they are allocated
+     * past the follower package above (lookcompose.c says why). Until this
+     * the app never filled them, so Ethan, Lyra, Hilbert and Hilda drew as
+     * the gender's Platinum trainer on this device whatever was picked.
+     */
+    {
+        char pt[512], hg[512], bw[512];
+        const char *from_pt = NULL, *from_hg = NULL, *from_bw = NULL;
+
+        if (cached) {
+            from_pt = paths[MMO_LAUNCH_CART_PLATINUM];
+            from_hg = paths[MMO_LAUNCH_CART_HEARTGOLD];
+            from_bw = paths[MMO_LAUNCH_CART_BLACK];
+        } else {
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_PLATINUM, pt,
+                              sizeof pt) == 0)
+                from_pt = pt;
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_HEARTGOLD, hg,
+                              sizeof hg) == 0)
+                from_hg = hg;
+            if (fd_slot_cache(&d->set, MMO_LAUNCH_CART_BLACK, bw,
+                              sizeof bw) == 0)
+                from_bw = bw;
+        }
+        if (from_pt == NULL || from_hg == NULL || from_bw == NULL) {
+            fprintf(stderr, "frontdoor: not all three cartridges, so the"
+                    " HeartGold and Black trainers are not filled; they draw"
+                    " as Platinum's own\n");
+        } else if (fdl_compose_looks(from_pt, from_hg, from_bw, d->set.world,
+                                     fd_progress, d, err, sizeof err) < 1) {
+            fprintf(stderr, "frontdoor: the trainer looks were not filled"
+                    " (%s); they draw as Platinum's own\n", err);
+        }
+        d->note[0] = '\0';
+    }
+
+    /* The X/Y battle models, when the row is on: the desktop's fill out of
+     * the X or Y the fourth slot names. Refused like the others -- a
+     * battler with no model draws as its sprite. */
+    if (d->set.battle3d) {
+        char xy[512];
+
+        if (fd_slot_cache(&d->set, FD_SLOT_XY, xy, sizeof xy) != 0) {
+            fprintf(stderr, "frontdoor: 3D battle models are on but no X / Y"
+                    " is chosen; battlers draw as their sprites\n");
+        } else if (fdl_compose_battle3d(xy, fd_progress, d, err,
+                                        sizeof err) < 1) {
+            fprintf(stderr, "frontdoor: the 3D battle models were not made"
+                    " (%s); battlers draw as their sprites\n", err);
         }
         d->note[0] = '\0';
     }
@@ -2587,7 +2860,7 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                 } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
                     if (fd_hit(&C.done_b, ev.button.x, ev.button.y))
                         d.on_carts = 0;
-                    for (i = 0; i < 3; i++)
+                    for (i = 0; i < FD_SLOTS; i++)
                         if (fd_hit(&C.choose[i], ev.button.x, ev.button.y))
                             fd_rom_ask(&d, i);
                 }
@@ -2671,7 +2944,36 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                  * not aim at. */
                 if (mmo_update_notice_tap(ev.button.x, ev.button.y, sw, sh))
                     break;
-                if (fd_hit(&R.user_b, ev.button.x, ev.button.y)) {
+                if (!d.on_online
+                    && fd_hit(&R.play_b, ev.button.x, ev.button.y)) {
+                    /* The game: every cartridge still, and no account at
+                     * all -- the port with its own save. */
+                    if (d.rom_ok) {
+                        d.offline = 1;
+                        submitted = 1;
+                    } else {
+                        snprintf(d.warn, sizeof d.warn, "Choose your three"
+                                 " cartridges first (CARTRIDGES button).");
+                    }
+                } else if (!d.on_online
+                           && fd_hit(&R.online_b, ev.button.x, ev.button.y)) {
+                    d.on_online = 1;
+                } else if (!d.on_online
+                           && fd_hit(&R.restore_b, ev.button.x,
+                                     ev.button.y)) {
+                    d.on_restore = 1;
+                } else if (!d.on_online) {
+                    if (fd_hit(&R.settings_b, ev.button.x, ev.button.y))
+                        d.on_settings = 1;
+                    else if (fd_hit(&R.rom_b, ev.button.x, ev.button.y))
+                        d.on_carts = 1;
+                    else if (fd_hit(&R.exit_b, ev.button.x, ev.button.y))
+                        want_exit = 1;
+                    else if (mmo_update_notice_available()
+                             && fd_hit(&R.update_b, ev.button.x,
+                                       ev.button.y))
+                        mmo_update_notice_press();
+                } else if (fd_hit(&R.user_b, ev.button.x, ev.button.y)) {
                     fd_focus(&d, FOCUS_USER);
                 } else if (!saved
                            && fd_hit(&R.pass_b, ev.button.x, ev.button.y)) {
@@ -2691,21 +2993,11 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                                  " cartridges first (CARTRIDGES button).");
                     }
                 } else if (fd_hit(&R.off_b, ev.button.x, ev.button.y)) {
-                    /* The second row. Every cartridge still, and no account
-                     * at all: the game is the port with its own save. */
+                    /* BACK to the PLAY face, the game that needs no
+                     * server. */
                     fd_focus(&d, FOCUS_NONE);
-                    if (d.rom_ok) {
-                        d.offline = 1;
-                        submitted = 1;
-                    } else {
-                        snprintf(d.warn, sizeof d.warn, "Choose your three"
-                                 " cartridges first (CARTRIDGES button).");
-                    }
-                } else if (d.nsaves > 0
-                           && fd_hit(&R.restore_b, ev.button.x,
-                                     ev.button.y)) {
-                    fd_focus(&d, FOCUS_NONE);
-                    d.on_restore = 1;
+                    d.warn[0] = '\0';
+                    d.on_online = 0;
                 } else if (d.offered
                            && fd_hit(&R.take_b, ev.button.x, ev.button.y)) {
                     d.take = !d.take;
@@ -2759,7 +3051,12 @@ int mmo_frontdoor_run(const char *art_dir, char *user, size_t ucap,
                         }
                     }
                 } else if (ev.key.keysym.sym == SDLK_ESCAPE) {
-                    fd_focus(&d, FOCUS_NONE);
+                    /* Back steps out of a field first, then off the LOGIN
+                     * face to PLAY. */
+                    if (d.focus != FOCUS_NONE)
+                        fd_focus(&d, FOCUS_NONE);
+                    else
+                        d.on_online = 0;
                 }
                 break;
             default:

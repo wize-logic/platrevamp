@@ -413,9 +413,6 @@ static void test_bar_table(void)
     static const char *const order[VIEW_UI_BAR_N] = {
         "Bag", "Trainer", "Community", "PvP", "Pokedex",
         "Egg Incubators", "Trade", "Mail", "Gift Shop", "Poketch",
-#if PLATREVAMP_PIN_DEV_FEATURES
-        "Pokegear",
-#endif
         "Menu"
     };
     int i, j, ok_order = 1, ok_keys = 1, ok_act = 1;
@@ -435,9 +432,8 @@ static void test_bar_table(void)
         if (it->act == VIEW_UI_ACT_WINDOW && view_ui_win_def(it->arg) == NULL)
             ok_act = 0;
     }
-    CHECK(ok_order, PLATREVAMP_PIN_DEV_FEATURES
-          ? "the bar is retail's ten buttons in retail's order, then the Poketch and the Pokegear before Menu"
-          : "the bar is retail's ten buttons in retail's order, then the Poketch, and no Pokegear in a release");
+    CHECK(ok_order,
+          "the bar is retail's ten buttons in retail's order, then the Poketch, and no Pokegear in any build");
     CHECK(view_ui_bar_item(-1) == NULL &&
               view_ui_bar_item(VIEW_UI_BAR_N) == NULL,
           "and asking past either end answers nothing");
@@ -664,8 +660,6 @@ static void test_bar_offline(void)
 
         view_ui_chat_place(&c, &C);
         view_ui_bar_place(&c, NULL, NULL, &L);
-        CHECK(L.bar.x < C.box.x + C.box.w,
-              "offline the bar may reach across where the chat box would be");
         CHECK(!L.shortened,
               "and prints its full labels where the floor has room for them");
         view_ui_offline_set(0);
@@ -673,6 +667,18 @@ static void test_bar_offline(void)
         CHECK(L.bar.x >= C.box.x + C.box.w,
               "with a chat box on that floor the bar still stops short of it");
         view_ui_offline_set(1);
+    }
+    /* A floor narrow enough that the full labels need the room the chat box
+     * would have had: offline they take it. */
+    {
+        struct platrevamp_rect c = { 0, 0, 720, 480 };
+        struct view_ui_bar_layout L;
+        struct view_ui_chat_layout C;
+
+        view_ui_chat_place(&c, &C);
+        view_ui_bar_place(&c, NULL, NULL, &L);
+        CHECK(L.bar.x < C.box.x + C.box.w && !L.shortened,
+              "offline the bar may reach across where the chat box would be");
     }
     view_ui_offline_set(0);
 }

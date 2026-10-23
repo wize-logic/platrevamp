@@ -346,7 +346,7 @@ void mmo_update_notice_tick(void)
     } else if (strcmp(verdict, "done") == 0) {
         /* Seen only if the process outlives its own replacement, which it
          * does not; said anyway so the line is never blank. */
-        set_state(ST_INSTALLING, "Installed. Open PlatRevamp again.");
+        set_state(ST_INSTALLING, "Installed. Open Platinum Revamped again.");
     } else if (strncmp(verdict, "failed", 6) == 0) {
         const char *why = verdict + 6;
 
@@ -645,9 +645,9 @@ static void notice_face(struct notice_face *f, enum state st, int latest,
          * line says to open it again rather than promising a restart. */
         f->title = "INSTALLING"; f->title_s = "INSTALL";
         f->line[0] = msg;
-        snprintf(scratch[0], 96, "PlatRevamp closes when done; open it again "
-                                 "as r%d.", latest);
-        snprintf(scratch[1], 96, "Then open PlatRevamp again.");
+        snprintf(scratch[0], 96, "Platinum Revamped closes when done; open "
+                                 "it again as r%d.", latest);
+        snprintf(scratch[1], 96, "Then open Platinum Revamped again.");
         f->line[1] = scratch[0]; f->line_s[1] = scratch[1];
         f->line[2] = "Lost the dialog? Ask for it again.";
         f->left = "INSTALL AGAIN"; f->left_s = "AGAIN";
@@ -657,8 +657,9 @@ static void notice_face(struct notice_face *f, enum state st, int latest,
         f->title = "PERMISSION NEEDED"; f->title_s = "ALLOW";
         f->line[0] = "Android asks once before an app may install";
         f->line_s[0] = "Android asks once.";
-        f->line[1] = "updates. Allow PlatRevamp on the page that opened,";
-        f->line_s[1] = "Allow PlatRevamp there,";
+        f->line[1] = "updates. Allow Platinum Revamped on the page that"
+                     " opened,";
+        f->line_s[1] = "Allow Platinum Revamped there,";
         f->line[2] = "then press INSTALL.";
         f->colour[2] = 0xF2F2F2u;
         f->left = "INSTALL"; f->left_s = "INSTALL";

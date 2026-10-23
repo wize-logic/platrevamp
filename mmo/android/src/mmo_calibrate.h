@@ -31,10 +31,6 @@ void mmo_calibrate_note_line(const char *line);
  * counted, and neither is the block that straddles the return. */
 void mmo_calibrate_pause(int on);
 
-/* What the file says the last measured session asked for and mostly ran
- * at, for the face. 0 when there is no such session. */
-int mmo_calibrate_last(int *level, int *ran);
-
 /* Fold what has been counted so far into the file. Idempotent within a
  * session: the fold always starts from the file as it was loaded. Called
  * when the app pauses or ends, and every minute from the pump. */

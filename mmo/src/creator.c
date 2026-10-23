@@ -12,51 +12,6 @@
 #include <string.h>
 #include <strings.h>
 
-static int offered_region_count(void)
-{
-    int n = 0, i, total = mmo_region_count();
-
-    for (i = 0; i < total; i++) {
-        const mmo_region *r = mmo_region_at(i);
-
-        if (r && r->offered)
-            n++;
-    }
-    return n;
-}
-
-static const mmo_region *offered_region_at(int want)
-{
-    int seen = 0, i, total = mmo_region_count();
-
-    for (i = 0; i < total; i++) {
-        const mmo_region *r = mmo_region_at(i);
-
-        if (!r || !r->offered)
-            continue;
-        if (seen == want)
-            return r;
-        seen++;
-    }
-    return NULL;
-}
-
-static int offered_region_index_of(int id)
-{
-    int seen = 0, i, total = mmo_region_count();
-
-    for (i = 0; i < total; i++) {
-        const mmo_region *r = mmo_region_at(i);
-
-        if (!r || !r->offered)
-            continue;
-        if (r->id == id)
-            return seen;
-        seen++;
-    }
-    return 0;
-}
-
 /* The look step lists the rows of the gender already chosen: three boys or
  * three girls, one a game. The other gender's rows exist and are not on the
  * list, because the gender is the wire's field and a look has to agree with
@@ -143,8 +98,6 @@ static int step_rows(const mmo_creator *c)
     case MMO_CREATOR_DELETE:
     case MMO_CREATOR_GENDER:
         return 2;
-    case MMO_CREATOR_REGION:
-        return offered_region_count();
     case MMO_CREATOR_APPEAR:
         return offered_appear_count(c);
     default:
@@ -204,7 +157,7 @@ void mmo_creator_direct_new(mmo_creator *c, int on)
 int mmo_creator_wants_new(const mmo_creator *c)
 {
     /* Still on the list is the whole point: a direct new game never walks the
-     * name, gender, region and body steps, so the step not having moved is
+     * name, gender and body steps, so the step not having moved is
      * what says the press was taken. */
     return c != NULL && c->direct_new && c->creating
            && c->step == MMO_CREATOR_SELECT;
@@ -290,8 +243,6 @@ void mmo_creator_move(mmo_creator *c, mmo_creator_dir dir)
 
 int mmo_creator_confirm(mmo_creator *c)
 {
-    const mmo_region *r;
-
     if (!c)
         return 0;
 
@@ -373,14 +324,9 @@ int mmo_creator_confirm(mmo_creator *c)
         c->gender = c->cursor & 1;
         if (is_other_gender(c->appear, c->gender))
             c->appear = gender_trainer_index(c->gender);
-        set_step(c, MMO_CREATOR_REGION, offered_region_index_of(c->region));
-        return 1;
-
-    case MMO_CREATOR_REGION:
-        r = offered_region_at(c->cursor);
-        if (!r || !r->selectable)
-            return 0;
-        c->region = r->id;
+        /* No region step: a character starts where the one playable
+         * region is, and the select screen says where they are now. */
+        c->region = mmo_region_default();
         set_step(c, MMO_CREATOR_APPEAR, offered_appear_index_of(c, c->appear));
         return 1;
 
@@ -415,11 +361,8 @@ int mmo_creator_back(mmo_creator *c)
     case MMO_CREATOR_GENDER:
         set_step(c, MMO_CREATOR_NAME, 0);
         return 1;
-    case MMO_CREATOR_REGION:
-        set_step(c, MMO_CREATOR_GENDER, c->gender & 1);
-        return 1;
     case MMO_CREATOR_APPEAR:
-        set_step(c, MMO_CREATOR_REGION, offered_region_index_of(c->region));
+        set_step(c, MMO_CREATOR_GENDER, c->gender & 1);
         return 1;
     default:
         return 0;
@@ -535,8 +478,6 @@ const char *mmo_creator_title(const mmo_creator *c)
         return "CHARACTER NAME";
     case MMO_CREATOR_GENDER:
         return "GENDER";
-    case MMO_CREATOR_REGION:
-        return "STARTING REGION";
     case MMO_CREATOR_APPEAR:
         return "APPEARANCE";
     case MMO_CREATOR_WAIT:
@@ -548,8 +489,6 @@ const char *mmo_creator_title(const mmo_creator *c)
 
 const char *mmo_creator_hint(const mmo_creator *c)
 {
-    const mmo_region *r;
-
     if (!c)
         return "";
     switch (c->step) {
@@ -569,11 +508,6 @@ const char *mmo_creator_hint(const mmo_creator *c)
         return "TYPE A NAME, THEN ENTER";
     case MMO_CREATOR_GENDER:
         return "LEFT OR RIGHT, THEN A";
-    case MMO_CREATOR_REGION:
-        r = offered_region_at(c->cursor);
-        if (r && !r->selectable && r->reason)
-            return r->reason;
-        return "ONLY SINNOH CAN BE PLAYED";
     case MMO_CREATOR_APPEAR:
         return "A  CREATE CHARACTER";
     case MMO_CREATOR_WAIT:
@@ -611,7 +545,6 @@ int mmo_creator_row_count(const mmo_creator *c)
 
 int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
 {
-    const mmo_region *r;
     const mmo_appearance *a;
     const mmo_character *ch;
 
@@ -657,17 +590,6 @@ int mmo_creator_row_at(const mmo_creator *c, int idx, mmo_creator_row *out)
 
     case MMO_CREATOR_GENDER:
         snprintf(out->text, sizeof out->text, "%s", idx ? "FEMALE" : "MALE");
-        return 1;
-
-    case MMO_CREATOR_REGION:
-        r = offered_region_at(idx);
-        if (!r)
-            return 0;
-        snprintf(out->text, sizeof out->text, "%s", r->name);
-        if (!r->selectable) {
-            out->greyed = 1;
-            out->reason = r->reason;
-        }
         return 1;
 
     case MMO_CREATOR_APPEAR:

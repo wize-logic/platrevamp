@@ -77,6 +77,63 @@ static int map_agb_slot(void)
 #else
     void *got = mmap(want, len, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+
+    /*
+     * SOMEBODY ELSE MAY ALREADY LIVE IN THE WINDOW. An Android app is forked
+     * from the zygote, whose own executable is placed at random when the
+     * device boots -- and on the owner's RG556 (2026-10-23) app_process32
+     * sat at 0x09037000, inside the ROM window, so every launch until the
+     * next reboot ended here with a game that never started. The probe's
+     * compares read the cartridge header at the front of the window, so the
+     * window is mapped around what is already there: page by page where a
+     * whole megabyte will not go, and the boot refuses only if the header's
+     * page or the SRAM cannot be had. A foreign page reads as whatever it
+     * holds rather than zeros.
+     */
+    if (got != want) {
+        const size_t mb = 0x100000u, page = 0x1000u;
+        size_t off, sub, foreign = 0;
+
+        if (got != MAP_FAILED) {
+            munmap(got, len);   /* an old kernel's hint, placed elsewhere */
+        }
+        for (off = 0; off < len; off += mb) {
+            size_t n = len - off < mb ? len - off : mb;
+            char *at = (char *)want + off;
+
+            got = mmap(at, n, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                       -1, 0);
+            if (got == at) {
+                continue;
+            }
+            if (got != MAP_FAILED) {
+                munmap(got, n);
+            }
+            for (sub = 0; sub < n; sub += page) {
+                got = mmap(at + sub, page, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                           -1, 0);
+                if (got == at + sub) {
+                    continue;
+                }
+                if (got != MAP_FAILED) {
+                    munmap(got, page);
+                }
+                if (off + sub == 0 || off + sub >= 0x02000000u) {
+                    fprintf(stderr, "pokeplatinum-pc: cannot map the GBA slot"
+                                    " window (0x%08lx is taken)\n",
+                            (unsigned long)(0x08000000u + off + sub));
+                    return -1;
+                }
+                foreign++;
+            }
+        }
+        fprintf(stderr, "pokeplatinum-pc: the GBA slot window is mapped around"
+                        " %lu page(s) another mapping already holds\n",
+                (unsigned long)foreign);
+        return 0;
+    }
 #endif
     if (got != want) {
         fprintf(stderr, "pokeplatinum-pc: cannot map the GBA slot window\n");

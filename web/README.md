@@ -1,6 +1,6 @@
 # Website
 
-The public face of a server, branded **Platinum Online**: what it is, where to get
+The public face of a server, branded **Platinum Revamped**: what it is, where to get
 the client, and the only way to get an account, because the login protocol has
 no registration packet in it.
 

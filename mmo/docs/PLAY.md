@@ -159,7 +159,7 @@ battle ([UI.md](UI.md) is that layer's guide). It is retail's:
   Sinnoh client and has none. Retail's own default keys reach them without
   the pointer — **B** bag, **C** trainer, **N** pokedex, **D** the Menu
   popup, **V** friends, **G** team, **I** incubators, **P** trade, **H** the
-  FAQ — and **M** is the Pokegear's.
+  FAQ.
   Bag, Trainer, Pokedex and (from Menu) Party and Settings open the
   *engine's* own screens — with their results: an item used from the bag
   runs (the Explorer Kit descends), the party menu's Summary opens the

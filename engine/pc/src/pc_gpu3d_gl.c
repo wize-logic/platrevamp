@@ -544,6 +544,7 @@ static pthread_mutex_t KeepLock = PTHREAD_MUTEX_INITIALIZER;
 /* The check (pc_gpu3d_gl.h): the combine shader drawn here, against the
  * CPU compose of the same landed frame. */
 static int KeepCheck;
+static int KeepCheckFrames;     /* PC_GPU3D_KEEP_CHECK=2: a line a frame */
 static unsigned ChkProg, ChkFbo, ChkTex, ChkIn[6];
 static int ChkW, ChkH;
 static unsigned char *ChkBuf;
@@ -5824,6 +5825,15 @@ void pc_gpu3d_gl_combine_check(const uint32_t *pix, unsigned pw,
                 || got[2] != (w & 0xFFu)) {
                 unsigned nx = (unsigned)x / rs;
 
+                if (KeepCheckFrames && bad < 4u) {
+                    fprintf(stderr, "pc-gpu3d-keep-check-px: frame %llu (%d,%d)"
+                                    " got %02X%02X%02X want %06X st %u\n",
+                            ChkFrames, x, y, got[0], got[1], got[2],
+                            w & 0xFFFFFFu,
+                            (nx >= margin && nx < margin + 256u)
+                                ? st[((unsigned)y / rs) * 256u + (nx - margin)]
+                                : 255u);
+                }
                 bad++;
                 if (nx >= margin && nx < margin + 256u
                     && (st[((unsigned)y / rs) * 256u + (nx - margin)] & 1u)) {
@@ -5841,6 +5851,12 @@ void pc_gpu3d_gl_combine_check(const uint32_t *pix, unsigned pw,
     ChkBad += bad;
     ChkBadUnder += under;
     if (bad > ChkWorst) ChkWorst = bad;
+    /* Which frames, beside the brightness word they were presented with, so
+     * a fade's frames can be told from a steady one's. */
+    if (KeepCheckFrames) {
+        fprintf(stderr, "pc-gpu3d-keep-check-frame: %llu differ %llu under %llu"
+                        " mb 0x%08X\n", ChkFrames, bad, under, mb);
+    }
     if (ChkFrames % 300u == 0u) {
         chk_report();
     }
@@ -6674,6 +6690,7 @@ int pc_gpu3d_gl_select(void)
         keep = getenv("PC_GPU3D_KEEP_CHECK");
         if (keep != NULL && keep[0] != '\0' && keep[0] != '0') {
             KeepCheck = 1;
+            KeepCheckFrames = keep[0] == '2';
         }
     }
     GlActive = 1;

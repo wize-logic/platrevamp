@@ -39,6 +39,11 @@ typedef int16_t  Sint16;
 typedef int32_t  Sint32;
 typedef int64_t  Sint64;
 
+typedef enum SDL_bool { SDL_FALSE = 0, SDL_TRUE = 1 } SDL_bool;
+
+#define SDL_RELEASED 0
+#define SDL_PRESSED  1
+
 #define SDL_memset memset
 #define SDL_strcasecmp strcasecmp
 
@@ -106,6 +111,8 @@ typedef struct SDL_Texture SDL_Texture;
 typedef struct SDL_RendererInfo {
     const char *name;
     Uint32 flags;
+    Uint32 num_texture_formats;
+    Uint32 texture_formats[16];
 } SDL_RendererInfo;
 
 typedef enum SDL_BlendMode {
@@ -124,6 +131,7 @@ typedef enum SDL_BlendMode {
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags);
 void SDL_DestroyRenderer(SDL_Renderer *ren);
 int SDL_GetRendererInfo(SDL_Renderer *ren, SDL_RendererInfo *info);
+const char *SDL_GetPixelFormatName(Uint32 format);
 int SDL_GetRendererOutputSize(SDL_Renderer *ren, int *w, int *h);
 int SDL_SetRenderDrawColor(SDL_Renderer *ren, Uint8 r, Uint8 g, Uint8 b,
                            Uint8 a);
@@ -188,11 +196,17 @@ typedef enum SDL_Scancode {
     SDL_SCANCODE_S = 22, SDL_SCANCODE_T = 23, SDL_SCANCODE_U = 24,
     SDL_SCANCODE_V = 25, SDL_SCANCODE_W = 26, SDL_SCANCODE_X = 27,
     SDL_SCANCODE_Y = 28, SDL_SCANCODE_Z = 29,
+    SDL_SCANCODE_1 = 30, SDL_SCANCODE_2 = 31, SDL_SCANCODE_3 = 32,
+    SDL_SCANCODE_4 = 33, SDL_SCANCODE_5 = 34, SDL_SCANCODE_6 = 35,
+    SDL_SCANCODE_7 = 36, SDL_SCANCODE_8 = 37, SDL_SCANCODE_9 = 38,
+    SDL_SCANCODE_0 = 39,
     SDL_SCANCODE_RETURN = 40,
     SDL_SCANCODE_ESCAPE = 41,
     SDL_SCANCODE_BACKSPACE = 42,
     SDL_SCANCODE_TAB = 43,
     SDL_SCANCODE_SPACE = 44,
+    SDL_SCANCODE_LEFTBRACKET = 47,
+    SDL_SCANCODE_RIGHTBRACKET = 48,
     SDL_SCANCODE_F8 = 65,
     SDL_SCANCODE_F9 = 66,
     SDL_SCANCODE_F10 = 67,
@@ -206,6 +220,12 @@ typedef enum SDL_Scancode {
     SDL_SCANCODE_DOWN = 81,
     SDL_SCANCODE_UP = 82,
     SDL_SCANCODE_KP_ENTER = 88,
+    SDL_SCANCODE_LCTRL = 224,
+    SDL_SCANCODE_LSHIFT = 225,
+    SDL_SCANCODE_LALT = 226,
+    SDL_SCANCODE_RCTRL = 228,
+    SDL_SCANCODE_RSHIFT = 229,
+    SDL_SCANCODE_RALT = 230,
     SDL_NUM_SCANCODES = 512
 } SDL_Scancode;
 
@@ -262,9 +282,15 @@ int SDL_SetClipboardText(const char *text);
 
 #define SDL_BUTTON(x)     (1u << ((x) - 1))
 #define SDL_BUTTON_LEFT   1
+#define SDL_BUTTON_MIDDLE 2
+#define SDL_BUTTON_RIGHT  3
 #define SDL_BUTTON_LMASK  SDL_BUTTON(SDL_BUTTON_LEFT)
 
 Uint32 SDL_GetMouseState(int *x, int *y);
+/* A handheld has no pointer to hold: refused, and the viewer reads that as
+ * "not grabbed" the way a desktop without relative mode would. */
+int SDL_SetRelativeMouseMode(SDL_bool enabled);
+SDL_Window *SDL_GetKeyboardFocus(void);
 
 /* ------------------------------------------------------------------ */
 /* Game controller                                                     */
@@ -355,6 +381,7 @@ typedef struct SDL_MouseMotionEvent {
 typedef struct SDL_MouseButtonEvent {
     Uint32 type;
     Uint8 button;
+    Uint8 state;
     Uint8 clicks;
     Sint32 x, y;
 } SDL_MouseButtonEvent;

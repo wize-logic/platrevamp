@@ -1406,6 +1406,25 @@ static int lc_dir_exists(const char *path)
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+/* Whether a comma-separated list names this package, whole rows only. */
+static int lc_list_has(const char *list, const char *want)
+{
+    size_t n = strlen(want);
+    const char *at = list;
+
+    while (*at != '\0') {
+        const char *end = strchr(at, ',');
+        size_t len = end != NULL ? (size_t)(end - at) : strlen(at);
+
+        if (len == n && strncmp(at, want, n) == 0)
+            return 1;
+        if (end == NULL)
+            break;
+        at = end + 1;
+    }
+    return 0;
+}
+
 /* One past the highest trainer class or back picture any other package
  * claims: a class is five members, so the member allocator's answer is
  * rounded up to the next whole class. */
@@ -1443,6 +1462,22 @@ int mmo_lookcompose_ensure(const mmo_launch_settings *s, const char *port_exe,
      * fill has allocated its own (the launcher asks in that order, and
      * followcompose skips a `looks` row so the two never chase each other). */
     mmo_launch_mods_list(s, root, others, sizeof others);
+    /*
+     * AND THE FOLLOWERS, which the list above never names: the plan appends
+     * them after it (launch_plan.c), so allocating against the list alone put
+     * every look's sheets at 470, inside the follower fill's own 470..1037,
+     * and the follower package -- loaded after this one -- won every member
+     * (measured 2026-10-22: 30 "'looks' loses" lines a boot, and every
+     * HeartGold and Black look walking on a follower's sheet).
+     */
+    {
+        char toml[MMO_LAUNCH_PATH + 64];
+
+        path_join(toml, sizeof toml, root, "followers/mod.toml");
+        if (!lc_list_has(others, "followers") && access(toml, F_OK) == 0
+            && strlen(others) + sizeof ",followers" < sizeof others)
+            strcat(others, others[0] != '\0' ? ",followers" : "followers");
+    }
     mmodel_first = mmo_followcompose_base(root, others, "data/mmodel/mmodel.narc",
                                           PT_MMODEL_COUNT, "looks");
     class_first = class_base_of(root, others, "poketool/trgra/trfgra.narc", PT_CLASS_COUNT);

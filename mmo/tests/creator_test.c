@@ -164,8 +164,6 @@ static void walk_to_ready(mmo_creator *c)
     mmo_creator_confirm(c);
     mmo_creator_set_name(c, "Barry");
     mmo_creator_confirm(c); /* gender: boy */
-    /* The region cursor opens on the selectable row. */
-    mmo_creator_confirm(c);
     mmo_creator_confirm(c); /* default body */
 }
 
@@ -175,14 +173,15 @@ static void test_create_walk(void)
     mmo_create_character req;
     const mmo_appearance *body;
 
-    printf("the four steps fill a CreateCharacter the writer already sends:\n");
+    printf("the three steps fill a CreateCharacter the writer already sends:\n");
     mmo_creator_reset(&c);
     walk_to_ready(&c);
     CHECK(mmo_creator_ready(&c), "A on the body finishes");
     CHECK(mmo_creator_fill_create(&c, &req) == 0, "the request fills");
     CHECK(strcmp(req.name, "Barry") == 0, "the name is the one typed");
     CHECK(req.gender == 0, "boy is gender 0");
-    CHECK(req.starting_region == MMO_REGION_SINNOH, "the region is Sinnoh");
+    CHECK(req.starting_region == MMO_REGION_SINNOH,
+          "the region is Sinnoh, with no step that asks");
     CHECK(mmo_region_is_selectable(req.starting_region),
           "and Sinnoh is the selectable row");
     body = mmo_appearance_at(mmo_appearance_index_from_type(
@@ -191,37 +190,22 @@ static void test_create_walk(void)
           "the default body is the boy's trainer");
 }
 
-static void test_grey_region(void)
+static void test_no_region_step(void)
 {
     mmo_creator c;
-    mmo_creator_row row;
-    int i, grey = 0, live = 0;
 
-    printf("a greyed region does not create, and the whole roster is shown:\n");
+    printf("there is no region step: gender goes straight to the body:\n");
     mmo_creator_reset(&c);
     mmo_creator_set_list(&c, NULL);
     mmo_creator_confirm(&c);
     mmo_creator_set_name(&c, "Gardenia");
-    mmo_creator_confirm(&c);
-    CHECK(c.step == MMO_CREATOR_REGION, "the region step is next");
-    CHECK(mmo_creator_visible_count(&c) == 5,
-          "five offered regions: Kanto Johto Hoenn Sinnoh Unova");
-    for (i = 0; i < mmo_creator_visible_count(&c); i++) {
-        CHECK(mmo_creator_get_row(&c, i, &row), "each region row reads");
-        if (row.greyed)
-            grey++;
-        else
-            live++;
-    }
-    CHECK(grey == 4 && live == 1, "four greyed, Sinnoh live");
-    /* Cursor opened on Sinnoh; wrap back to Kanto. */
-    mmo_creator_move(&c, MMO_CREATOR_UP);
-    mmo_creator_move(&c, MMO_CREATOR_UP);
-    mmo_creator_move(&c, MMO_CREATOR_UP);
-    CHECK(mmo_creator_get_row(&c, 0, &row) && row.selected && row.greyed,
-          "Kanto is selected and greyed");
-    CHECK(mmo_creator_confirm(&c) == 0 && c.step == MMO_CREATOR_REGION,
-          "A on Kanto does not advance");
+    CHECK(c.step == MMO_CREATOR_GENDER, "the gender step follows the name");
+    CHECK(mmo_creator_confirm(&c) == 1 && c.step == MMO_CREATOR_APPEAR,
+          "A on the gender opens the body");
+    CHECK(c.region == mmo_region_default(),
+          "and the character is made in the one playable region");
+    CHECK(mmo_creator_back(&c) == 1 && c.step == MMO_CREATOR_GENDER,
+          "B from the body returns to the gender");
 }
 
 static void test_back_and_name_cap(void)
@@ -266,7 +250,6 @@ static void test_girl_default_body(void)
     CHECK(c.gender == 1, "right is the girl, as the opening's pad is");
     mmo_creator_confirm(&c);
     mmo_creator_confirm(&c);
-    mmo_creator_confirm(&c);
     CHECK(mmo_creator_fill_create(&c, &req) == 0, "the girl request fills");
     CHECK(req.gender == 1, "gender 1");
     body = mmo_appearance_at(mmo_appearance_index_from_type(
@@ -305,7 +288,6 @@ static void test_appear_full_list(void)
     mmo_creator_set_list(&c, NULL);
     mmo_creator_confirm(&c);
     mmo_creator_set_name(&c, "Rowan");
-    mmo_creator_confirm(&c);
     mmo_creator_confirm(&c);
     CHECK(c.step == MMO_CREATOR_APPEAR, "on the appearance step");
     n = mmo_creator_row_count(&c);
@@ -440,7 +422,7 @@ int creator_tests_run(void)
     test_delete_existing();
     test_delete_back_out();
     test_create_walk();
-    test_grey_region();
+    test_no_region_step();
     test_back_and_name_cap();
     test_girl_default_body();
     test_appear_full_list();

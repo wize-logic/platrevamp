@@ -1,0 +1,25 @@
+--- a/src/start_menu.c
++++ b/src/start_menu.c
+@@ -1775,3 +1775,22 @@
+         StartMenu_SetCallback(menu, StartMenu_ExitBag);
+     }
+ }
++
++/* pc port: the start menu's sprites, drawn again on a tick its task does not
++ * run (field_task.c.patch). The task updates them only while the menu is up,
++ * and so does this. */
++void pc_start_menu_frame(FieldTask *task)
++{
++    extern void pc_sprite_list_draw(const SpriteList *list);
++    StartMenu *menu;
++
++    if (task == NULL || task->func != StartMenu_Main) {
++        return;
++    }
++
++    menu = task->env;
++
++    if (menu != NULL && menu->menu != NULL) {
++        pc_sprite_list_draw(menu->spriteManager.spriteList);
++    }
++}

@@ -94,4 +94,21 @@ int fdl_compose_followers(const char *hg, int world,
                           void (*note)(void *ud, const char *line), void *ud,
                           char *err, size_t errcap);
 
+/* The HeartGold and Black trainers the creator offers, out of all three
+ * cartridges, allocated past the follower package the way the desktop's
+ * fill is. Call it after fdl_compose_followers. Same answers. */
+int fdl_compose_looks(const char *pt, const char *hg, const char *bw,
+                      int world, void (*note)(void *ud, const char *line),
+                      void *ud, char *err, size_t errcap);
+
+/* Whether a file is an X or Y the battle models can be read from, with the
+ * reason when it is not (mmo_battle3dcompose_identify). */
+int fdl_xy_ok(const char *path, char *why, size_t cap);
+
+/* The X/Y battle models out of that file into the app's mods folder, the
+ * desktop's fill with its battle3d row on. Same answers. */
+int fdl_compose_battle3d(const char *xy,
+                         void (*note)(void *ud, const char *line), void *ud,
+                         char *err, size_t errcap);
+
 #endif

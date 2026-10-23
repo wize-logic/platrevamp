@@ -27,7 +27,7 @@ object Pages {
       <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>${escape(title)} &middot; Platinum Online</title>
+      <title>${escape(title)} &middot; Platinum Revamped</title>
       <meta name="robots" content="noindex, follow">
       <meta name="theme-color" content="#73ace2">
       <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
@@ -36,11 +36,11 @@ object Pages {
       <body>
       <div class="sky" aria-hidden="true"><div></div><div></div><div></div></div>
       <header class="bar">
-        <a class="brand" href="/"><span class="mark"></span>Platinum Online</a>
+        <a class="brand" href="/"><span class="mark"></span>Platinum Revamped</a>
         <nav>
           <a href="/">Home</a>
           <a href="/download.html">Download</a>
-          <a class="cta" href="/register.html">Play now</a>
+          <a class="cta" href="/download.html">Play now</a>
         </nav>
       </header>
       <main class="shell narrow">
@@ -48,7 +48,7 @@ object Pages {
       </main>
       <footer class="foot">
         <div class="footer-legal">
-          Platinum Online is a free fan project in development.<br>
+          Platinum Revamped is a free fan project in development.<br>
           Not affiliated with Nintendo or The Pok&eacute;mon Company. No ROMs or copyrighted
           assets are distributed.<br>
           All logos, trademarks, and trade names used herein are the property of their respective

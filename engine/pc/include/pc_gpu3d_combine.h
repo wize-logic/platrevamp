@@ -27,7 +27,11 @@
  *                       apply to the 3D line and this applies to the texel
  *   u_tex   sampler2D   the kept 3D texture (RGBA8): the rasterizer's six
  *                       bits of colour and five of alpha, expanded to eight
- *   u_mb    uint        engine A's master brightness register
+ *   u_mb    uint        engine A's master brightness register in bits
+ *                       0-15; bit 31 set when the CPU compose keeps eight
+ *                       bits (PC_VIEW_DEPTH=8), with the fade's brightness
+ *                       in 1/128ths, plus 2048, in bits 16-27
+ *                       (pc_gpu2d_present_word)
  *   u_pw    uint        the page's columns (256, or wider with margins)
  *   u_rs    uint        the grid scale (RW / pw)
  *
@@ -64,6 +68,43 @@ static const char pc_gpu3d_combine_fs[] =
     "uniform uint u_mb;\n"
     "uniform uint u_pw;\n"
     "uniform uint u_rs;\n"
+    /* PC_VIEW_DEPTH=8: lanes carry a quarter-step fraction in bits 6-7,
+     * pc_gpu2d.c's lane_q / lane_quarters / expand_lane. */
+    "uint lane_q(uint q) { if (q > 255u) q = 255u; return (q >> 2) | ((q & 3u) << 6); }\n"
+    "uint lane_quarters(uint l) { return ((l & 0x3Fu) << 2) | ((l >> 6) & 3u); }\n"
+    "uint expand6(uint v) { return (v << 2) | (v >> 4); }\n"
+    "uint expand_lane(uint l) {\n"
+    "  uint v = l & 0x3Fu, f = (l >> 6) & 3u, e0 = expand6(v);\n"
+    "  if (f == 0u || v == 63u) return e0;\n"
+    "  return e0 + (((expand6(v + 1u) - e0) * f + 2u) >> 2);\n"
+    "}\n"
+    /* color_blend4_wide, color_bright_wide, color_blend5_wide. */
+    "uint blend4_wide(uint v1, uint v2, uint eva, uint evb) {\n"
+    "  uint o = 0xFF000000u; if (eva > 16u) eva = 16u; if (evb > 16u) evb = 16u;\n"
+    "  for (int sh = 0; sh < 24; sh += 8) {\n"
+    "    uint x = ((v1 >> uint(sh)) & 0x3Fu) * eva + ((v2 >> uint(sh)) & 0x3Fu) * evb;\n"
+    "    o |= lane_q((x + 2u) >> 2) << uint(sh);\n"
+    "  }\n"
+    "  return o;\n"
+    "}\n"
+    "uint bright_wide(uint v, uint f, bool up) {\n"
+    "  uint o = 0xFF000000u; if (f > 16u) f = 16u;\n"
+    "  for (int sh = 0; sh < 24; sh += 8) {\n"
+    "    uint c = (v >> uint(sh)) & 0x3Fu;\n"
+    "    uint x = up ? c * 16u + (63u - c) * f : c * 16u - c * f;\n"
+    "    o |= lane_q((x + 2u) >> 2) << uint(sh);\n"
+    "  }\n"
+    "  return o;\n"
+    "}\n"
+    "uint blend5_wide(uint v1, uint v2) {\n"
+    "  uint eva = ((v1 >> 24) & 0x1Fu) + 1u, evb = 32u - eva, o = 0xFF000000u;\n"
+    "  if (eva == 32u) return v1;\n"
+    "  for (int sh = 0; sh < 24; sh += 8) {\n"
+    "    uint x = ((v1 >> uint(sh)) & 0x3Fu) * eva + ((v2 >> uint(sh)) & 0x3Fu) * evb;\n"
+    "    o |= lane_q((x + 4u) >> 3) << uint(sh);\n"
+    "  }\n"
+    "  return o;\n"
+    "}\n"
     /* color_blend4: 16-step alpha between two six-bit colours. */
     "uint blend4(uint v1, uint v2, uint eva, uint evb) {\n"
     "  uint r = (((v1 & 0x3Fu) * eva) + ((v2 & 0x3Fu) * evb) + 0x8u) >> 4;\n"
@@ -119,6 +160,12 @@ static const char pc_gpu3d_combine_fs[] =
     "    }\n"
     "  }\n"
     "  if (effect == 0u) return val1;\n"
+    "  if ((u_mb & 0x80000000u) != 0u) {\n"
+    "    if (effect == 1u) return blend4_wide(val1, val2, eva, evb);\n"
+    "    if (effect == 2u) return bright_wide(val1, e_evy, true);\n"
+    "    if (effect == 3u) return bright_wide(val1, e_evy, false);\n"
+    "    return blend5_wide(val1, val2);\n"
+    "  }\n"
     "  if (effect == 1u) return blend4(val1, val2, eva, evb);\n"
     "  if (effect == 2u) return bright_up(val1, e_evy, 8u);\n"
     "  if (effect == 3u) return bright_down(val1, e_evy, 7u);\n"
@@ -126,7 +173,23 @@ static const char pc_gpu3d_combine_fs[] =
     "}\n"
     /* master_bright then expand: pc_gpu2d_present_px. */
     "vec4 present(uint c) {\n"
-    "  uint mode = u_mb >> 14, factor = u_mb & 0x1Fu;\n"
+    /* Depth 8: master_bright_q7 by the fade's 1/128ths, then expand_lane. */
+    "  if ((u_mb & 0x80000000u) != 0u) {\n"
+    "    int q7 = int((u_mb >> 16) & 0xFFFu) - 2048;\n"
+    "    uint f = uint(q7 < 0 ? -q7 : q7), w = 0u;\n"
+    "    for (int sh = 0; sh < 24; sh += 8) {\n"
+    "      uint l = (c >> uint(sh)) & 0xFFu;\n"
+    "      if (q7 != 0) {\n"
+    "        uint q = lane_quarters(l);\n"
+    "        if (q7 > 0) q += ((252u - q) * f + 1024u) >> 11;\n"
+    "        else q -= (q * f + 1024u) >> 11;\n"
+    "        l = lane_q(q);\n"
+    "      }\n"
+    "      w |= expand_lane(l) << uint(sh);\n"
+    "    }\n"
+    "    return vec4(float(w & 0xFFu), float((w >> 8) & 0xFFu), float((w >> 16) & 0xFFu), 255.0) / 255.0;\n"
+    "  }\n"
+    "  uint mode = (u_mb >> 14) & 3u, factor = u_mb & 0x1Fu;\n"
     "  uint r = c & 0x3Fu, g = (c >> 8) & 0x3Fu, b = (c >> 16) & 0x3Fu;\n"
     "  if (factor > 16u) factor = 16u;\n"
     "  if (mode == 1u) {\n"

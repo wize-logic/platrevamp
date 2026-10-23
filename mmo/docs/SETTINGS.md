@@ -156,15 +156,26 @@ A draws. `tests/settings_test.sh` is that measurement.
 
 The Android app's front door (`mmo/android/src/mmo_frontdoor.c`) keeps the
 same file under the same keys in the app's own config directory, so either
-file reads as the other. It draws the rows a device has a use for: 3D
-resolution, viewport, filter, render scale, layout, UI scale, music, SFX, the
-mixer, button mode, the drawn pad's three, and soundtrack; pacing, window
-scale, fit, fullscreen, Discord, the feed trio, theme and the key map are the
-desktop's. It asks for the same three cartridges through the system document
+file reads as the other. Its Settings face is the desktop's Graphics face
+first, in the desktop's order and with its defaults: 3D detail, overworld
+rate, lighting, lamps, water, seasons, cloud shadows, the DS's outline width,
+smooth fades, lower 3D when heavy, viewport (all five shapes), render scale,
+layout, filter and scaling (fit). Then the device's own rows: UI scale,
+music, SFX, button mode, the drawn pad's three, soundtrack and World. Every
+one of them is stated into the session the way the desktop plan states it
+(PC_FIELD_HZ, PC_HD3D_DYNAMIC, PC_GPU3D_CLOUDS, PC_VIEW_DEPTH,
+PC_GPU3D_OUTLINE, PC_ASPECT, the window's --integer / --stretch), and the two
+debug-build smoothing rows are stated off as a release desktop states them.
+The 3D battle models are a row there too, made from an X or Y chosen in a
+fourth slot on the Cartridges face (rom-xy; Play does not need it) by the
+desktop's own fill (battle3dcompose.c and mmo/xymodel/, built into the app).
+Window scale, fullscreen, Discord, the feed trio, theme, the key map and the
+debug rows are the desktop's alone. It asks for the same three cartridges through the system document
 picker, one slot at a time, and cuts each into the app's own directory for
-the boot and for the soundtrack composer. Its login face carries the
-desktop's second row and neighbours: PLAY OFFLINE, the take-my-save-online
-box while an offline save is newer than the server's copy, and RESTORE SAVE.
+the boot and for the soundtrack composer. Its front door is the desktop's:
+a PLAY face (PLAY, the offline game; SAVED GAMES; PLAY ONLINE), and behind
+PLAY ONLINE the login face with the take-my-save-online box while an offline
+save is newer than the server's copy, and BACK.
 It plays slot 1 and draws no chooser for the others (`FDL_SLOT`), which is
 the folder every version of the app has played.
 The steps the desktop takes after a session (closing the offline record,
@@ -340,7 +351,12 @@ the fade task's own 1/128ths, leaned across each step so it lands on every
 value the game writes on the frame it writes it: a fade ramps every frame
 or two instead of jumping sixteen times, and the fade's length is the
 game's. A pixel no effect touches is the DS's own either way. The handheld
-stays at six: its keep mode blends the 3D layer in a shader that draws six.
+states eight like the desktop since 2026-10-22, and keep mode's combine
+shader (pc_gpu3d_combine.h) composes eight too: the page's hd3d_mb carries
+the fade's 1/128ths and the depth flag (pc_gpu2d_present_word), and
+PC_GPU3D_KEEP_CHECK=1 with PC_GPU3D_ASYNC=0 measures the shader against the
+CPU compose at zero differing pixels across a boot's fade, at six and at
+eight, vanilla and full lighting (=2 prints a line a frame).
 view-2d (the front door's Smooth text, smooth by default, nearest the old
 blocks) matters only at an internal resolution above one: the 3D layer is
 drawn at it and the 2D beside it was each native pixel copied s by s, so a

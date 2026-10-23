@@ -2556,6 +2556,13 @@ uint32_t pc_gpu2d_present_px(uint32_t bgr6, uint16_t master_bright_reg) {
     return expand(master_bright(bgr6 & 0x00FFFFFFu, master_bright_reg));
 }
 
+uint32_t pc_gpu2d_present_word(uint16_t master_bright_reg) {
+    if (!Depth8)
+        return master_bright_reg;
+    return (uint32_t)master_bright_reg | 0x80000000u
+           | ((uint32_t)(fade_q7(0, master_bright_reg) + 2048) & 0xFFFu) << 16;
+}
+
 /* ------------------------------------------------------------------ */
 /* The capture unit                                                    */
 /* ------------------------------------------------------------------ */

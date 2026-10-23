@@ -150,19 +150,6 @@ void mmo_calibrate_session_level(int hd3d)
     pthread_mutex_unlock(&g_lock);
 }
 
-int mmo_calibrate_last(int *level, int *ran)
-{
-    int have;
-
-    mmo_calibrate_load();
-    pthread_mutex_lock(&g_lock);
-    have = g_base.level >= 2;
-    if (level != NULL) *level = g_base.level;
-    if (ran != NULL) *ran = g_base.ran >= 1 ? g_base.ran : g_base.level;
-    pthread_mutex_unlock(&g_lock);
-    return have;
-}
-
 void mmo_calibrate_pause(int on)
 {
     pthread_mutex_lock(&g_lock);

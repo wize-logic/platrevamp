@@ -799,7 +799,7 @@ static void *viewer_thread(void *arg)
     static char *argv[32];
     struct android_app *app = arg;
     const char *ext = app->activity->externalDataPath;
-    int argc = 0, rc;
+    int argc = 0, rc, offline = 0;
 
     /*
      * THE FRONT DOOR, FIRST. The desktop shows the login face before any
@@ -837,6 +837,7 @@ static void *viewer_thread(void *arg)
                  * (mmo_frontdoor_launch.c); there is no account to hand
                  * over, and the game is the port with its own file. */
                 LOGI("front door: playing offline");
+                offline = 1;
             } else {
                 LOGI("front door: playing as %s%s", fd_user,
                      fd_pass[0] == '\0' ? " (saved sign-in)" : "");
@@ -858,6 +859,10 @@ static void *viewer_thread(void *arg)
 
     argv[argc++] = "platrevamp-view";
     argv[argc++] = VIEW_CHAN;
+    /* The desktop plan's rule: no server behind the window, so no chat box
+     * and none of the bar's screens that need one (viewer.c --offline). */
+    if (offline)
+        argv[argc++] = "--offline";
     argv[argc++] = "--fullscreen";
     argv[argc++] = "--wait";
     argv[argc++] = "600000";
@@ -1063,16 +1068,6 @@ static void engine_env(struct android_app *app)
     /* Paced by the game's own clock, not by this thread's swap: the two are
      * separate on purpose, so a dropped picture never slows the game down. */
     setenv("PC_PACE", "1", 0);
-    /* The overworld once a vblank, as the desktop's front door defaults;
-     * platrevamp.env can still say 30 (PC_FIELD_HZ, pc/src/pc_tick.c). */
-    setenv("PC_FIELD_HZ", "60", 0);
-    /* The sun's shadow, as the desktop's front door defaults. This is the
-     * FALLBACK, not the setting: the door's Lighting row runs ahead of this
-     * and sets the same variable with no overwrite (mmo_frontdoor_apply),
-     * so a run with a door takes the row and a run without one -- a scripted
-     * boot, the viewer off -- takes this. platrevamp.env beats both
-     * (PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c). */
-    setenv("PC_GPU3D_LIGHT", "full", 0);
     /* The twelve this device has always drawn, not the desktop's forty-eight
      * (entity.h). Forty-eight cost the desktop about 1.4 ms a frame unpaced,
      * and on a CPU several times slower that is most of this device's ~4.8 ms
@@ -1136,6 +1131,19 @@ static void engine_go(struct android_app *app)
         return;
     }
     engine_env(app);
+    /*
+     * The overworld once a vblank and the sun's shadow, as the desktop's
+     * front door defaults -- the FALLBACKS, for a run with no door (a
+     * scripted boot, the viewer off). Set HERE, after the door, and never in
+     * engine_env: that one also runs before the door opens, and set there
+     * with no overwrite they beat the door's own rows, which set the same
+     * variables with no overwrite too (mmo_frontdoor_apply) -- measured
+     * 2026-10-22 on the emulator, a file saying `light soft` and
+     * `field-hz 30` ran full and 60. platrevamp.env beats all three
+     * (PC_FIELD_HZ, pc/src/pc_tick.c; PC_GPU3D_LIGHT, pc/src/pc_gpu3d_gl.c).
+     */
+    setenv("PC_FIELD_HZ", "60", 0);
+    setenv("PC_GPU3D_LIGHT", "full", 0);
     /*
      * THE 3D LAYER STAYS ON THE GPU when the window can combine it
      * (sdlshim_android.h, the engine's pc_gpu3d_gl.h keep mode): the

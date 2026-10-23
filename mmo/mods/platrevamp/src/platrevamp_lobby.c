@@ -13,6 +13,7 @@
 #include "constants/graphics.h"
 #include "constants/heap.h"
 #include "applications/naming_screen.h"
+#include "constants/string.h"
 #include "bg_window.h"
 #include "font.h"
 #include "game_options.h"
@@ -118,6 +119,7 @@ void platrevamp_lobby_commit(void);
 void platrevamp_sky_setup(BgConfig *bgConfig, enum HeapID heapID);
 void platrevamp_sky_tick(BgConfig *bgConfig);
 void platrevamp_sky_teardown(BgConfig *bgConfig);
+int platrevamp_lobby_offline(void);
 int platrevamp_lobby_ready_to_field(void);
 void platrevamp_lobby_enter_field(SaveData *save);
 void platrevamp_lobby_set_active(int on);
@@ -649,7 +651,10 @@ static void Lobby_PaintSelect(Lobby *lobby)
         Window_Add(lobby->bgConfig, &lobby->cards[n], BG_LAYER_MAIN_0,
                    3, (u8)y, OPTION_WINDOW_WIDTH, (u8)h, 1, (u16)tile);
         Window_FillTilemap(&lobby->cards[n], 15);
-        Lobby_Print(&lobby->cards[n], lobby->heapID, "NEW CHARACTER", 8, 0);
+        /* The creator's own word for the row: NEW GAME where the caller
+         * starts one (offline, the cartridge's opening), as the hint says. */
+        Lobby_Print(&lobby->cards[n], lobby->heapID,
+                    c->direct_new ? "NEW GAME" : "NEW CHARACTER", 8, 0);
         Window_CopyToVRAM(&lobby->cards[n]);
         lobby->cardCount++;
     }
@@ -937,12 +942,16 @@ static void Lobby_LaunchName(Lobby *lobby)
 {
     mmo_creator *c = platrevamp_lobby_creator();
     Options *options = lobby->saveData != NULL ? SaveData_GetOptions(lobby->saveData) : NULL;
+    /* Offline the name goes into the cartridge's own trainer card, which
+     * holds seven, the cartridge's own naming screen's length. */
+    int max = platrevamp_lobby_offline() ? TRAINER_NAME_LEN : LOBBY_NAME_MAX;
 
     lobby->namingArgs = NamingScreenArgs_Init(lobby->heapID,
                                               NAMING_SCREEN_TYPE_PLAYER,
                                               c->gender ? GENDER_FEMALE : GENDER_MALE,
-                                              LOBBY_NAME_MAX,
+                                              max,
                                               options);
+    printf("platrevamp: character create: naming screen (%d)\n", max);
     lobby->namingApp = ApplicationManager_New(&gNamingScreenAppTemplate,
                                               lobby->namingArgs,
                                               lobby->heapID);

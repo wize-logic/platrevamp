@@ -715,7 +715,7 @@ int mmo_feed_check(const char *root, const mmo_feed_main *m,
         r->verdict = MMO_FEED_LAUNCHER_OLD;
         snprintf(r->message, sizeof r->message,
                  "this launcher is version %d and the server now needs %d "
-                 "-- install a newer PlatRevamp before playing",
+                 "-- install a newer Platinum Revamped before playing online",
                  MMO_FEED_LAUNCHER_VERSION, u->min_launcher_version);
         return r->verdict;
     }
