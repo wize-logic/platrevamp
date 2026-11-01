@@ -43,9 +43,9 @@ static int label_w(view_ui_measure measure, void *ctx, const char *s,
 /* ------------------------------------------------------------------ */
 
 /* f/x71's ten, in the order it lays them out, with 31914's own labels and
- * the keys config/main.properties binds by default, and two of ours before
- * the last: the Poketch, which is the game's own lower screen, and the
- * Pokegear, HeartGold's own device (mmo/docs/UI.md). Six name a screen the engine
+ * the keys config/main.properties binds by default, and one of ours before
+ * the last: the Poketch, which is the game's own lower screen
+ * (mmo/docs/UI.md). Six name a screen the engine
  * draws and are asked for over the page; two raise a popup; three have no
  * server on this side and say so the way retail does. */
 static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
@@ -77,10 +77,6 @@ static const struct view_ui_item bar_items[VIEW_UI_BAR_N] = {
      * window draws it. K is a key 31914 leaves free. Every build has it —
      * the device is Sinnoh's and so is the release. */
     { "Poketch", "Ptch", 'k', VIEW_UI_ACT_POKETCH, 0, NULL },
-    /* No Pokegear button in any build (owner, 2026-10-23). HeartGold's
-     * device is still the guest's (mods/platrevamp/src/platrevamp_pokegear.c),
-     * reached by PLATREVAMP_POKEGEAR_AT on a working build, but the bar does
-     * not offer it. */
     { "Menu",    "Menu", 'd', VIEW_UI_ACT_MENU, VIEW_UI_MENU_GAME, NULL }
 };
 

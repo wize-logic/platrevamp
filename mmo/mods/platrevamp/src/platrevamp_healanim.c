@@ -3,7 +3,7 @@
  * rooms that came from it.
  *
  * Derived from HeartGold's PokecenterAnimCreate and PokecenterAnimRun
- * (pokeheartgold, asm/overlay_02_02248728.s at 0x0224BB18): the anchor is
+ * (pokeheartgold, src/field/field_move_cut_in_effects.c, PokecenterAnimCreate): the anchor is
  * `machine_pc02`, the tray piece of the three-part machine; the ball is
  * `pc_mb`; six balls land in a two-by-three grid on the tray, one every
  * twelve frames with SEQ_SE_DP_BOWA each -- the offsets below are that
@@ -24,7 +24,7 @@
  * lights off, exactly as before.
  *
  * origin: decomp | platrevamp_hg_healanim — PokecenterAnimCreate/PokecenterAnimRun
- * from pokeheartgold asm/overlay_02_02248728.s (0x0224BB18): the state
+ * from pokeheartgold src/field/field_move_cut_in_effects.c (PokecenterAnimCreate): the state
  * machine, the tray/ball/machine model choice, the 2x3 offset table at
  * 0x02253D90, the per-ball SE, the 12-frame cadence, and the tag 0x10/0x20
  * one-shot pair played into the fanfare

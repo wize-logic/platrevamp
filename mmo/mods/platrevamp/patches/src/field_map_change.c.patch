@@ -98,7 +98,7 @@
  
      switch (mapChangeData->state) {
      case 0:
-+        /* platrevamp: HeartGold's warp driver (sub_02055DBC states 0-2) first
++        /* platrevamp: HeartGold's warp driver (Task_FieldTransition states 0-2) first
 +         * recalls a follower the destination will not have, waits for the
 +         * ball, and notes the map being left. */
 +        {
@@ -247,7 +247,7 @@
      switch (mapChangeData->state) {
      case 0:
 +        /* platrevamp: a teleport, dig or escape rope always recalls the
-+         * follower first (HeartGold's field warp task, ov01_021E9908). */
++         * follower first (HeartGold's field warp task, DoorTransition_WalkIntoSideDoor). */
 +        {
 +            extern int platrevamp_follow_leave_ready(FieldSystem *fs, int dest, int always);
 +            extern void platrevamp_follow_left(FieldSystem *fs);
@@ -373,7 +373,7 @@
  
      switch (mapChangeData->state) {
      case 0:
-+        /* platrevamp: HeartGold's warp driver (sub_02055DBC states 0-2) first
++        /* platrevamp: HeartGold's warp driver (Task_FieldTransition states 0-2) first
 +         * recalls a follower the destination will not have, waits for the
 +         * ball, and notes the map being left. */
 +        {

@@ -41,7 +41,7 @@ static int failures;
 
 static void test_layout_is_abi_invariant(void)
 {
-    CHECK(sizeof(struct platrevamp_view_shm) == 17387376u, "page is 17387376 bytes");
+    CHECK(sizeof(struct platrevamp_view_shm) == 17387396u, "page is 17387396 bytes");
 
     CHECK(OFF(magic) == 0 && OFF(version) == 4 && OFF(publisher) == 8,
         "header words sit at 0, 4, 8");
@@ -66,14 +66,18 @@ static void test_layout_is_abi_invariant(void)
         "the retired speed word still closes the input, so the page keeps its shape");
     CHECK(OFF(audio_rate) == 16810064 && OFF(audio_head) == 16810068
             && OFF(audio) == 16810072,
-        "the audio ring closes the page at 16810072");
+        "the audio ring follows the input at 16810072");
+    CHECK(OFF(out_fps) == 17387376 && OFF(in_fps_keys) == 17387380
+            && OFF(in_fps_dx) == 17387384 && OFF(in_fps_dy) == 17387388
+            && OFF(in_fps_wheel) == 17387392,
+        "the keyboard-and-mouse block closes the page at 17387376");
 }
 
 static void test_pinned_constants(void)
 {
     CHECK(PLATREVAMP_VIEW_MAGIC == 0x50504C56u, "magic is 'PPLV'");
-    CHECK(PLATREVAMP_VIEW_VERSION == 1008u,
-        "channel version is pinned at 1008: engine page 7, wider arrays, the kept-3D block");
+    CHECK(PLATREVAMP_VIEW_VERSION == 1009u,
+        "channel version is pinned at 1009: engine page 7, wider arrays, the kept-3D block, the keyboard and mouse");
     CHECK(PLATREVAMP_VIEW_FRAME_WORDS == 2101248u,
         "a screen is the widest frame at the highest internal resolution");
     CHECK(PLATREVAMP_VIEW_AUDIO_RATE == 32728u,

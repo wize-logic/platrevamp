@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """mmo/data/CAMERAS -- HeartGold's seventeen field camera templates, out of its decomp.
 
-The table lives in overlay 1 (`ov01_02206478`, thirty-six bytes a row) and
+The table lives in overlay 1 (`sFieldCameraPresets` in src/field/field_camera.c,
+thirty-six bytes a row) and
 FieldCamera_Create there indexes it by a header's cameraType: distance from
 the target, the three angles, orthographic or perspective, the vertical fov,
 the near and far planes, and a look-at offset applied to the camera and its
@@ -24,8 +25,10 @@ from pathlib import Path
 
 ROWS = 17
 ROW = 36
-TABLE = "ov01_02206478"
-ASM = "asm/overlay_01_021EABA8.s"
+TABLE = "sFieldCameraPresets"
+SOURCE = "src/field/field_camera.c"
+PERSPECTIVE = {"CAMERA_PERSPECTIVE_TYPE_PERSPECTIVE": 0,
+               "CAMERA_PERSPECTIVE_TYPE_ORTHOGRAPHIC": 1}
 
 
 def die(msg):
@@ -33,17 +36,52 @@ def die(msg):
     raise SystemExit(2)
 
 
+def c_value(expr: str) -> int:
+    """One initializer: a number, an FX32_CONST, a perspective type, or a
+    negation of one -- the only shapes the table is written in."""
+    expr = expr.strip()
+    if expr.startswith("-"):
+        return -c_value(expr[1:])
+    m = re.fullmatch(r"FX32_CONST\(\s*([0-9.]+)\s*\)", expr)
+    if m:
+        # FX_F32_TO_FX32: round half away from zero (the argument is never
+        # negative here; a negation is outside the macro).
+        return int(float(m.group(1)) * 4096.0 + 0.5)
+    if expr in PERSPECTIVE:
+        return PERSPECTIVE[expr]
+    return int(expr, 0)
+
+
 def read_rows(hg: Path) -> list[bytes]:
-    lines = (hg / ASM).read_text().split("\n")
-    at = [i for i, l in enumerate(lines) if l.startswith(TABLE + ":")]
-    if len(at) != 1:
-        die("%s: %s not found once in %s" % (hg, TABLE, ASM))
+    """The table as the cartridge holds it: each FieldCameraPreset's
+    designated initializer packed back into its thirty-six bytes (distance,
+    the CameraAngle's x, y, z and unused halfwords, the perspective type and
+    angle, the two clip planes, the look-at offset)."""
+    text = (hg / SOURCE).read_text()
+    m = re.search(TABLE + r"\[\w*\]\s*=\s*\{(.*?)\n\};", text, re.S)
+    if m is None:
+        die("%s: %s not found in %s" % (hg, TABLE, SOURCE))
     rows = []
-    for l in lines[at[0] + 1:at[0] + 1 + ROWS]:
-        b = bytes(int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{2})", l))
-        if len(b) != ROW:
-            die("row %d of %s is %d bytes, not %d" % (len(rows), TABLE, len(b), ROW))
+    for body in re.findall(r"\{\s*(\.distance.*?)\n\s*\},?\s*(?=\{|$)", m.group(1), re.S):
+        f = dict(re.findall(r"\.(\w+)\s*=\s*(\{[^}]*\}|[^,\n]+)", body))
+        need = ("distance", "angle", "perspectiveType", "perspectiveAngle",
+                "clipNear", "clipFar", "lookAtOffset")
+        if any(k not in f for k in need):
+            die("row %d of %s lacks one of %s" % (len(rows), TABLE, ", ".join(need)))
+        ang = dict(re.findall(r"\.(\w)\s*=\s*([^,}]+)", f["angle"]))
+        off = [c_value(x) for x in f["lookAtOffset"].strip("{} ").split(",")]
+        if len(off) != 3 or set(ang) - set("xyz"):
+            die("row %d of %s has an angle or offset of another shape" % (len(rows), TABLE))
+        b = struct.pack("<iHHHHHHii", c_value(f["distance"]),
+                        c_value(ang.get("x", "0")), c_value(ang.get("y", "0")),
+                        c_value(ang.get("z", "0")), 0,
+                        c_value(f["perspectiveType"]), c_value(f["perspectiveAngle"]),
+                        c_value(f["clipNear"]), c_value(f["clipFar"]))
+        b += struct.pack("<iii", *off)
+        assert len(b) == ROW
         rows.append(b)
+    if len(rows) != ROWS:
+        die("%s holds %d rows in %s, not %d" % (TABLE, len(rows), SOURCE, ROWS))
     return rows
 
 

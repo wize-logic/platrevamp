@@ -213,8 +213,7 @@ fi
 
 # --------------------------------------------------------------- submodules ---
 
-# Every decompilation is a submodule at decomp/<name>, each pret's own public
-# repository. A machine that keeps its own checkouts elsewhere can point
+# Every decompilation is a submodule at decomp/<name> (.gitmodules says whose). A machine that keeps its own checkouts elsewhere can point
 # DECOMP_DIR at them instead, exactly as codegen/build.gradle.kts and
 # mmo/tools/decomp_dir.sh decide it.
 have_trees=1

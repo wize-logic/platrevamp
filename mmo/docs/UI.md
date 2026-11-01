@@ -282,10 +282,9 @@ Five things are deliberately **not** retail's:
   — a click on it opens the engine's party screen, which is the half that
   can act on a monster — so five blank rectangles down the edge of the
   window would be five rectangles that do nothing.
-* **Two buttons are ours, and they name the game's own devices.** The
-  Poketch (K) and, in a working build, the Pokegear (M) sit between Gift
-  Shop and Menu. Neither is a screen this layer draws: the Pokegear asks
-  the guest to open its own, and the Poketch asks for nothing at all — the
+* **One button is ours, and it names the game's own device.** The
+  Poketch (K) sits between Gift Shop and Menu. It is not a screen this
+  layer draws, and it asks the guest for nothing at all — the
   device is already running on the game's lower screen and the button only
   says whether this window draws that screen. 31914 has no equivalent
   because 31914 has no second screen to have an opinion about.
@@ -332,14 +331,6 @@ Three parts of 31914's in-game furniture are not:
 
 Five of retail's entries name a screen the pokeplatinum port already draws
 better than a host copy would: Bag, Trainer, Pokedex, Party and Settings.
-A sixth is ours and HeartGold's: the Pokegear button (M) pushes
-`PLATREVAMP_HUD_SCREEN_POKEGEAR`, and the guest opens HeartGold's device,
-derived from its decompilation onto this engine
-(`mods/platrevamp/src/platrevamp_pokegear*.c`), drawing from the archives the
-`hgss` package carries; without that package the guest refuses and says
-why in its log. A working build's screen: a release is a Sinnoh client and
-builds no Pokegear button (`mmo/Makefile`, `DEV_FEATURES`), the way it opens
-the trainer card outright instead of asking which region's.
 Those push `PLATREVAMP_HUD_CMD_SCREEN` with an `PLATREVAMP_HUD_SCREEN_*`, and
 `mods/platrevamp/src/platrevamp_apps.c` opens the engine's own on the next
 settled field. That file is **not** the start menu: it opens the app and

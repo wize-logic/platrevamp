@@ -98,8 +98,6 @@ listed here so a phase that builds one knows what key a returning player will
 reach for: hotbars 1–9 on `1`–`9`, friends list `V`, bag `B`, trainer `C`,
 monster dex `N`, game menu `D`, FAQ `H`, team `G`, trade link `P`, incubator
 `I`, next/previous `Page Down`/`Page Up`, screenshot `F11`, hide GUI `F12`.
-One key is ours and not retail's: `M` opens the Pokegear, HeartGold's device,
-which 31914 has no screen for.
 
 ## The one setting that was owned twice
 

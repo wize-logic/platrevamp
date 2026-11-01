@@ -102,10 +102,15 @@ int mmo_sdlshim_active(void);
  * draws the result where the viewer draws the game. The frontend asks
  * _ready() once the renderer is up -- the program compiled, the image and
  * sync entry points resolved -- and only then asks the engine to keep, so a
- * device that cannot present this way runs the readback path as before.
- * The viewer hands each kept frame over with _frame() (view_hd3d.h) after
- * uploading the native composite; the shim gives the slot back to the
- * engine with a fence after the swap.
+ * device that cannot present this way runs the readback path as before --
+ * and so does one whose context came up as ES 2, because the combine is
+ * ES 3 (SDL_CreateRenderer asks for 3 first and says in the log what it
+ * got). The viewer hands each kept frame over with _frame() (view_hd3d.h)
+ * after uploading the native composite; a frame whose kept 3D and page are
+ * byte for byte the last one's shows the last combined picture again
+ * instead of combining it twice. The shim gives the slot back to the
+ * engine with a fence after the swap, and with a fence on every other
+ * path too.
  */
 struct view_hd3d_frame;
 int mmo_sdlshim_hd3d_ready(void);

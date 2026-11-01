@@ -21,7 +21,7 @@
  * WHERE THE ROWS ARE SEARCHED FROM, and it is not the top. HeartGold builds a
  * candidate list of a hundred indices in a deliberate order: the first twelve
  * rows of the WORLD table, then all thirty of THIS MAP SECTION's, then the
- * world table's remaining fifty-eight (ov02_0224EF94). So a dozen situations
+ * world table's remaining fifty-eight (FollowMon_SelectInteraction). So a dozen situations
  * beat any local line, a local line beats the rest of the world, and the order
  * is the game's rather than ours.
  *
@@ -60,9 +60,9 @@
  * with the same lifetime -- no save block, no column, no wire.
  *
  * origin: decomp | the whole file -- pokeheartgold overlay 2
- * (Task_FollowMonInteract, ov02_0224EF94, ov02_0224F058, ov02_0224F108,
- * ov02_0224F324..ov02_0224F79C, ov02_0224F880, ov02_0224F8FC, ov02_02250004,
- * ov02_02250504, ov02_02250594, ov02_02250628, ov02_022506D4) plus the five
+ * (Task_FollowMonInteract, FollowMon_SelectInteraction, FollowMon_GetSituation, FollowMonRule_Matches,
+ * FollowMonSituation_SetMonCondition..FollowMonSituation_ConvertType, FollowMonInteraction_LoadScript, FollowMonInteraction_Run, FollowMonInteraction_RunMovement,
+ * FollowMon_ApplyInteractionEffects, FollowMonRule_CheckFriendship, FollowMonRule_CheckMood, FollowMonRule_CheckSpeciesAttr) plus the five
  * tables it reads. The window is this game's own, as the billboard is.
  */
 
@@ -142,7 +142,7 @@
 extern int platrevamp_tick_counts(void); /* platrevamp_boot.c */
 #define TALK_ANIM_FRAME  8
 
-/* The candidate order, and it is HeartGold's own (ov02_0224EF94): the world
+/* The candidate order, and it is HeartGold's own (FollowMon_SelectInteraction): the world
  * table's first twelve rows, then the map section's thirty, then the rest of
  * the world's. `TALK_MAP_ROWS` of them are the map's and the remainder the
  * world's, laid out as one flat index space exactly as the game lays them out
@@ -180,7 +180,7 @@ typedef struct {
     u16 emote_model, emote_seq, emote_tex, emote_count;
     /* The ball the follower goes into and comes out of: also members of
      * fldeff.narc, HeartGold's a/1/0/3 129 (the ball), 104 (the flash) and
-     * 164 (the flash's animation), as ov01_0220329C loads them. */
+     * 164 (the flash's animation), as FollowMonBall_Spawn loads them. */
     u16 ball_model, flash_model, flash_anim;
 } TalkPackage;
 
@@ -372,7 +372,7 @@ int platrevamp_follow_talk_emote_members(struct platrevamp_emote_members *out)
 }
 
 /* ------------------------------------------------------------------ *
- *  The context (ov02_0224F058 and the ten routines it calls)
+ *  The context (FollowMon_GetSituation and the ten routines it calls)
  * ------------------------------------------------------------------ */
 
 /* Byte for byte the buffer HeartGold builds on its own stack, so a condition
@@ -488,7 +488,7 @@ void platrevamp_follow_talk_reset(void)
     platrevamp_emote_forget();
 }
 
-/* ov02_0224F820: a pocket, banded. Both games number their pockets the same
+/* FollowMonSituation_ConvertItemPocket: a pocket, banded. Both games number their pockets the same
  * seven ways, so the band crosses as it is. */
 static u8 pocket_band(u32 pocket)
 {
@@ -504,7 +504,7 @@ static u8 pocket_band(u32 pocket)
     return 8;
 }
 
-/* ov02_0224F79C: a type, banded. The band is not the type id and not an
+/* FollowMonSituation_ConvertType: a type, banded. The band is not the type id and not an
  * ordering of it either -- it is the source game's own grouping, carried. */
 static u8 type_band(u32 type)
 {
@@ -515,7 +515,7 @@ static u8 type_band(u32 type)
     return type < 18 ? band[type] : 0;
 }
 
-/* ov02_02253AC0, the nature grouping, read out of the same overlay. Twenty-five
+/* gNatureGroups, the nature grouping, read out of the same overlay. Twenty-five
  * natures into six groups; which six is the table's business and not ours. */
 static u8 nature_group(u8 nature)
 {
@@ -527,7 +527,7 @@ static u8 nature_group(u8 nature)
     return nature < 25 ? group[nature] : 0;
 }
 
-/* ov02_02250594: a friendship band. */
+/* FollowMonRule_CheckFriendship: a friendship band. */
 static int friendship_in(int band, int friendship)
 {
     switch (band) {
@@ -545,7 +545,7 @@ static int friendship_in(int band, int friendship)
     return 0;
 }
 
-/* ov02_02250628: a mood band, and it is signed on both sides. */
+/* FollowMonRule_CheckMood: a mood band, and it is signed on both sides. */
 static int mood_in(int band, int mood)
 {
     switch (band) {
@@ -563,7 +563,7 @@ static int mood_in(int band, int mood)
     return 0;
 }
 
-/* ov02_022506D4: the per-species category, which is an exact match below 250
+/* FollowMonRule_CheckSpeciesAttr: the per-species category, which is an exact match below 250
  * and one of five bands above it. */
 static int category_in(int want, int have)
 {
@@ -580,7 +580,7 @@ static int category_in(int want, int have)
     return 0;
 }
 
-/* ov02_0224F324: everything the context knows about the Pokemon itself. */
+/* FollowMonSituation_SetMonCondition: everything the context knows about the Pokemon itself. */
 static void ctx_from_mon(Pokemon *mon, TalkCtx *c)
 {
     u32 item = Pokemon_GetValue(mon, MON_DATA_HELD_ITEM, NULL);
@@ -652,7 +652,7 @@ static void ctx_from_mon(Pokemon *mon, TalkCtx *c)
     c->leaves = 0;
 }
 
-/* ov02_0224F4BC: how crowded the tile the player is standing on is. The source
+/* FollowMonSituation_SetNearbyObjects: how crowded the tile the player is standing on is. The source
  * also notes three of its own sprite ids while it walks the table; nothing ever
  * reads those three, so they are set the same way and named for what they are. */
 static void ctx_from_crowd(FieldSystem *fs, TalkCtx *c)
@@ -703,7 +703,7 @@ static void ctx_from_crowd(FieldSystem *fs, TalkCtx *c)
     }
 }
 
-/* ov02_0224F580: how many hidden items this map is still keeping. HeartGold
+/* FollowMonSituation_SetHiddenItems: how many hidden items this map is still keeping. HeartGold
  * counts background events of type 2 whose flag is clear; this game says the
  * same thing with its own script-id band, which is what its own field control
  * asks (`SCRIPT_ID_OFFSET_HIDDEN_ITEMS`). */
@@ -734,7 +734,7 @@ static void ctx_from_hidden(FieldSystem *fs, TalkCtx *c)
     }
 }
 
-/* ov02_0224F5D0. HeartGold asks its own weather enum for exactly two values;
+/* FollowMonSituation_SetWeather. HeartGold asks its own weather enum for exactly two values;
  * this game's enum is not that enum, so the two are named rather than passed
  * through -- a raw enum crossing would have made rain out of a sandstorm. */
 static void ctx_from_weather(FieldSystem *fs, TalkCtx *c)
@@ -752,7 +752,7 @@ static void ctx_from_weather(FieldSystem *fs, TalkCtx *c)
     }
 }
 
-/* ov02_0224F5FC: the tile the FOLLOWER is standing on, not the player's. */
+/* FollowMonSituation_SetTerrain: the tile the FOLLOWER is standing on, not the player's. */
 static void ctx_from_tile(FieldSystem *fs, MapObject *follower, TalkCtx *c)
 {
     u32 behavior = MapObject_GetCurrTileBehavior(follower);
@@ -762,7 +762,7 @@ static void ctx_from_tile(FieldSystem *fs, MapObject *follower, TalkCtx *c)
                 || TileBehavior_IsVeryTallGrass((u8)behavior)) ? 1 : 2;
 }
 
-/* ov02_0224F728: which way the follower is looking, in the source's own order.
+/* FollowMonSituation_SetFacing: which way the follower is looking, in the source's own order.
  * Its four directions are not this game's four, which is the whole reason this
  * is a switch and not an addition. */
 static u8 facing_band(int dir)
@@ -776,7 +776,7 @@ static u8 facing_band(int dir)
     return 0;
 }
 
-/* ov02_0224F76C: the per-species category byte, out of the package. */
+/* FollowMonSituation_SetSpeciesAttr: the per-species category byte, out of the package. */
 static u8 species_category(const TalkPackage *pkg, int species)
 {
     u8 v = 0;
@@ -856,7 +856,7 @@ static void build_ctx(const TalkPackage *pkg, FieldSystem *fs, Pokemon *mon,
 }
 
 /* ------------------------------------------------------------------ *
- *  The condition (ov02_0224F108)
+ *  The condition (FollowMonRule_Matches)
  * ------------------------------------------------------------------ */
 
 /* Every test the source makes, in the source's order, against the source's own
@@ -1000,7 +1000,7 @@ static int cond_pass(const u8 *row, const TalkCtx *c, VarsFlags *flags, int chan
         return 0;
     }
 
-    /* The shiny-leaf test. `ov02_02250738` masks the five leaf bits with a
+    /* The shiny-leaf test. `FollowMonRule_CheckShinyLeaf` masks the five leaf bits with a
      * table and passes when nothing is left; with no leaves here the mask is
      * always empty, so a row that asks about them passes for the same reason
      * a Pokemon with no leaves passes in the source. */
@@ -1021,7 +1021,7 @@ static int cond_pass(const u8 *row, const TalkCtx *c, VarsFlags *flags, int chan
     return 1;
 }
 
-/* ov02_0224EF94: the first row of the hundred whose every test passes, or 0.
+/* FollowMon_SelectInteraction: the first row of the hundred whose every test passes, or 0.
  *
  * The map's thirty rows and the world's seventy are one flat index space --
  * 0..29 the map's, 30..99 the world's -- and the ORDER they are tried in is
@@ -1081,7 +1081,7 @@ static int pick_reaction(const TalkPackage *pkg, FieldSystem *fs,
 }
 
 /* ------------------------------------------------------------------ *
- *  The reaction (ov02_0224F880, ov02_0224F8FC, ov02_02250004)
+ *  The reaction (FollowMonInteraction_LoadScript, FollowMonInteraction_Run, FollowMonInteraction_RunMovement)
  * ------------------------------------------------------------------ */
 
 /* One reaction, unpacked. The tail's four bytes at 44..47 are two reaction ids
@@ -1327,7 +1327,7 @@ static void talk_close_window(Talk *t)
     }
 }
 
-/* ov02_02250504: the mood and the friendship the reaction is worth, both
+/* FollowMon_ApplyInteractionEffects: the mood and the friendship the reaction is worth, both
  * clamped the way the source clamps them. */
 static void talk_finish_deltas(Talk *t)
 {
@@ -1352,7 +1352,7 @@ static void talk_finish_deltas(Talk *t)
     Pokemon_SetValue(t->mon, MON_DATA_FRIENDSHIP, &f);
 }
 
-/* ov02_02250004 with its animation loaded: one frame of the follower's little
+/* FollowMonInteraction_RunMovement with its animation loaded: one frame of the follower's little
  * performance. Returns 1 when the animation is over.
  *
  * The source moves the object by a sub-tile offset, changes its height, turns
@@ -1459,7 +1459,7 @@ static void talk_free(Talk *t)
 }
 
 /* Start a reaction: load it, and set the interpreter back to its first step.
- * ov02_0224F880 does exactly this and nothing else. */
+ * FollowMonInteraction_LoadScript does exactly this and nothing else. */
 static int talk_begin(const TalkPackage *pkg, Talk *t, int id)
 {
     if (!reaction_load(pkg, id, &t->react)) {
@@ -1520,7 +1520,7 @@ static int start_yesno(FieldSystem *fs, Talk *t)
     return t->menu != NULL;
 }
 
-/* The interpreter, ov02_0224F8FC's switch with the source's own sub-states.
+/* The interpreter, FollowMonInteraction_Run's switch with the source's own sub-states.
  * Returns 1 when the whole talk is over. */
 static int talk_run(FieldSystem *fs, Talk *t, const TalkPackage *pkg)
 {
@@ -1627,7 +1627,7 @@ static int talk_run(FieldSystem *fs, Talk *t, const TalkPackage *pkg)
         break;
 
     /* The bubble, and the line waits for it. HeartGold's own emote is a task
-     * the interaction CALLS (`ov01_02203AB4` is a TaskManager_Call), so the
+     * the interaction CALLS (`FieldSystem_ShowEmoteBubble` is a TaskManager_Call), so the
      * parent does not go on until it is over; this is that, on a field task
      * that cannot make a child of one. Ours, numbered past the source's seven
      * because the source had nowhere to wait. */
@@ -1662,7 +1662,7 @@ static BOOL talk_task(FieldTask *task)
         break;
 
     case 1:
-        /* ov02_02250504, then whichever tail the reaction has. */
+        /* FollowMon_ApplyInteractionEffects, then whichever tail the reaction has. */
         talk_finish_deltas(t);
         if (REACT_ASKS(&t->react)) {
             if (!start_yesno(fs, t)) {

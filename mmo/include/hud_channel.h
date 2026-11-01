@@ -224,12 +224,7 @@ extern "C" {
 /* The global trade link. Not an engine app: the guest's own list screen
  * (platrevamp_gtl.c) opens on the next settled field. */
 #define PLATREVAMP_HUD_SCREEN_GTL     7
-/* HeartGold's Pokegear: the device with the map, the radio, the phone and
- * the skins (mods/platrevamp/src/platrevamp_pokegear.c). The window's own button
- * and the M key open it; the guest refuses when no package carries it, and
- * a release builds neither (endpoint.h, platrevamp_dev_features). */
-#define PLATREVAMP_HUD_SCREEN_POKEGEAR 8
-#define PLATREVAMP_HUD_SCREEN_N       9
+#define PLATREVAMP_HUD_SCREEN_N       8
 
 struct platrevamp_hud_chat {
     uint32_t type; /* PLATREVAMP_HUD_CHAT_* */

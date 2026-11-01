@@ -58,6 +58,11 @@
  * without the producer still links: then the readback path stands. */
 extern int pc_gpu3d_gl_keep(int on) __attribute__((weak));
 extern void pc_gpu2d_hd3d_record(int on) __attribute__((weak));
+/* The producer told the app is away (pc_gpu3d_gl.h): an online session keeps
+ * the engine running behind another app, and its 3D layer need not be drawn
+ * for a window nobody can see. Weak for the same reason as keep mode: an
+ * engine without it still links, and draws as it always did. */
+extern void pc_gpu3d_gl_set_background(int on) __attribute__((weak));
 #include "mmo_device.h"      /* the device's own defaults */
 #include "mmo_calibrate.h"   /* what it held last time */
 
@@ -711,11 +716,18 @@ static void engine_env_file(const char *dir)
     }
     LOGI("env: reading %s", path);
     while (fgets(line, sizeof line, f) != NULL) {
-        char *eq, *nl;
+        char *eq;
+        size_t n;
 
-        nl = strchr(line, '\n');
-        if (nl != NULL) {
-            *nl = '\0';
+        /* The line's end, AND a carriage return before it. This file is
+         * written by hand, often on a Windows PC and pushed over a cable,
+         * and a CRLF `PC_HD3D=3` used to set "3\r" -- not a value the
+         * engine's parser accepts, so the session ended at boot. Every other
+         * value carried the same byte. */
+        n = strcspn(line, "\n");
+        line[n] = '\0';
+        if (n > 0 && line[n - 1] == '\r') {
+            line[--n] = '\0';
         }
         if (line[0] == '#' || line[0] == '\0') {
             continue;
@@ -1122,6 +1134,8 @@ static void engine_env(struct android_app *app)
  * so the door) is off. */
 static void engine_go(struct android_app *app)
 {
+    int keep = 0;
+
     if (g_engine_started || main == NULL) {
         return;
     }
@@ -1157,8 +1171,32 @@ static void engine_go(struct android_app *app)
         pc_gpu3d_gl_keep(1);
         pc_gpu2d_hd3d_record(1);
         setenv("PC_GPU3D", "gl", 0);
+        keep = 1;
         LOGI("engine: the 3D layer stays on the GPU (keep mode)");
+    } else {
+        /*
+         * KEEP MODE REFUSED IS NOT LIGHTING REFUSED. The lit program is the
+         * gl producer's alone, and the engine reads an unset PC_GPU3D as the
+         * software rasterizer -- so a display whose combine program did not
+         * compile drew the DS's lighting under every lit row, and nothing
+         * said so. The door states gl for a lit row already
+         * (mmo_frontdoor_apply); this is the same rule for a run with no
+         * door, where the fallback above is `full`. No overwrite, so an
+         * explicit PC_GPU3D=soft still wins, and gl that cannot get a
+         * context says why and stays soft (pc_gpu3d_gl_select). The frames
+         * come back through the readback, which costs a copy a frame that
+         * keep mode saves; the lighting the row asked for is worth it.
+         */
+        const char *lv = getenv("PC_GPU3D_LIGHT");
+
+        if (lv != NULL && lv[0] != '\0' && strcmp(lv, "vanilla") != 0) {
+            setenv("PC_GPU3D", "gl", 0);
+        }
     }
+    LOGI("engine: PC_GPU3D=%s, PC_GPU3D_LIGHT=%s (%s)",
+         getenv("PC_GPU3D") != NULL ? getenv("PC_GPU3D") : "-",
+         getenv("PC_GPU3D_LIGHT") != NULL ? getenv("PC_GPU3D_LIGHT") : "-",
+         keep ? "keep mode asked" : "readback");
     g_engine_started = 1;
     if (pthread_create(&g_engine, NULL, engine_thread, app) != 0) {
         LOGE("engine: pthread_create failed");
@@ -2352,6 +2390,65 @@ static void engine_pause(int on)
     LOGI("engine: %s", on ? "parked while the app is away" : "running again");
 }
 
+/*
+ * WHAT THE SCALER AND THE CALIBRATION MAY LEARN FROM, AND WHEN.
+ *
+ * Away, nothing: a session that keeps running behind another app runs on
+ * the little cores with no window (mmo_calibrate.h says what that once
+ * taught the file). Back, not at once either. The resume arrives before the
+ * window does, the scheduler has to move the game back onto the big cores,
+ * and the first frames after it rebuild the surface -- late for reasons
+ * that are not the scene's, and the scaler judges a try on a two-second
+ * window. So the hold outlives the resume by LEARN_RESUME_NS, released by
+ * the activity's own loop; a pause inside the wait cancels it, and the
+ * calibration then drops the five-second block that straddles the release
+ * as it always has. Five seconds is one pace block and a guess, not a
+ * measurement -- meant to cover the window's return and the move back to
+ * the big cores, and short enough that a real step-down is only delayed.
+ *
+ * Only the activity's thread touches g_learn_at: on_cmd runs on it, and so
+ * does the loop that releases.
+ */
+#define LEARN_RESUME_NS 5000000000ull
+static uint64_t g_learn_at;              /* when to release; 0 for none */
+
+static void learn_hold(void)
+{
+    g_learn_at = 0;
+    mmo_calibrate_pause(1);
+    if (pc_view_hd_hold != NULL) {
+        pc_view_hd_hold(1);
+    }
+}
+
+static void learn_release_after(uint64_t at)
+{
+    g_learn_at = at != 0 ? at : 1;
+}
+
+/* Called from the loop: releases the hold once its time has come, and says
+ * how many milliseconds are left otherwise (-1 for nothing pending), so the
+ * loop's wait can be cut short to meet it. */
+static int learn_tick(void)
+{
+    uint64_t now;
+
+    if (g_learn_at == 0) {
+        return -1;
+    }
+    now = now_ns();
+    if (now < g_learn_at) {
+        return (int)((g_learn_at - now) / 1000000ull) + 1;
+    }
+    g_learn_at = 0;
+    mmo_calibrate_pause(0);
+    if (pc_view_hd_hold != NULL) {
+        pc_view_hd_hold(0);
+    }
+    LOGI("learn: the scaler and the calibration count frames again");
+    return -1;
+}
+
 static void on_cmd(struct android_app *app, int32_t cmd)
 {
     /* Unconditional and NOT behind key_log(): lifecycle commands arrive
@@ -2391,9 +2488,9 @@ static void on_cmd(struct android_app *app, int32_t cmd)
          * background runs on the little cores with no window, and its
          * verdicts taught the file a cap the device never earned. */
         mmo_calibrate_flush();
-        mmo_calibrate_pause(1);
-        if (pc_view_hd_hold != NULL) {
-            pc_view_hd_hold(1);
+        learn_hold();
+        if (pc_gpu3d_gl_set_background != NULL) {
+            pc_gpu3d_gl_set_background(1);
         }
         /* A backgrounded game that keeps playing is a game somebody hears
          * from another app. */
@@ -2405,10 +2502,12 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         engine_pause(1);
         break;
     case APP_CMD_RESUME:
-        mmo_calibrate_pause(0);
-        if (pc_view_hd_hold != NULL) {
-            pc_view_hd_hold(0);
+        /* Drawing again at once; LEARNING again only after a while
+         * (learn_release_after, the loop in android_main). */
+        if (pc_gpu3d_gl_set_background != NULL) {
+            pc_gpu3d_gl_set_background(0);
         }
+        learn_release_after(now_ns() + LEARN_RESUME_NS);
         engine_pause(0);
         if (viewer_on()) {
             mmo_sdlshim_background(0);
@@ -2418,6 +2517,27 @@ static void on_cmd(struct android_app *app, int32_t cmd)
         break;
     case APP_CMD_WINDOW_RESIZED:
     case APP_CMD_CONFIG_CHANGED:
+        /*
+         * A CONTROLLER OR A KEYBOARD ARRIVING IS A CONFIGURATION CHANGE, and
+         * the manifest now keeps the activity through it (configChanges
+         * keyboard|keyboardHidden|navigation): before, a Bluetooth pad
+         * pairing mid-session destroyed the activity, and with it the
+         * session. Kept, it lands here, and there is nothing to rebuild --
+         * the window and its surface are the same ones, and the new
+         * device's keys arrive through the activity's one input queue like
+         * any other -- so this only says what changed, for the log a report
+         * arrives with.
+         * app->config is already the new one (the glue refreshes it first).
+         */
+        if (cmd == APP_CMD_CONFIG_CHANGED && app->config != NULL) {
+            LOGI("config: keyboard %d (keys hidden %d), navigation %d"
+                 " (hidden %d), orientation %d",
+                 AConfiguration_getKeyboard(app->config),
+                 AConfiguration_getKeysHidden(app->config),
+                 AConfiguration_getNavigation(app->config),
+                 AConfiguration_getNavHidden(app->config),
+                 AConfiguration_getOrientation(app->config));
+        }
         if (g_egl.dpy != EGL_NO_DISPLAY) {
             EGLint w = 0, h = 0;
             eglQuerySurface(g_egl.dpy, g_egl.surf, EGL_WIDTH, &w);
@@ -2790,6 +2910,13 @@ void android_main(struct android_app *app)
          */
         int timeout = viewer_on() ? 10000
                       : (g_egl.dpy == EGL_NO_DISPLAY) ? -1 : 0;
+        int learn_ms = learn_tick();
+
+        /* A hold waiting to be released wakes the loop when it is due,
+         * not ten seconds later or never. */
+        if (learn_ms >= 0 && (timeout < 0 || timeout > learn_ms)) {
+            timeout = learn_ms;
+        }
 
         while ((id = ALooper_pollOnce(timeout, NULL, &events,
                                       (void **)&src)) >= 0) {

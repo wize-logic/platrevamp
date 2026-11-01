@@ -49,8 +49,8 @@ void platrevamp_endpoint_forget(char *buf, size_t cap);
 int platrevamp_endpoint_is_pinned(void);
 
 /* 1 in a build from this tree, 0 in a release: whether the screens that are
- * not a Sinnoh release's -- HeartGold's Pokegear, the Johto and Kanto card,
- * Eldritch's boat to Olivine -- are in this program at all. On 0 the window builds
+ * not a Sinnoh release's -- the Johto and Kanto card and Eldritch's boat to
+ * Olivine -- are in this program at all. On 0 the window builds
  * no button for them and the guest refuses their command, and no setting and
  * no environment variable turns them back on: a release is a Sinnoh client,
  * and this is what says so (mmo/Makefile, DEV_FEATURES). */

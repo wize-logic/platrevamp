@@ -315,8 +315,6 @@ extern int platrevamp_import_tick(platrevamp_client *c);
 /* platrevamp_playtime.c: the play-time clock, wound from the host's clock
  * because the port fires no timer for the engine's own counter. */
 extern void platrevamp_playtime_tick(void);
-extern int platrevamp_pokegear_map(int header, int *region, int *wx, int *wy,
-                                int *radio, int *calls, int *enc); /* platrevamp_pokegear.c */
 extern void platrevamp_grade_frame(FieldSystem *fs); /* platrevamp_grade.c */
 
 /* platrevamp_sprite.c: the engine's own sprite-archive answers, dumped for the
@@ -1009,20 +1007,15 @@ static void offline_lobby_taken(void)
  * ask: the sight scan, the script gate, the A press and the select card. */
 #define PLATREVAMP_PORTED_HEADER_FIRST 594
 
-/* The region the save stands in now, for the select card. A ported map is
- * Johto or Kanto by the device's own table (platrevamp_pokegear.c); one the
- * table does not place came over with HeartGold, whose home is Johto. */
+/* The region the save stands in now, for the select card. A ported map came
+ * over with HeartGold, whose home is Johto. */
 static int offline_save_region(SaveData *saveData)
 {
     Location *loc = FieldOverworldState_GetPlayerLocation(
         SaveData_GetFieldOverworldState(saveData));
-    int region = 0;
 
     if (loc == NULL || (int)loc->mapHeaderID < PLATREVAMP_PORTED_HEADER_FIRST)
         return MMO_REGION_SINNOH;
-    if (platrevamp_pokegear_map((int)loc->mapHeaderID, &region, NULL, NULL,
-                             NULL, NULL, NULL))
-        return region == 1 ? MMO_REGION_KANTO : MMO_REGION_JOHTO;
     return MMO_REGION_JOHTO;
 }
 
@@ -2884,8 +2877,8 @@ void platrevamp_player_set_movement(void *playerAvatar, void *mapObj, int moveme
         return;
 
     /* HeartGold's follower does not watch the player: the player's own step
-     * code hands it the action and the tile to step onto (sub_0205D4B4 ->
-     * ov01_02205990). This is that hand-off, once the engine has committed
+     * code hands it the action and the tile to step onto (PlayerAvatar_FootStep ->
+     * FollowMon_QueuePlayerStep). This is that hand-off, once the engine has committed
      * the action (mods/platrevamp/src/platrevamp_follow_move.c). */
     {
         extern void platrevamp_follow_player_moved(FieldSystem *fs, MapObject *player, int action);
@@ -4626,17 +4619,6 @@ static int field_ready_for_peers(FieldSystem *fs)
  * that lands meanwhile (that yank, or any seat) changes the header again and
  * disarms it, because an arrival the server asked for is not reported. */
 static int g_pending_local_warp = -1;
-
-/* A warp this client is about to take on its own, told ahead of the map
- * change: the Pokegear's Fly. The header watcher below only arms on a header
- * CHANGE, and a Fly to the town one is standing in changes nothing but the
- * tile; armed here, the landing is reported the same way once it settles. */
-void platrevamp_boot_expect_local_warp(int header)
-{
-    g_pending_local_warp = header;
-    if (g_have_seat)
-        g_seat.mapHeaderID = (enum MapHeaderID)header;
-}
 
 static void report_local_warp(FieldSystem *fs, int header)
 {

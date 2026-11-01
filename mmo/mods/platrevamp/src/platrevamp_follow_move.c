@@ -4,7 +4,7 @@
  *
  * THE FOLLOWER IS DRIVEN, NOT AUTONOMOUS. Its everyday movement type (0x30,
  * the slot this game calls MOVEMENT_TYPE_FOLLOW_PLAYER) does nothing at all
- * until the player's own step code arms it -- `ov01_02205990` with the action
+ * until the player's own step code arms it -- `FollowMon_QueuePlayerStep` with the action
  * the player was just given and the tile the player is standing on -- and
  * then takes exactly one step to that tile with that action, RUN lowered to
  * WALK_FAST because a Pokemon does not run. A ledge the player jumps is
@@ -15,11 +15,11 @@
  * always exactly under the player when they get off.
  *
  * Every state here is one of the source's, in the source's order, from
- * asm/unk_020658D4.s (the three types and their helpers), with the overlay-1
- * routines the field calls around them (asm/overlay_01_022053EC.s: the arm,
+ * src/map_object_follow.c (the three types and their helpers), with the overlay-1
+ * routines the field calls around them (src/field/field_follow_mon.c: the arm,
  * the placement, the three scene tasks, the script commands) and the sites
- * that call them (src/unk_02055BF0.c, asm/overlay_01_021E90C0.s,
- * src/field_use_item.c, asm/overlay_01_021F1AFC.s, src/scrcmd_c.c).
+ * that call them (src/field_transition_effects.c, src/field/door_transition.c,
+ * src/field_use_item.c, src/field/player_avatar_actions.c, src/scrcmd_c.c).
  *
  * WHERE THIS GAME'S ENGINE DIFFERS AND HOW IT IS HELD:
  *
@@ -31,7 +31,7 @@
  *
  *   the previous This game records an object's previous tile when a step
  *   tile         STARTS (sub_02066824); the source records it when one ENDS
- *                (sub_02060F78). Between steps the source's "previous" is the
+ *                (MapObject_SetPreviousCoordsToCurrent). Between steps the source's "previous" is the
  *                current tile, so the one place that reads it between steps --
  *                the arm -- reads the current tile here. During a step the two
  *                agree, and everything else reads it during a step.
@@ -43,27 +43,27 @@
  *                MapObject_ForceSetHeldMovement does -- so this file is called
  *                every frame, as the source's is.
  *
- * origin: decomp | pokeheartgold asm/unk_020658D4.s (sub_020658D4,
- * sub_02065900/938/968, sub_02065A4C, sub_02065B70, sub_02065BE8, sub_02065C2C,
- * sub_02065C48, sub_02065C90, sub_02065CD0, sub_02065CFC, sub_02065D24,
- * sub_02065D58, sub_02065D78, sub_02065DB4, sub_02065DF4, sub_02065F44,
- * sub_02065FBC, sub_020659CC, sub_020659B8, sub_02066444, sub_020664D8);
- * asm/overlay_01_022053EC.s (ov01_0220542C, ov01_022054E0, ov01_02205604,
- * ov01_02205720, ov01_02205790, ov01_022057C4, ov01_022057D0, ov01_02205990,
- * ov01_02205A60, ov01_02205AEC/B14, ov01_02205CF0, ov01_02205D68/DB4,
- * ov01_02205EE0/F00, ov01_02206028, ov01_0220609C, ov01_02206268);
- * asm/overlay_01_021F8D80.s (ov01_021F8D80, ov01_021F8FC0, ov01_021F9344);
- * asm/overlay_01_02203A18.s (ov01_02203AB4/AD8); asm/overlay_02_02248728.s
- * (ov02_0224E0BC..ov02_0224E2D4); src/scrcmd_c.c (ScrCmd_596..609,
+ * origin: decomp | pokeheartgold src/map_object_follow.c (FollowPlayerMovement_Init,
+ * FollowPlayerMovement_UpdateFollowMon, FollowPlayerMovement_Update, FollowPlayerMovement_UpdateMirror, FollowPlayerState_FollowMonStart, FollowPlayerState_Start, FollowPlayerState_MirrorStart, FollowPlayerState_Moving,
+ * FollowPlayerState_Hop, FollowPlayerState_Wait, FollowPlayerMovement_CheckPlayer, FollowPlayerMovement_RecordPlayer, FollowPlayerMovement_HasPlayerMoved,
+ * FollowPlayerMovement_UpdatePlayerCoords, FollowMon_GetMovement, FollowPlayerMovement_GetPlayerMovement, FollowPlayerMovement_StartFollowMonStep, FollowPlayerMovement_StartStep,
+ * FollowPlayerMovement_StartMirrorStep, FollowPlayerMovement_Reset, FollowPlayerMovement_DisableBallEffect, GetMovementSpeed, FollowMon_SpawnGrassEffects);
+ * src/field/field_follow_mon.c (FollowMon_GetFasterMovement, FollowMon_GetHopHeight, MapObject_GetCoordsBehind,
+ * MapObject_SetPositionNextTo, FollowMon_MoveToPlayer, FollowMon_CheckVisibleFlag, FollowMon_SetNoBallEffect, FollowMon_QueuePlayerStep,
+ * Task_WaitFollowMonMovement, FollowMon_StartHopIntoBall, Task_FollowMonHopIntoBall, FollowMonHopIntoBall_GetSide, FollowMon_StartRecall, Task_FollowMonRecall,
+ * FollowMon_StartHideForFieldMove, Task_FollowMonHideForFieldMove, MapObject_StepTowards, FollowMon_SetFacingDirection, FollowMon_IsNextToPlayer);
+ * src/field/map_object_models.c (FollowMonBillboard_Update, FollowMonBillboard_IsBobFrame, MapObject_IsBillboardAnimPaused);
+ * src/field/field_emote_bubble.c (FieldSystem_ShowEmoteBubble, EmoteBubble_ShowTask); src/field/map_object_swap_positions.c
+ * (MapObjects_SwapPositions..SwapPositions_GetOppositeStep); src/scrcmd_c.c (ScrCmd_FollowMonIsLarge..ScrCmd_FollowMonResetMovement,
  * ScrCmd_FollowMonFacePlayer, ScrCmd_ToggleFollowingPokemonMovement,
  * ScrCmd_WaitFollowingPokemonMovement, ScrCmd_FollowingPokemonMovement,
  * ScrCmd_FollowerPokeIsEventTrigger, ScrCmd_GetFollowPokePartyIndex,
- * ScrCmd_729/730, ScrCmd_SetFollowMonInhibitState, ScrCmd_LockAll);
- * src/unk_02055BF0.c (sub_02055DBC, sub_0205613C, the door enter);
- * src/field_warp_tasks.c (sub_02053CCC); src/field_use_item.c
- * (Task_MountOrDismountBicycle); asm/overlay_01_021E90C0.s (ov01_021E9374,
- * ov01_021E98F0); asm/overlay_01_021F1AFC.s (ov01_021F2118, ov01_021F2628);
- * asm/unk_02056680.s (the fly, dig and stairs arrivals).
+ * ScrCmd_FollowMonIsActive, ScrCmd_FollowMonIsInactiveOrVisible, ScrCmd_SetFollowMonInhibitState, ScrCmd_LockAll);
+ * src/field_transition_effects.c (Task_FieldTransition, FieldTransition_ExitOnWarpStairs, the door enter);
+ * src/field_warp_tasks.c (Task_WarpPanel); src/field_use_item.c
+ * (Task_MountOrDismountBicycle); src/field/door_transition.c (DoorTransition_WalkOutOfDoor,
+ * DoorTransition_WalkIntoSideDoor); src/field/player_avatar_actions.c (Task_Surf, Task_RockClimb);
+ * src/field_transition_tasks.c (the fly, dig and stairs arrivals).
  */
 
 #include <stdio.h>
@@ -109,7 +109,7 @@ void platrevamp_follow_fx_scale(MapObject *obj, fx32 x, fx32 y);
 void platrevamp_follow_fx_palette_save(MapObject *obj, void *buf64);
 void platrevamp_follow_fx_palette_restore(MapObject *obj, const void *buf64);
 /* patches/src/overlay005/ov5_021F2D20.c, ov5_021F37A8.c: the grass rustle
- * at a tile of the caller's choosing, which ov01_021FF0E4 is. */
+ * at a tile of the caller's choosing, which TallGrass_SpawnAt is. */
 void platrevamp_grass_rustle_at(MapObject *obj, int x, int z, int facing);
 void platrevamp_very_tall_grass_rustle_at(MapObject *obj, int x, int z, int facing);
 /* platrevamp_follow.c */
@@ -117,7 +117,7 @@ void platrevamp_follow_set_inhibit(FieldSystem *fs, int on);
 void platrevamp_follow_warp_clears_inhibit(void);
 void platrevamp_follow_save_map(int header);
 
-/* The twelve bytes the source keeps on the object (sub_0205F370(obj, 0xC)),
+/* The twelve bytes the source keeps on the object (MapObject_InitMovementData(obj, 0xC)),
  * laid out as it lays them out. */
 typedef struct {
     u8 state;
@@ -159,7 +159,7 @@ static PlayerAvatar *avatar_of(MapObject *obj)
  *  Small helpers
  * ------------------------------------------------------------------ */
 
-/* ov01_0220542C: the same direction one speed class up. */
+/* FollowMon_GetFasterMovement: the same direction one speed class up. */
 static int speed_up(int dir, int anim)
 {
     static const int slow[4] = { 8, 9, 10, 11 };
@@ -188,7 +188,7 @@ static int speed_up(int dir, int anim)
     return 0;
 }
 
-/* sub_02066444: which speed class a step action is in. */
+/* GetMovementSpeed: which speed class a step action is in. */
 static int anim_class(int anim)
 {
     if (anim >= 12 && anim <= 15) {
@@ -205,19 +205,19 @@ static int anim_class(int anim)
     return 0;
 }
 
-/* sub_020623C8: a far jump, which is what a ledge is. */
+/* IsMovement56To59: a far jump, which is what a ledge is. */
 static int is_far_jump(int anim)
 {
     return anim >= 0x38 && anim <= 0x3B;
 }
 
-/* sub_020623D8. */
+/* GetMovement8ForDirection. */
 static int walk_slow_for(int dir)
 {
     return 8 + (dir & 3);
 }
 
-/* sub_02065D78: the action the arm carried, with a RUN lowered to a
+/* FollowMon_GetMovement: the action the arm carried, with a RUN lowered to a
  * WALK_FAST because the follower has no run cycle. */
 static int armed_anim(void)
 {
@@ -229,7 +229,7 @@ static int armed_anim(void)
     return a;
 }
 
-/* sub_02065DB4: the player object's own current action, lowered the same way. */
+/* FollowPlayerMovement_GetPlayerMovement: the player object's own current action, lowered the same way. */
 static int player_current_anim(MapObject *obj)
 {
     PlayerAvatar *av = avatar_of(obj);
@@ -245,8 +245,8 @@ static int player_current_anim(MapObject *obj)
     return a;
 }
 
-/* ov01_022054E0: the hop arc, by speed class and frame, only while a catch-up
- * step is running. ov01_02209750, three rows of sixteen. */
+/* FollowMon_GetHopHeight: the hop arc, by speed class and frame, only while a catch-up
+ * step is running. gFollowMonHopHeights, three rows of sixteen. */
 static fx32 hop_offset(MapObject *obj)
 {
     static const fx32 arc[3][16] = {
@@ -279,7 +279,7 @@ static fx32 hop_offset(MapObject *obj)
     return arc[cls - 1][frame];
 }
 
-/* ov01_02205604: the tile behind the object, by its facing. */
+/* MapObject_GetCoordsBehind: the tile behind the object, by its facing. */
 static void tile_behind(MapObject *obj, int *x, int *z)
 {
     *x = MapObject_GetX(obj);
@@ -293,7 +293,7 @@ static void tile_behind(MapObject *obj, int *x, int *z)
     }
 }
 
-/* sub_020664D8: the grass rustles where the follower is shown, and a large
+/* FollowMon_SpawnGrassEffects: the grass rustles where the follower is shown, and a large
  * one facing west or east rustles the tile behind it too. */
 static void grass_effects(MapObject *obj)
 {
@@ -341,7 +341,7 @@ static void show_if_waiting(MapObject *obj, FollowMove *d)
     grass_effects(obj);
 }
 
-/* sub_02065CFC / sub_02065CD0: remember the player's tile once. */
+/* FollowPlayerMovement_RecordPlayer / FollowPlayerMovement_CheckPlayer: remember the player's tile once. */
 static void track_start(MapObject *obj, FollowMove *d)
 {
     PlayerAvatar *av = avatar_of(obj);
@@ -366,7 +366,7 @@ static int track(MapObject *obj, FollowMove *d)
     return 1;
 }
 
-/* sub_02065D24 / sub_02065D58. */
+/* FollowPlayerMovement_HasPlayerMoved / FollowPlayerMovement_UpdatePlayerCoords. */
 static int player_moved(MapObject *obj, FollowMove *d)
 {
     PlayerAvatar *av = avatar_of(obj);
@@ -389,7 +389,7 @@ static void record_player(MapObject *obj, FollowMove *d)
  *  The three step routines
  * ------------------------------------------------------------------ */
 
-/* sub_02065DF4: one step toward the tile the player is leaving, with the
+/* FollowPlayerMovement_StartFollowMonStep: one step toward the tile the player is leaving, with the
  * action the arm carried. A ledge is walked to slowly and remembered; the
  * remembered facing is crossed with one-class-faster steps, twice. */
 static int step_driven(MapObject *obj, FollowMove *d)
@@ -444,7 +444,7 @@ static int step_driven(MapObject *obj, FollowMove *d)
     return 1;
 }
 
-/* sub_02065F44: the 0x37 step, toward the player's previous tile with the
+/* FollowPlayerMovement_StartStep: the 0x37 step, toward the player's previous tile with the
  * player object's own action. */
 static int step_polled(MapObject *obj)
 {
@@ -472,7 +472,7 @@ static int step_polled(MapObject *obj)
     return 1;
 }
 
-/* sub_02065FBC: the 0x38 step, the player's action as it is. */
+/* FollowPlayerMovement_StartMirrorStep: the 0x38 step, the player's action as it is. */
 static int step_lockstep(MapObject *obj)
 {
     int anim = player_current_anim(obj);
@@ -484,7 +484,7 @@ static int step_lockstep(MapObject *obj)
     return 1;
 }
 
-/* sub_02065A4C: 0x30, state 0. Waits to be armed. */
+/* FollowPlayerState_FollowMonStart: 0x30, state 0. Waits to be armed. */
 static int st_driven(MapObject *obj, FollowMove *d)
 {
     platrevamp_follow_mon *fm = platrevamp_follow_state();
@@ -521,7 +521,7 @@ static int st_driven(MapObject *obj, FollowMove *d)
     return 0;
 }
 
-/* sub_02065B70: 0x37, state 0. */
+/* FollowPlayerState_Start: 0x37, state 0. */
 static int st_polled(MapObject *obj, FollowMove *d)
 {
     sub_02062D10(obj);
@@ -538,7 +538,7 @@ static int st_polled(MapObject *obj, FollowMove *d)
     return 0;
 }
 
-/* sub_02065BE8: 0x38, state 0. */
+/* FollowPlayerState_MirrorStart: 0x38, state 0. */
 static int st_lockstep(MapObject *obj, FollowMove *d)
 {
     sub_02062D10(obj);
@@ -554,7 +554,7 @@ static int st_lockstep(MapObject *obj, FollowMove *d)
     return 0;
 }
 
-/* sub_02065C2C: state 1, the step runs out. */
+/* FollowPlayerState_Moving: state 1, the step runs out. */
 static int st_stepping(MapObject *obj, FollowMove *d)
 {
     if (sub_020658DC(obj) == TRUE) {
@@ -564,7 +564,7 @@ static int st_stepping(MapObject *obj, FollowMove *d)
     return 0;
 }
 
-/* sub_02065C48: state 2, the catch-up step, taken twice. */
+/* FollowPlayerState_Hop: state 2, the catch-up step, taken twice. */
 static int st_catching_up(MapObject *obj, FollowMove *d)
 {
     if (sub_020658DC(obj) == TRUE) {
@@ -582,7 +582,7 @@ static int st_catching_up(MapObject *obj, FollowMove *d)
     return 0;
 }
 
-/* sub_02065C90: state 3, waiting for the player's own step to end. */
+/* FollowPlayerState_Wait: state 3, waiting for the player's own step to end. */
 static int st_settling(MapObject *obj, FollowMove *d)
 {
     PlayerAvatar *av = avatar_of(obj);
@@ -608,7 +608,7 @@ static const FollowState kDriven[4] = { st_driven, st_stepping, st_catching_up, 
 static const FollowState kPolled[4] = { st_polled, st_stepping, st_catching_up, st_settling };
 static const FollowState kLockstep[4] = { st_lockstep, st_stepping, st_catching_up, st_settling };
 
-/* sub_020658D4: init, shared by the three. */
+/* FollowPlayerMovement_Init: init, shared by the three. */
 static void move_init(MapObject *obj)
 {
     FollowMove *d = sub_02062A54(obj, sizeof(FollowMove));
@@ -619,7 +619,7 @@ static void move_init(MapObject *obj)
     sub_02062D80(obj, 0);
 }
 
-/* sub_02065900 / sub_02065938 / sub_02065968: the step, by type. */
+/* FollowPlayerMovement_UpdateFollowMon / FollowPlayerMovement_Update / FollowPlayerMovement_UpdateMirror: the step, by type. */
 static void move_step(MapObject *obj)
 {
     FollowMove *d = data_of(obj);
@@ -650,7 +650,7 @@ static void move_step(MapObject *obj)
     }
 }
 
-/* sub_02065998: the end, empty. */
+/* FollowPlayerMovement_Delete: the end, empty. */
 static void move_end(MapObject *obj)
 {
     (void)obj;
@@ -668,7 +668,7 @@ void platrevamp_follow_move_bind(MapObject *obj, int type)
     sub_020673B8(obj);
 }
 
-/* sub_0205FC94 on the follower: end, set, bind, init. */
+/* MapObject_ChangeMovement on the follower: end, set, bind, init. */
 void platrevamp_follow_switch_type(FieldSystem *fs, int type)
 {
     MapObject *obj = platrevamp_follow_object(fs);
@@ -681,10 +681,10 @@ void platrevamp_follow_switch_type(FieldSystem *fs, int type)
 }
 
 /* ------------------------------------------------------------------ *
- *  ov01_022053EC.s: the field's handles on the follower
+ *  src/field/field_follow_mon.c: the field's handles on the follower
  * ------------------------------------------------------------------ */
 
-/* ov01_02205990. */
+/* FollowMon_QueuePlayerStep. */
 void platrevamp_follow_arm(FieldSystem *fs, int anim, int x, int z)
 {
     platrevamp_follow_mon *fm = platrevamp_follow_state();
@@ -716,7 +716,7 @@ static void set_pos_from_vec(MapObject *obj, const VecFx32 *v, int dir)
     MapObject_SetStatusFlagOff(obj, MAP_OBJ_STATUS_END_MOVEMENT | MAP_OBJ_STATUS_1);
 }
 
-/* ov01_02205790: on the player's own tile, facing `dir`. */
+/* FollowMon_MoveToPlayer: on the player's own tile, facing `dir`. */
 void platrevamp_follow_place_on_player(FieldSystem *fs, int dir)
 {
     MapObject *obj;
@@ -730,7 +730,7 @@ void platrevamp_follow_place_on_player(FieldSystem *fs, int dir)
     set_pos_from_vec(obj, &v, dir);
 }
 
-/* ov01_022057C4. */
+/* FollowMon_CheckVisibleFlag. */
 int platrevamp_follow_hidden(FieldSystem *fs)
 {
     MapObject *obj = platrevamp_follow_object(fs);
@@ -738,7 +738,7 @@ int platrevamp_follow_hidden(FieldSystem *fs)
     return obj != NULL && MapObject_IsHidden(obj);
 }
 
-/* ov01_022057D0 -> sub_020659B8. */
+/* FollowMon_SetNoBallEffect -> FollowPlayerMovement_DisableBallEffect. */
 void platrevamp_follow_mark_left_behind(FieldSystem *fs)
 {
     MapObject *obj = platrevamp_follow_object(fs);
@@ -748,7 +748,7 @@ void platrevamp_follow_mark_left_behind(FieldSystem *fs)
     }
 }
 
-/* sub_020659CC: the follow put back to its first frame, on its own tile. */
+/* FollowPlayerMovement_Reset: the follow put back to its first frame, on its own tile. */
 void platrevamp_follow_reset_movement(MapObject *obj)
 {
     platrevamp_follow_mon *fm = platrevamp_follow_state();
@@ -768,7 +768,7 @@ void platrevamp_follow_reset_movement(MapObject *obj)
                                   MapObject_GetZ(obj), MapObject_GetFacingDir(obj));
 }
 
-/* ov01_0220609C. */
+/* FollowMon_SetFacingDirection. */
 void platrevamp_follow_face(FieldSystem *fs, int dir)
 {
     if (platrevamp_follow_is_active(fs)) {
@@ -776,7 +776,7 @@ void platrevamp_follow_face(FieldSystem *fs, int dir)
     }
 }
 
-/* ov01_02205720: a tile off the player in `dir`, facing `facing`. */
+/* MapObject_SetPositionNextTo: a tile off the player in `dir`, facing `facing`. */
 static void place_beside_player(MapObject *player, MapObject *obj, int dir, int facing)
 {
     VecFx32 v;
@@ -792,7 +792,7 @@ static void place_beside_player(MapObject *player, MapObject *obj, int dir, int 
     set_pos_from_vec(obj, &v, facing);
 }
 
-/* ov01_02206268: shown and on a tile next to the player. */
+/* FollowMon_IsNextToPlayer: shown and on a tile next to the player. */
 static int adjacent_to_player(FieldSystem *fs)
 {
     MapObject *player, *obj;
@@ -816,7 +816,7 @@ static int adjacent_to_player(FieldSystem *fs)
     return 0;
 }
 
-/* ov01_02206028: one slow step toward the player. */
+/* MapObject_StepTowards: one slow step toward the player. */
 static void step_toward_player(MapObject *player, MapObject *obj)
 {
     int dx = MapObject_GetX(player) - MapObject_GetX(obj);
@@ -837,7 +837,7 @@ static void step_toward_player(MapObject *player, MapObject *obj)
  *  The three scene tasks
  * ------------------------------------------------------------------ */
 
-/* ov01_02205AEC / ov01_02205B14: the follower goes round to the player's
+/* FollowMon_StartHopIntoBall / Task_FollowMonHopIntoBall: the follower goes round to the player's
  * side, faces up, hops toward the counter and is recalled -- the Pokemon
  * Centre's heal, in the common script bank. */
 typedef struct {
@@ -848,7 +848,7 @@ typedef struct {
     int sign;
 } HopEnv;
 
-/* ov01_02205CF0. */
+/* FollowMonHopIntoBall_GetSide. */
 static int hop_route(FieldSystem *fs, HopEnv *env)
 {
     MapObject *player = PlayerAvatar_GetMapObject(fs->playerAvatar);
@@ -953,7 +953,7 @@ static void hop_start(FieldSystem *fs)
     FieldTask_InitCall(fs->task, hop_task, env);
 }
 
-/* ov01_02205D68 / ov01_02205DB4: back into the ball, with the white flash.
+/* FollowMon_StartRecall / Task_FollowMonRecall: back into the ball, with the white flash.
  * 1 when a task was started, 0 when the follower was already put away. */
 typedef struct {
     int wait;
@@ -1021,7 +1021,7 @@ static int recall_start(FieldSystem *fs, FieldTask *task)
     return 1;
 }
 
-/* ov01_02205EE0 / ov01_02205F00: the follower comes to the player, looks
+/* FollowMon_StartHideForFieldMove / Task_FollowMonHideForFieldMove: the follower comes to the player, looks
  * where they look, hops and is recalled with the flash -- before a surf. */
 static BOOL ride_task(FieldTask *task)
 {
@@ -1089,7 +1089,7 @@ static void ride_start(FieldTask *task)
     FieldTask_InitCall(task, ride_task, env);
 }
 
-/* ov02_0224E0BC / ov02_0224E0EC (ScrCmd_598): the player and the follower
+/* MapObjects_SwapPositions / Task_SwapMapObjectPositions (SwapPlayerAndFollowMonPositions): the player and the follower
  * change places and turn to face each other. */
 typedef struct {
     int state;
@@ -1098,7 +1098,7 @@ typedef struct {
     int ax, az, afacing, bx, bz;
 } SwapEnv;
 
-/* ov02_0224E224 / ov02_0224E2D4 / ov02_0224E2A0 / ov02_0224E26C. */
+/* SwapPositions_GetStepTowards / SwapPositions_GetOppositeStep / SwapPositions_GetTurnAroundMovement / SwapPositions_GetFaceMovement. */
 static int step_between(int ax, int az, int bx, int bz)
 {
     if (ax == bx) {
@@ -1198,7 +1198,7 @@ static BOOL swap_task(FieldTask *task)
     return FALSE;
 }
 
-/* ov01_02203AB4 / ov01_02203AD8 (ScrCmd_597): bubble 0 over the follower,
+/* FieldSystem_ShowEmoteBubble / EmoteBubble_ShowTask (FollowMonShowEmoteBubble): bubble 0 over the follower,
  * waited for. */
 static BOOL emote_task(FieldTask *task)
 {
@@ -1249,14 +1249,14 @@ int platrevamp_follow_take_movement_type(MapObject *obj, int type);
 int platrevamp_follow_lock_all_take(FieldSystem *fs, MapObject *obj);
 BOOL platrevamp_follow_lock_all_wait(ScriptContext *ctx);
 
-/* ScrCmd_599. */
+/* FollowMonHopIntoBall. */
 BOOL platrevamp_scrcmd_follow_599(ScriptContext *ctx)
 {
     hop_start(ctx->fieldSystem);
     return TRUE;
 }
 
-/* ScrCmd_600. */
+/* FollowMonRecall. */
 BOOL platrevamp_scrcmd_follow_600(ScriptContext *ctx)
 {
     return recall_start(ctx->fieldSystem, ctx->fieldSystem->task) ? TRUE : FALSE;
@@ -1335,7 +1335,7 @@ BOOL platrevamp_scrcmd_follow_604(ScriptContext *ctx)
     return TRUE;
 }
 
-/* ScrCmd_605. */
+/* FollowMonSetPositionNextToPlayer. */
 BOOL platrevamp_scrcmd_follow_605(ScriptContext *ctx)
 {
     u8 dir = ScriptContext_ReadByte(ctx);
@@ -1349,7 +1349,7 @@ BOOL platrevamp_scrcmd_follow_605(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_606. */
+/* FollowMonReleaseNextToPlayer. */
 BOOL platrevamp_scrcmd_follow_606(ScriptContext *ctx)
 {
     FieldSystem *fs = ctx->fieldSystem;
@@ -1364,7 +1364,7 @@ BOOL platrevamp_scrcmd_follow_606(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_607. */
+/* FollowMonMoveToPlayer. */
 BOOL platrevamp_scrcmd_follow_607(ScriptContext *ctx)
 {
     FieldSystem *fs = ctx->fieldSystem;
@@ -1377,7 +1377,7 @@ BOOL platrevamp_scrcmd_follow_607(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_608. */
+/* FollowMonSpawnReleaseBall. */
 BOOL platrevamp_scrcmd_follow_608(ScriptContext *ctx)
 {
     if (platrevamp_follow_is_active(ctx->fieldSystem)) {
@@ -1386,7 +1386,7 @@ BOOL platrevamp_scrcmd_follow_608(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_609. */
+/* FollowMonResetMovement. */
 BOOL platrevamp_scrcmd_follow_609(ScriptContext *ctx)
 {
     if (platrevamp_follow_is_active(ctx->fieldSystem)) {
@@ -1395,7 +1395,7 @@ BOOL platrevamp_scrcmd_follow_609(ScriptContext *ctx)
     return TRUE;
 }
 
-/* ScrCmd_729. */
+/* FollowMonIsActive. */
 BOOL platrevamp_scrcmd_follow_729(ScriptContext *ctx)
 {
     u16 *dest = ScriptContext_GetVarPointer(ctx);
@@ -1404,7 +1404,7 @@ BOOL platrevamp_scrcmd_follow_729(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_730. */
+/* FollowMonIsInactiveOrVisible. */
 BOOL platrevamp_scrcmd_follow_730(ScriptContext *ctx)
 {
     u16 *dest = ScriptContext_GetVarPointer(ctx);
@@ -1424,7 +1424,7 @@ BOOL platrevamp_scrcmd_follow_783(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_596: whether the follower is one of the large ones. */
+/* FollowMonIsLarge: whether the follower is one of the large ones. */
 BOOL platrevamp_scrcmd_follow_596(ScriptContext *ctx)
 {
     u16 *dest = ScriptContext_GetVarPointer(ctx);
@@ -1434,7 +1434,7 @@ BOOL platrevamp_scrcmd_follow_596(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_597. */
+/* FollowMonShowEmoteBubble. */
 BOOL platrevamp_scrcmd_follow_597(ScriptContext *ctx)
 {
     void **env = Heap_AllocAtEnd(HEAP_ID_FIELD1, sizeof(void *));
@@ -1444,7 +1444,7 @@ BOOL platrevamp_scrcmd_follow_597(ScriptContext *ctx)
     return TRUE;
 }
 
-/* ScrCmd_598. */
+/* SwapPlayerAndFollowMonPositions. */
 BOOL platrevamp_scrcmd_follow_598(ScriptContext *ctx)
 {
     u16 mode = ScriptContext_ReadHalfWord(ctx);
@@ -1505,7 +1505,7 @@ BOOL platrevamp_scrcmd_follow_727(ScriptContext *ctx)
     return FALSE;
 }
 
-/* ScrCmd_SetMovementType on the follower (the source's `ScrCmd_109 253, N`):
+/* ScrCmd_SetMovementType on the follower (the source's `ChangeObjectMovement 253, N`):
  * the engine's own switch would bind this game's type N, which is another
  * thing entirely; the follower's is the mode switch. 1 when taken. */
 int platrevamp_follow_take_movement_type(MapObject *obj, int type)
@@ -1552,13 +1552,13 @@ BOOL platrevamp_follow_lock_all_wait(ScriptContext *ctx)
  *  The field around it: steps, doors, warps, the bike, the water
  * ------------------------------------------------------------------ */
 
-/* sub_0205D4B4 / sub_0205D2D0: every action the player commits arms the
+/* PlayerAvatar_FootStep / PlayerAvatar_SlideInDirection: every action the player commits arms the
  * follower with that action and the tile they stand on, except a turn in
  * place and anything committed while surfing. The tile is the current one,
  * which is the source's "previous" between steps.
  *
- * A walk into a wall on foot does not arm it either: sub_0205D4B4 sets its
- * collided flag ([sp+4]) on that path and skips ov01_02205990. This game
+ * A walk into a wall on foot does not arm it either: PlayerAvatar_FootStep sets its
+ * collided flag ([sp+4]) on that path and skips FollowMon_QueuePlayerStep. This game
  * plays the bump as a WALK_ON_SPOT action (and its hops as JUMP_ON_SPOT),
  * so an action that never leaves the tile is held back here. Armed, the
  * follower played its own slow step on the spot per bump, fell behind in
@@ -1590,7 +1590,7 @@ void platrevamp_follow_player_moved(FieldSystem *fs, MapObject *player, int acti
     platrevamp_follow_arm(fs, action, MapObject_GetX(player), MapObject_GetZ(player));
 }
 
-/* The door's own step in (ov01_021E926A): the follower is sent after the
+/* The door's own step in (DoorTransition_WalkIntoDoor): the follower is sent after the
  * player with the same action, if it is out. */
 void platrevamp_follow_door_step(FieldSystem *fs, int action);
 
@@ -1605,7 +1605,7 @@ void platrevamp_follow_door_step(FieldSystem *fs, int action)
     platrevamp_follow_arm(fs, action, MapObject_GetX(player), MapObject_GetZ(player));
 }
 
-/* The escalator's step in (ov01_021E9A00): the same, out or not. */
+/* The escalator's step in (DoorTransition_WalkIntoSideDoor): the same, out or not. */
 void platrevamp_follow_escalator_step(FieldSystem *fs, int action);
 
 void platrevamp_follow_escalator_step(FieldSystem *fs, int action)
@@ -1619,8 +1619,8 @@ void platrevamp_follow_escalator_step(FieldSystem *fs, int action)
     platrevamp_follow_arm(fs, action, MapObject_GetX(player), MapObject_GetZ(player));
 }
 
-/* A step out of a door, off stairs or an escalator done (ov01_021E952E,
- * _02056760, _021E988E): the follower is put under the player, facing as
+/* A step out of a door, off stairs or an escalator done (DoorTransition_WalkOutOfDoor,
+ * FieldTransition_EnterFromWarpStairs, DoorTransition_WalkOutOfSideDoor): the follower is put under the player, facing as
  * given, and left hidden to emerge on their first step. */
 void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
 
@@ -1652,7 +1652,7 @@ void platrevamp_follow_arrived_by_air(FieldSystem *fs, int dir)
     platrevamp_follow_hide(obj, 1);
 }
 
-/* THE WARP DRIVER (sub_02055DBC cases 0-2 and 7; sub_02053CCC cases 0 and 5).
+/* THE WARP DRIVER (Task_FieldTransition cases 0-2 and 7; Task_WarpPanel cases 0 and 5).
  *
  * Before the map is left: a follower that is out and may not follow into
  * the destination is recalled into its ball first, and the leaving waits for
@@ -1781,7 +1781,7 @@ void platrevamp_follow_mounted(FieldSystem *fs, void *task)
     }
 }
 
-/* THE WATER (ov01_021F2118). After the cut-in and before the mount, a
+/* THE WATER (Task_Surf). After the cut-in and before the mount, a
  * follower that is out comes to the player and hops into its ball; one
  * already put away is placed under them. After the mount it is under the
  * player in lockstep. 1 when a task was queued and the caller should let it
@@ -1819,7 +1819,7 @@ void platrevamp_follow_ride_mounted(FieldSystem *fs, int dir)
     platrevamp_follow_switch_type(fs, FOLLOW_TYPE_LOCKSTEP);
 }
 
-/* The water's end (ov01_021F2628's last act): once the player's step onto
+/* The water's end (Task_RockClimb's last act): once the player's step onto
  * land is over, the follower is under them, hidden and waiting, facing
  * south, on the driven type. The state change comes before that step is
  * committed here, so it is noted and finished when the step lands. */
@@ -1875,11 +1875,11 @@ void platrevamp_follow_move_tick(FieldSystem *fs)
  *  The draw: the hop and the dip
  * ------------------------------------------------------------------ */
 
-/* ov01_021F8D80's two additions to the follower's own height, in units:
- * the hop arc while a catch-up step runs, and ov01_021F8FC0's two-unit dip
+/* FollowMonBillboard_Update's two additions to the follower's own height, in units:
+ * the hop arc while a catch-up step runs, and FollowMonBillboard_IsBobFrame's two-unit dip
  * on the frames of the walk cycle where a foot is down, taken from the
  * sprite's own frame counter. The dip is off while the follower is paused
- * or under a held movement (ov01_021F9344 and flag 4). */
+ * or under a held movement (MapObject_IsBillboardAnimPaused and flag 4). */
 fx32 platrevamp_follow_draw_offset(MapObject *obj, fx32 frame_num, int walking);
 
 fx32 platrevamp_follow_draw_offset(MapObject *obj, fx32 frame_num, int walking)

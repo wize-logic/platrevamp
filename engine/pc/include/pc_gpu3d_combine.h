@@ -33,7 +33,12 @@
  *                       in 1/128ths, plus 2048, in bits 16-27
  *                       (pc_gpu2d_present_word)
  *   u_pw    uint        the page's columns (256, or wider with margins)
- *   u_rs    uint        the grid scale (RW / pw)
+ *   u_rs    uint        the grid scale (RW / pw) -- a fallback only: the
+ *                       shader takes the scale from the kept texture's own
+ *                       height (RH is 192 x the scale, exactly), because a
+ *                       presenter that pairs a page with a frame of the
+ *                       other grid while the grid moves would otherwise
+ *                       divide one grid's width by the other page's
  *
  * The fragment's native position comes in as v_uv over the page (0..1 on
  * both axes); the grid position is v_uv times (RW, RH). A wide page's
@@ -56,6 +61,10 @@ static const char pc_gpu3d_combine_fs[] =
     "precision highp float;\n"
     "precision highp int;\n"
     "precision highp usampler2D;\n"
+    /* u_pix and u_tex are decoded with t * 255.0: a mediump sampler (the
+     * GLSL ES default a driver may take) returns fewer bits than that
+     * arithmetic needs to land on the byte. */
+    "precision highp sampler2D;\n"
     "in vec2 v_uv;\n"
     "out vec4 o_col;\n"
     "uniform sampler2D u_pix;\n"
@@ -201,10 +210,10 @@ static const char pc_gpu3d_combine_fs[] =
     "  return vec4(float(r), float(g), float(b), 255.0) / 255.0;\n"
     "}\n"
     /* The kept texel as the rasterizer's word: six bits of colour, five of alpha, the scroll applied. */
-    "uint texel3d(ivec2 g, ivec2 grid, uint ny) {\n"
+    "uint texel3d(ivec2 g, ivec2 grid, uint ny, uint rs) {\n"
     "  uint ofs = texelFetch(u_ofs, ivec2(int(ny), 0), 0).r & 0x1FFu;\n"
     "  int sh = (ofs & 0x100u) != 0u ? int(ofs) - 512 : int(ofs);\n"
-    "  int sx = g.x + sh * int(u_rs);\n"
+    "  int sx = g.x + sh * int(rs);\n"
     "  if (sx < 0 || sx >= grid.x) return 0u;\n"
     "  vec4 t = texelFetch(u_tex, ivec2(sx, g.y), 0);\n"
     "  uvec4 b = uvec4(t * 255.0 + 0.5);\n"
@@ -217,10 +226,12 @@ static const char pc_gpu3d_combine_fs[] =
     "  ivec2 grid = textureSize(u_tex, 0);\n"
     "  ivec2 g = ivec2(v_uv * vec2(grid));\n"
     "  g = clamp(g, ivec2(0), grid - 1);\n"
-    "  uint nx = uint(g.x) / u_rs, ny = uint(g.y) / u_rs;\n"
+    "  uint rs = uint(grid.y) / 192u;\n"
+    "  if (rs == 0u) rs = max(u_rs, 1u);\n"
+    "  uint nx = uint(g.x) / rs, ny = uint(g.y) / rs;\n"
     "  uint margin = (u_pw - 256u) / 2u;\n"
     "  if (nx < margin || nx >= margin + 256u) {\n"
-    "    uint raw = texel3d(g, grid, ny);\n"
+    "    uint raw = texel3d(g, grid, ny, rs);\n"
     "    o_col = (raw >> 24) != 0u ? present(raw) : vec4(0.0, 0.0, 0.0, 1.0);\n"
     "    return;\n"
     "  }\n"
@@ -236,7 +247,7 @@ static const char pc_gpu3d_combine_fs[] =
     "  uint u2 = b2.r | (b2.g << 8) | (b2.b << 16) | (b2.a << 24);\n"
     "  uvec4 bl = texelFetch(u_bl, ivec2(int(ny), 0), 0);\n"
     "  uint win = (st & 2u) != 0u ? 0x20u : 0u;\n"
-    "  uint raw = texel3d(g, grid, ny);\n"
+    "  uint raw = texel3d(g, grid, ny, rs);\n"
     "  uint val1, val2;\n"
     "  if ((raw >> 24) != 0u) { val1 = raw | 0x40000000u; val2 = u1; }\n"
     "  else { val1 = u1; val2 = u2; }\n"

@@ -63,7 +63,7 @@ this game draws two, so the pictures cross as well: HeartGold's one emote MODEL
 and its fourteen two-frame textures, appended to this game's own field-effect
 archive. What does NOT cross is the motion, because both games already have it
 and it is the same motion -- rise on an initial velocity of six with a gravity
-of two, hold thirty frames, gone (`ov01_02203CB8` and `ov5_021F5F24` are step
+of two, hold thirty frames, gone (`EmoteBubbleEffect_Update` and `ov5_021F5F24` are step
 for step the same routine, with the same sound on the same frame). So this game
 plays its own emote and only the sheet is HeartGold's.
 
@@ -142,8 +142,8 @@ SRC_TALK_MSG = "a/0/2/7"       # the message archive; member 265 is the follower
 HG_TALK_MSG_BANK = 265
 
 # THE EMOTE, and every one of these numbers is read out of the game rather than
-# guessed. `ov01_02203B28` loads the emote renderer's model, and
-# `ov01_02209544` is its fourteen (texture slot, sequence member) pairs -- the
+# guessed. `EmoteBubble_LoadGfx` loads the emote renderer's model, and
+# `sEmoteBubbleFiles` is its fourteen (texture slot, sequence member) pairs -- the
 # textures at members 2..15 and one sequence each at 150..163. The sequences
 # are all identical (four steps, textures 0,1,0,1, one palette), so ONE crosses
 # and not fourteen; this game's own member 170 is a different sequence
@@ -156,7 +156,7 @@ HG_EMOTE_COUNT = 14
 HG_EMOTE_TEXTURES_PER = 2      # every bubble is a two-frame flicker
 
 # THE BALL the follower is recalled into and comes out of, read out of the
-# effect that draws it (`ov01_0220329C`, asm/overlay_01_022031C0.s): the ball
+# effect that draws it (`FollowMonBall_Spawn`, src/field/field_follow_mon_ball.c): the ball
 # is member 129 (a BMD0), the flash member 104 (a BMD0) and the flash's
 # animation member 164 (a BTA0). They go in the same archive as the bubble,
 # right after its fourteen sheets.
@@ -546,7 +546,7 @@ def talk_sources(image, msg_banks) -> tuple[list, list, list, list, bytes, int]:
                     " cartridge holds %d" % (i + 1, follow, len(react)))
 
     # An animation ends at a 0xFF frame OR at the tenth, and both happen: the
-    # interpreter checks the index BEFORE the terminator (ov02_0224FFD8), and
+    # interpreter checks the index BEFORE the terminator (FollowMonMovement_HasNextStep), and
     # member 34 is exactly the case that would have been refused for filling
     # all ten. What is worth refusing is a facing byte the object cannot be
     # set to, since that one is written straight onto the map object.

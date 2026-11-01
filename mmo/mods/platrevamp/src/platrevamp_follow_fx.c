@@ -1,10 +1,10 @@
 /*
  * platrevamp_follow_fx.c -- the ball a follower comes out of and goes back into.
  *
- * HeartGold's field-effect renderer 0x11 (asm/overlay_01_022031C0.s): two
+ * HeartGold's field-effect renderer 0x11 (src/field/field_follow_mon_ball.c): two
  * models out of its field-effect archive -- the Poke Ball (a/1/0/3 member
  * 129) and the flash that opens it (member 104, with its texture animation,
- * member 164) -- and one task in four flavours (ov01_0220329C):
+ * member 164) -- and one task in four flavours (FollowMonBall_Spawn):
  *
  *   0  OUT      two frames, then the follower is shown and the flash plays
  *   1  IN       the follower's palette turned white, four frames shrinking by
@@ -29,12 +29,12 @@
  * game's renderer table is sized to its own count; they die with the field
  * heap, as the source's do.
  *
- * origin: decomp | pokeheartgold asm/overlay_01_022031C0.s: ov01_022031C0,
- * ov01_022031F8 (the two models and the animation), ov01_0220329C (the four
- * flavours' tables ov01_022094C8/DC/F0/504), ov01_0220335C, ov01_022033E4,
- * ov01_022034B8, ov01_022034F8, ov01_022035A4, ov01_022035DC, ov01_02203654,
- * ov01_022037E8, ov01_02203820, ov01_02203890, ov01_022039BC, ov01_022039E0
- * and the constants ov01_022094B0/BC, ov01_02209B18 (the white).
+ * origin: decomp | pokeheartgold src/field/field_follow_mon_ball.c: FollowMonBall_New,
+ * FollowMonBall_LoadModels (the two models and the animation), FollowMonBall_Spawn (the four
+ * flavours' tables sFollowMonBallRecallTemplate/DC/F0/504), FollowMonBallEffect_InitBurst, FollowMonBallEffect_UpdateRelease,
+ * FollowMonBallEffect_DrawRelease, FollowMonBallEffect_UpdateBurst, FollowMonBallEffect_DrawBurst, FollowMonBallEffect_InitRecallWhite, FollowMonBallEffect_UpdateRecallWhite,
+ * FollowMonBallEffect_DrawBall, FollowMonBallEffect_InitRecall, FollowMonBallEffect_UpdateRecall, FollowMonBall_GetPullCoordinate, FollowMonBall_GetPullStep
+ * and the constants sFollowMonBallRecallScale/BC, sFollowMonWhitePalette (the white).
  */
 
 #include <stdio.h>
@@ -63,7 +63,7 @@ int platrevamp_follow_talk_ball_members(int *ball, int *flash, int *flash_anim);
 Billboard *platrevamp_map_object_billboard(MapObject *obj);
 
 /* ---------------------------------------------------------------- *
- *  The renderer's resources (ov01_022031F8 / ov01_02203270)
+ *  The renderer's resources (FollowMonBall_LoadModels / FollowMonBall_FreeModels)
  * ---------------------------------------------------------------- */
 
 typedef struct {
@@ -114,7 +114,7 @@ void platrevamp_follow_fx_forget(void)
  *  The follower's billboard: scale and palette
  * ---------------------------------------------------------------- */
 
-/* sub_02023E78 on the source's sprite: x and y, z untouched. */
+/* BillboardObject_SetScale on the source's sprite: x and y, z untouched. */
 void platrevamp_follow_fx_scale(MapObject *obj, fx32 x, fx32 y)
 {
     Billboard *bb = obj != NULL ? platrevamp_map_object_billboard(obj) : NULL;
@@ -136,7 +136,7 @@ static u32 palette_bytes(Billboard *bb)
     return n > 64 ? 64 : n;
 }
 
-/* ov01_02205DB4 state 2: the palette as the texture holds it, so the white
+/* Task_FollowMonRecall state 2: the palette as the texture holds it, so the white
  * can be undone. */
 void platrevamp_follow_fx_palette_save(MapObject *obj, void *buf64)
 {
@@ -164,7 +164,7 @@ void platrevamp_follow_fx_palette_restore(MapObject *obj, const void *buf64)
                          (void *)buf64, palette_bytes(bb));
 }
 
-/* ov01_02209B18: sixty-four bytes of 0xFF, which is white in every slot. */
+/* sFollowMonWhitePalette: sixty-four bytes of 0xFF, which is white in every slot. */
 static u8 s_white[64];
 
 static void palette_white(MapObject *obj)
@@ -180,7 +180,7 @@ static void palette_white(MapObject *obj)
 }
 
 /* ---------------------------------------------------------------- *
- *  The task (ov01_0220329C and its four tables)
+ *  The task (FollowMonBall_Spawn and its four tables)
  * ---------------------------------------------------------------- */
 
 typedef struct {
@@ -208,7 +208,7 @@ typedef struct {
     BallResources *res;
 } BallUser;
 
-/* ov01_022039BC / ov01_022039E0: which coordinate a large one slides along
+/* FollowMonBall_GetPullCoordinate / FollowMonBall_GetPullStep: which coordinate a large one slides along
  * and by how much a frame, in quarter units. */
 static void slide_setup(BallCtx *c)
 {
@@ -242,7 +242,7 @@ static void slide_step(BallCtx *c)
     MapObject_SetPos(c->obj, &c->opos);
 }
 
-/* The 1/n shrink of ov01_02203654 and ov01_02203890. */
+/* The 1/n shrink of FollowMonBallEffect_UpdateRecallWhite and FollowMonBallEffect_UpdateRecall. */
 static void shrink_step(BallCtx *c)
 {
     fx32 s = FX32_ONE / (c->n > 0 ? c->n : 1);
@@ -255,7 +255,7 @@ static int still_there(BallCtx *c)
     return sub_020627B4(c->obj, c->gfx, c->local_id, (enum MapHeaderID)c->header) != 0;
 }
 
-/* sub_0206121C: the terrain's own height under the effect, once it answers. */
+/* FieldSystem_SnapToTerrainHeight: the terrain's own height under the effect, once it answers. */
 static void settle_height(OverworldAnimManager *mgr, BallCtx *c)
 {
     FieldSystem *fs = MapObject_FieldSystem(c->obj);
@@ -300,7 +300,7 @@ static void ball_exit(OverworldAnimManager *mgr, void *ctxv)
     (void)ctxv;
 }
 
-/* ov01_022033E4 (OUT). */
+/* FollowMonBallEffect_UpdateRelease (OUT). */
 static void tick_out(OverworldAnimManager *mgr, BallCtx *c)
 {
     switch (c->state) {
@@ -330,7 +330,7 @@ static void tick_out(OverworldAnimManager *mgr, BallCtx *c)
     }
 }
 
-/* ov01_02203654 (IN). */
+/* FollowMonBallEffect_UpdateRecallWhite (IN). */
 static void tick_in(OverworldAnimManager *mgr, BallCtx *c)
 {
     switch (c->state) {
@@ -366,7 +366,7 @@ static void tick_in(OverworldAnimManager *mgr, BallCtx *c)
     }
 }
 
-/* ov01_022034F8 (FLASH). */
+/* FollowMonBallEffect_UpdateBurst (FLASH). */
 static void tick_flash(OverworldAnimManager *mgr, BallCtx *c)
 {
     switch (c->state) {
@@ -387,7 +387,7 @@ static void tick_flash(OverworldAnimManager *mgr, BallCtx *c)
     }
 }
 
-/* ov01_02203890 (IN, QUIET). */
+/* FollowMonBallEffect_UpdateRecall (IN, QUIET). */
 static void tick_in_quiet(OverworldAnimManager *mgr, BallCtx *c)
 {
     switch (c->state) {
@@ -467,7 +467,7 @@ static const OverworldAnimManagerFuncs kBallFuncs = {
     ball_render,
 };
 
-/* ov01_0220329C. The effect sits six units above the follower's own
+/* FollowMonBall_Spawn. The effect sits six units above the follower's own
  * position, drawn two priorities behind it. NULL when nothing could be
  * drawn, and then the caller's own hide or show is all that happens. */
 void *platrevamp_follow_fx_ball(MapObject *obj, int kind)
@@ -505,7 +505,7 @@ void *platrevamp_follow_fx_ball(MapObject *obj, int kind)
     return FieldEffectManager_InitAnimManager(mgr, &kBallFuncs, &pos, kind, &u, prio);
 }
 
-/* sub_02068CCC: whether a started effect is still running. */
+/* FieldEffect_IsActive: whether a started effect is still running. */
 int platrevamp_follow_fx_running(void *anim)
 {
     return anim != NULL && OverworldAnimManager_IsActive((OverworldAnimManager *)anim);

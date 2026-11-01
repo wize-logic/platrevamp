@@ -264,7 +264,7 @@ APPGLUE  := $(NDK)/sources/android/native_app_glue
 APPOBJ   := $(BUILD)/android
 APPOBJS  := $(APPOBJ)/mmo_android_main.o $(APPOBJ)/android_native_app_glue.o \
             $(APPOBJ)/mmo_device.o $(APPOBJ)/mmo_device_rules.o \
-            $(APPOBJ)/mmo_calibrate.o
+            $(APPOBJ)/mmo_calibrate.o $(APPOBJ)/mmo_env.o
 #
 # -MMD -MP, FOR THE REASON THE ELF MAKEFILE GIVES AND THIS FILE USED NOT TO.
 # Without them a header edit rebuilds only the .c files that changed, and the
@@ -471,11 +471,16 @@ EXTRA_FUSED_OBJS := $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) \
 FUSED_NAME := libpokeplatinum.so
 # --wrap=exit: every exit() in the library runs this library's own exit
 # handlers and no other's (__wrap_exit, android/src/mmo_android_main.c).
+# --wrap=setenv, unsetenv, putenv: every write to the environment from this
+# library takes one lock and never frees an array or a string another thread
+# may be reading through getenv -- the desktop one program's rule
+# (launcher/onebin.c), reached by the link here because a definition in a
+# dlopen()ed library would lose the lookup to bionic's (android/src/mmo_env.c).
 # --build-id: how a profile finds this library's symbols (dev.sh hot hands
 # simpleperf the unstripped copy by build id, since the APK maps a stripped one
 # straight out of the archive) and how a tombstone's frames are matched to the
 # right build. sha1 of the contents, so a rebuild of the same tree is the same.
-FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN) -Wl,--wrap=exit -Wl,--build-id=sha1'
+FUSEDVARS += EXTRA_LDLIBS='-lEGL -lGLESv2 -laaudio $(PAGEALIGN) -Wl,--wrap=exit -Wl,--wrap=setenv -Wl,--wrap=unsetenv -Wl,--wrap=putenv -Wl,--build-id=sha1'
 # THE ONLY SYMBOL THE PLATFORM LOOKS UP IN THIS LIBRARY. NativeActivity
 # dlsyms it and calls it; everything else in here talks to everything else
 # in here, inside one link, and must stay invisible -- an exported name is a

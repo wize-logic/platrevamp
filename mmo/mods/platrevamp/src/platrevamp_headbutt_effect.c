@@ -3,12 +3,12 @@
  *
  * This game has three obstacle animations (StartDestroyObstacleAnimation: the
  * cut tree, the rock, the other rock) and no Headbutt. HeartGold's tree is the
- * fourth kind of the same routine on its side (ScrCmd_560 kind 4, overlay 2):
+ * fourth kind of the same routine on its side (StartFieldMoveEffect kind 4, overlay 2):
  * a model of the tree with two animations, stood on the tile in front of the
  * player, and the camera jolted half a tile toward the tree twice while they
  * play; done when the animations are. Derived from that overlay's assembly
- * (ov02_0224D9C0 the setup, ov02_0224DB9C the frame, ov02_0224DC94 the
- * question, ov02_0224D0C8 / ov02_0224D044 the model and its placing) onto
+ * (HeadbuttEffect_InitAtPlayer the setup, HeadbuttEffect_Update the frame, HeadbuttEffect_IsFinished the
+ * question, FieldMoveEffectModel_Load / Field3dObject_SetPosInFrontOfPlayer the model and its placing) onto
  * this engine's own effect scaffolding, the one the rock uses
  * (ov6_02248050.c): the shape is the same on both sides, which is why it
  * fits as the table's fourth row (patches/src/overlay006/ov6_02248948.c).
@@ -183,7 +183,7 @@ static void restore_camera(FieldSystem *fs, const HeadbuttEffect *fx)
     Camera_SetPosition(&fx->camPos, fs->camera);
 }
 
-/* The source's frame (ov02_0224DB9C): every other frame the camera is pushed
+/* The source's frame (HeadbuttEffect_Update): every other frame the camera is pushed
  * half a tile toward the tree or set back, twice over; the animations run
  * meanwhile, and the tree goes when they end. Done holds the camera home. */
 static void headbutt_update(UnkStruct_ov5_021D1BEC *effect, FieldSystem *fs, void *data)

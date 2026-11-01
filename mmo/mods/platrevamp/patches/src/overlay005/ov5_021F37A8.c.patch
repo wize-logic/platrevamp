@@ -6,7 +6,7 @@
      MapObject *unk_18;
 +    /* platrevamp: HeartGold's grass effect carries where it stands relative
 +     * to its object and the facing it was made with; a large follower
-+     * facing sideways rustles the tile behind it too (ov01_021FF964). */
++     * facing sideways rustles the tile behind it too (VeryTallGrass_SpawnAt). */
 +    s16 platrevampDx;
 +    s16 platrevampDz;
 +    s8 platrevampFacing;
@@ -27,7 +27,7 @@
      v4 = FieldEffectManager_InitAnimManager(v3, &Unk_ov5_02200620, &v1, param1, &v2, v0);
  }
  
-+/* platrevamp: HeartGold's ov01_021FF964: the same rustle on a named tile,
++/* platrevamp: HeartGold's VeryTallGrass_SpawnAt: the same rustle on a named tile,
 + * remembering where that tile is relative to the object and, when asked,
 + * the facing, so it ends when either changes. */
 +void platrevamp_very_tall_grass_rustle_at(MapObject *param0, int x, int z, int keepFacing)

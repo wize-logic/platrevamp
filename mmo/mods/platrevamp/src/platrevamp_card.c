@@ -75,8 +75,8 @@ static const char *const s_appearances[16] = {
 #define CARD_REGIONS 3
 
 /* Where HeartGold stands badge i on its page, as sprite centres: its
- * overlay 51's table at 0x021E801C, read by ov51_021E7AF4 (pokeheartgold
- * asm/overlay_trainer_card_main.s). Four across a band, two bands a region,
+ * overlay 51's table at 0x021E801C, read by TrainerCardMain_CreateBadgeSprites (pokeheartgold
+ * src/application/trainer_card/overlay_trainer_card_main.c). Four across a band, two bands a region,
  * the Johto band above the Kanto one. */
 static const struct { u8 x, y; } s_badge_at[PAGE_BADGES] = {
     { 0x60, 0x30 }, { 0x90, 0x30 }, { 0xC0, 0x30 }, { 0xF0, 0x30 },

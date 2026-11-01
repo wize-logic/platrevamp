@@ -204,8 +204,8 @@ SERVER_ROOT_KEY   ?= $(or $(wildcard $(abspath $(ROOT)/..)/server.game/src/main/
                          $(wildcard $(abspath $(ROOT)/..)/keys/build/game.public.pem),$(SERVER_ROOT_KEY_FALLBACK))
 
 # DEV_FEATURES is the other seam. A release is a Sinnoh client: the screens
-# that belong to the ported regions -- HeartGold's Pokegear, the Johto and
-# Kanto card, and Eldritch's boat to Olivine -- are in the working build for the
+# that belong to the ported regions -- the Johto and Kanto card and
+# Eldritch's boat to Olivine -- are in the working build for the
 # people porting them and in no release. 1 here, 0 under RELEASE=1 (which is
 # what mmo/dist.sh builds), and then the window has no button for them and
 # the guest refuses their command; nothing at run time turns them back on.

@@ -527,11 +527,16 @@ static void fd_settings_load(struct fd_settings *s)
     if (path[0] == '\0' || (f = fopen(path, "r")) == NULL)
         return;
     while (fgets(line, sizeof line, f) != NULL) {
-        char *nl = strchr(line, '\n');
+        size_t n = strcspn(line, "\n");
         char *sp;
 
-        if (nl != NULL)
-            *nl = '\0';
+        /* A carriage return too: a launcher.cfg edited on a Windows PC and
+         * copied back ends every line in one, and every value then carried
+         * it -- a cartridge path that names no file, a row name that matches
+         * no row. */
+        line[n] = '\0';
+        if (n > 0 && line[n - 1] == '\r')
+            line[--n] = '\0';
         if (line[0] == '#' || (sp = strchr(line, ' ')) == NULL)
             continue;
         *sp = '\0';
@@ -1122,14 +1127,39 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     setenv("PC_HD3D_DYNAMIC", s.hd3d_dynamic ? "1" : "0", 0);
     setenv("PC_GPU3D_CLOUDS", s.clouds ? "1" : "0", 0);
     setenv("PC_VIEW_DEPTH", s.view_depth8 ? "8" : "6", 0);
-    setenv("PC_GPU3D_OUTLINE", s.outlines_ds ? "1" : "0", 0);
+    /* At the DS's lighting the row reads "off (DS lighting)", so the
+     * picture says off too. On the desktop the vanilla row is the software
+     * rasterizer and the width never mattered there; here vanilla is still
+     * the gl producer (keep mode, below), which marks edges at whatever
+     * width it is told -- so the file's remembered "on" drew DS-width
+     * outlines under a row that said they were off. The file keeps the
+     * remembered value for the day the lighting comes back. */
+    setenv("PC_GPU3D_OUTLINE", s.light != 0 && s.outlines_ds ? "1" : "0", 0);
     setenv("PC_VIEW_2D", "nearest", 0);
     setenv("PC_GPU3D_FILTER", "off", 0);
-    /* The lighting row, and the two the lit producer draws. NOT PC_GPU3D:
-     * gl is keep mode on this device and mmo_android_main.c asks for it on
-     * its own terms, so the DS's lighting here is the lit program standing
-     * down rather than the readback coming back (the struct says why). */
+    /* The lighting row, and the two the lit producer draws. gl is keep
+     * mode on this device and mmo_android_main.c asks for it on its own
+     * terms, so the DS's lighting here is the lit program standing down
+     * rather than the readback coming back (the struct says why).
+     *
+     * BUT A LIT ROW ASKS FOR THE PRODUCER AS WELL, the desktop plan's rule
+     * (launch_plan.c, "AND THE PRODUCER THAT DRAWS IT"). Keep mode is not
+     * granted on every display -- the shim's combine program has to compile
+     * -- and when it was refused nothing here named gl, the engine read an
+     * unset PC_GPU3D as soft, and every lighting row drew nothing at all
+     * while the line below said full. So soft or full states gl too, with
+     * no overwrite: platrevamp.env's PC_GPU3D=soft still wins, and when keep
+     * mode IS granted it asks for the same value. The DS's lighting leaves
+     * it to the keep decision, which is the readback's soft when refused.
+     * Read back rather than taken from the row, so an platrevamp.env that
+     * names a lighting of its own is the one that decides. */
     setenv("PC_GPU3D_LIGHT", fd_lights[fd_clampi(s.light, 0, 2)], 0);
+    {
+        const char *lv = getenv("PC_GPU3D_LIGHT");
+
+        if (lv != NULL && lv[0] != '\0' && strcmp(lv, "vanilla") != 0)
+            setenv("PC_GPU3D", "gl", 0);
+    }
     setenv("PC_GPU3D_LAMPS", s.lamps ? "1" : "0", 0);
     setenv("PC_GPU3D_WATER", s.water ? "1" : "0", 0);
     setenv("PC_GPU3D_GRADE", s.grade ? "1" : "0", 0);
@@ -1383,7 +1413,7 @@ void mmo_frontdoor_apply(char *view_args, size_t cap)
     {
         static const char *const keys[] = {
             "PC_HD3D", "PC_HD3D_DYNAMIC", "PC_FIELD_HZ", "PC_ASPECT",
-            "PC_GPU3D_LIGHT", "PC_GPU3D_LAMPS", "PC_GPU3D_WATER",
+            "PC_GPU3D", "PC_GPU3D_LIGHT", "PC_GPU3D_LAMPS", "PC_GPU3D_WATER",
             "PC_GPU3D_GRADE", "PC_GPU3D_CLOUDS", "PC_GPU3D_OUTLINE",
             "PC_VIEW_DEPTH", "PC_VIEW_2D", "PC_GPU3D_FILTER",
             "PC_AUDIO_RATE", "PC_AUDIO_INTERP", "PLATREVAMP_CAMERA_DISTANCE"

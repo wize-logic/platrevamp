@@ -1,8 +1,8 @@
 # The data trees both halves of this game read, and which generator reads each.
 #
-# Every decompilation this repo reads is a submodule at decomp/<name>, each
-# pret's own repository; $DECOMP_DIR/<name>, when DECOMP_DIR is set, wins for a
-# tree it holds. pokeplatinum's is the tree engine/ links in -- the one the
+# Every decompilation this repo reads is a submodule at decomp/<name> (pret's,
+# except HeartGold, which is ctrl-cheeb-del's fully decompiled fork of pret's);
+# $DECOMP_DIR/<name>, when DECOMP_DIR is set, wins for a tree it holds. pokeplatinum's is the tree engine/ links in -- the one the
 # client renders from -- so for Sinnoh the client's tree and the server's tree
 # are one tree, and the drift this file was written about cannot happen.
 #
@@ -18,6 +18,15 @@
 # (HeartGold to pret 0985e871, the commit its recomp branch sat on; the others
 # at the commits they already had): all 5,344 generated files byte-identical
 # except the three Sinnoh text banks pret c248fb3f named.
+# Measured 2026-11-01 on the move of decomp/pokeheartgold from pret 9d8b7591 to
+# ctrl-cheeb-del 8cbb4a19 (Linux, this tree): the fork names 342 script
+# commands pret left as ScrCmd_<n>, and HeartGold's own tables now live in C
+# (gen_cameras, gen_trainer_class) or in renamed asm (gen_scripts), so those
+# readers moved with it. Every generated mmo/data table came out the same apart
+# from those names, except SCRCMD, where six commands now pair with this game's
+# by an identically spelt name and the fork's operand names reclassify some
+# operands; the cooked hgss package (7,070 files) and the codegen maps and
+# trainer sources were byte-identical across the move.
 #
 # tools/data_surface.sh still runs, and there are two things it guards:
 #

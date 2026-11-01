@@ -98,12 +98,27 @@ int pc_gpu3d_gl_keep(int on);
 int pc_gpu3d_gl_kept(void);
 
 struct pc_gpu3d_gl_kept {
-    int slot, w, h;          /* the slot and the grid its texture holds  */
+    int slot, w, h;          /* the slot and the grid ITS frame was drawn at */
     void *image;             /* EGLImageKHR of the slot's texture         */
     void *fence;             /* EGLSyncKHR: the draw is done when it fires */
     unsigned serial;         /* moves when the images were remade (grid)   */
     unsigned frame;          /* the producer's count of the frame it holds */
 };
+
+/*
+ * A GRID THAT MOVES DOES NOT EMPTY THE RING. The images for a new grid are
+ * made beside the old ones, and the old frames stay acquirable -- with the
+ * old grid in w and h and the old serial -- until the first frame at the new
+ * grid is published, so a presenter never asks in between and gets nothing.
+ * w and h are therefore the acquired frame's own, never "the grid now": a
+ * presenter derives its scale from them (h / 192 is exact) rather than from
+ * a page that may have been composed at the other grid.
+ *
+ * The serial of the frame this one kept, for the page to carry beside
+ * pc_gpu3d_gl_kept()'s slot, so acquire_slot() can name it; 0 for a frame in
+ * the rows.
+ */
+unsigned pc_gpu3d_gl_kept_serial(void);
 
 /*
  * The presenter's half, callable from its own thread: take the latest kept
@@ -136,6 +151,21 @@ void *pc_gpu3d_gl_display(void);
  * words of 0x00RRGGBB, the rest is the page's kept-3D block and pix[0].
  */
 int pc_gpu3d_gl_kept_landed(void);
+
+/*
+ * BACKGROUND: the app's window is not on screen (the activity is paused) but
+ * the run goes on -- an online session keeps its game logic ticking. While
+ * on, the producer draws nothing on the GPU: no shadow pass, no frame drawn
+ * and none published. Each frame is still ANSWERED as drawn, so the
+ * software rasterizer does not take the work over on the CPU; the rows keep
+ * whatever they last held and, in keep mode, the frame names the last
+ * published slot, so a presenter that comes back before the next real frame
+ * shows the last picture rather than none. Off draws again from the next
+ * frame. Callable from any thread; the producer reads it once a frame. A run
+ * that never calls it is unchanged.
+ */
+void pc_gpu3d_gl_set_background(int on);
+
 void pc_gpu3d_gl_combine_check(const uint32_t *pix, unsigned pw,
                                const uint32_t *u1, const uint32_t *u2,
                                const uint8_t *st, const uint32_t *bl,

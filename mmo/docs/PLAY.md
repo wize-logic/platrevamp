@@ -152,11 +152,7 @@ battle ([UI.md](UI.md) is that layer's guide). It is retail's:
   is the box's, not the pen's.
 * **the HUD bar**, bottom-right, with retail's ten buttons in retail's
   order: Bag, Trainer, Community, PvP, Pokedex, Egg Incubators, Trade,
-  Mail, Gift Shop, Menu, and one of ours before Menu: **Pokegear**,
-  HeartGold's own device (its map of Johto and Kanto with Fly, its radio,
-  its phone and its skins), which opens when the `hgss` package is loaded
-  and says so when it is not -- a working build's button; a release is a
-  Sinnoh client and has none. Retail's own default keys reach them without
+  Mail, Gift Shop, Menu. Retail's own default keys reach them without
   the pointer — **B** bag, **C** trainer, **N** pokedex, **D** the Menu
   popup, **V** friends, **G** team, **I** incubators, **P** trade, **H** the
   FAQ.

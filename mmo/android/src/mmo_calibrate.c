@@ -22,8 +22,22 @@
  * session is folded into the file AS IT WAS LOADED, never into the file as
  * last written: the flush runs on pause, at the end, and once a minute (a
  * killed app has no end), and folding the same session twice would count it
- * twice. */
+ * twice.
+ *
+ * A HOT DEVICE IS NOT A SLOW ONE. A handheld that has been playing for an
+ * hour in a warm room throttles its big cores, and the late frames that
+ * follow are the temperature's, not the device's: counted, they would
+ * teach the file a cap the same device holds once it is cool. So each block
+ * asks the
+ * platform how hot it is (AThermal_getCurrentThermalStatus, API 30, looked
+ * up at run time -- the app's floor is 26), and a block finished at
+ * MODERATE or above, or the one after it, is not counted. A device that
+ * cannot say counts everything, as before. And a session that ran hot at
+ * all does not lower the cap on its own: a bad verdict from it is a strike,
+ * kept in the file, and only a second bad session in a row brings the cap
+ * down -- the blocks it did count were the ones nearest the heat. */
 #include <android/log.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +64,55 @@ static unsigned g_skip_blocks;             /* blocks to drop after a return */
  * it mostly ran at rather than only which one it asked for. */
 static int g_run_level;
 static double g_level_secs[5];
+/* The heat: blocks not counted for it, whether the last block was hot (the
+ * one after a hot one is dropped too, since it straddles the cool-down),
+ * and the strike the file holds from a hot session's bad verdict. */
+static unsigned g_hot_blocks;
+static int g_was_hot;
+static int g_hot_now;
+static int g_base_strike;
+
+/* ATHERMAL_STATUS_MODERATE (android/thermal.h). LIGHT is throttling too,
+ * and is counted on purpose: the platform's own words for it are "UX is not
+ * impacted", and a device that sits at LIGHT all session would otherwise
+ * never be measured at all. Not measured on a device yet; the status each
+ * block saw is logged when it changes, so the line can move on evidence. */
+#define CAL_HOT_STATUS 2
+
+/* How hot the device is, or -1 when it cannot say: before API 30, a
+ * service that answers with an error, a manager that will not come up.
+ * Looked up once; called on the log pump's thread only, once a block. */
+static void *(*p_thermal_acquire)(void);
+static int (*p_thermal_status)(void *);
+static void *g_thermal;
+static pthread_once_t g_thermal_once = PTHREAD_ONCE_INIT;
+
+static void thermal_up(void)
+{
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+
+    if (lib == NULL) {
+        return;
+    }
+    p_thermal_acquire = (void *(*)(void))dlsym(lib, "AThermal_acquireManager");
+    p_thermal_status = (int (*)(void *))dlsym(lib,
+                                             "AThermal_getCurrentThermalStatus");
+    if (p_thermal_acquire != NULL && p_thermal_status != NULL) {
+        g_thermal = p_thermal_acquire();
+    }
+    LOGI("calibration: thermal status %s",
+         g_thermal != NULL ? "readable -- hot blocks are not counted"
+                           : "not offered here -- every block counts");
+}
+
+static int thermal_status(void)
+{
+    pthread_once(&g_thermal_once, thermal_up);
+    if (g_thermal == NULL) {
+        return -1;
+    }
+    return p_thermal_status(g_thermal);
+}
 
 static void cal_path(char *out, size_t cap)
 {
@@ -98,6 +161,7 @@ void mmo_calibrate_load(void)
             else if (strcmp(key, "late") == 0) g_base.late = (unsigned)v;
             else if (strcmp(key, "skipped") == 0) g_base.skipped = (unsigned)v;
             else if (strcmp(key, "drops") == 0) g_base.drops = (unsigned)v;
+            else if (strcmp(key, "strike") == 0) g_base_strike = v != 0;
         }
         fclose(f);
         /* A file with no `ran` line was written by the store that counted
@@ -108,14 +172,16 @@ void mmo_calibrate_load(void)
             LOGI("calibration: %s predates the pause rule -- starting over",
                  path);
             memset(&g_base, 0, sizeof g_base);
+            g_base_strike = 0;
         }
         if (g_base.cap < 2 || g_base.cap > 4) {
             g_base.cap = 0;
         }
         LOGI("calibration: %s -- cap %d, last session hd3d %d (ran at %d)"
-             " for %u s (%u of %u late, %u skipped, %u step-downs)",
+             " for %u s (%u of %u late, %u skipped, %u step-downs)%s",
              path, g_base.cap, g_base.level, g_base.ran, g_base.seconds,
-             g_base.late, g_base.paced, g_base.skipped, g_base.drops);
+             g_base.late, g_base.paced, g_base.skipped, g_base.drops,
+             g_base_strike ? ", a strike from a hot session" : "");
     } else {
         LOGI("calibration: none yet%s%s", path[0] ? " at " : "", path);
     }
@@ -190,15 +256,23 @@ void mmo_calibrate_note_line(const char *line)
 {
     unsigned late, paced, skipped;
     double fps, secs;
-    int flush = 0;
+    int flush = 0, verdict, heat = -1;
 
     if (strncmp(line, "pc-pace: ", 9) != 0) {
         return;
     }
+    verdict = sscanf(line, "pc-pace: %lf fps over %lfs (%u of %u frames late,"
+                           " %u pictures skipped)",
+                     &fps, &secs, &late, &paced, &skipped) == 5;
+    /* Asked outside the lock: it is a call into the system's thermal
+     * service, and nothing else here should wait on it. */
+    if (verdict) {
+        heat = thermal_status();
+    }
     pthread_mutex_lock(&g_lock);
-    if (sscanf(line, "pc-pace: %lf fps over %lfs (%u of %u frames late,"
-                     " %u pictures skipped)",
-               &fps, &secs, &late, &paced, &skipped) == 5) {
+    if (verdict) {
+        int hot = heat >= CAL_HOT_STATUS;
+
         /* A backgrounded session's blocks, and the one that straddles the
          * return, are the little cores' and not the device's: measured
          * 2026-09-13, a session clean at 2x went to 296 of 300 late the
@@ -212,8 +286,21 @@ void mmo_calibrate_note_line(const char *line)
             pthread_mutex_unlock(&g_lock);
             return;
         }
+        if (hot != g_hot_now) {
+            LOGI("calibration: thermal status %d -- %s", heat,
+                 hot ? "blocks are not counted while the device is hot"
+                     : "cool again; counting after the next block");
+        }
+        g_hot_now = hot;
         g_blocks++;
-        if (g_blocks > 2) {
+        if (hot || g_was_hot) {
+            /* Hot, or the block that straddles the cool-down: the boot
+             * count and the flush's minute still move, the counts do not. */
+            g_was_hot = hot;
+            if (g_blocks > 2) {
+                g_hot_blocks++;
+            }
+        } else if (g_blocks > 2) {
             g_paced += paced;
             g_late += late;
             g_skipped += skipped;
@@ -236,7 +323,7 @@ void mmo_calibrate_note_line(const char *line)
         /* A step-down is the scene getting heavier; a try that failed is
          * not (the scaler prints it differently), and neither is a try. */
         if (strncmp(line, "pc-pace: the 3D layer cannot hold", 33) == 0
-            && g_blocks > 2 && !g_paused) {
+            && g_blocks > 2 && !g_paused && !g_hot_now) {
             g_drops++;
         }
     }
@@ -256,15 +343,17 @@ void mmo_calibrate_flush(void)
     enum mmo_cal_verdict v;
     char path[560];
     FILE *f;
-    int level, ran, rule, i;
-    unsigned paced, late, skipped, drops, seconds;
+    int level, ran, rule, i, was_cap, strike = 0, struck, held_hot = 0;
+    unsigned paced, late, skipped, drops, seconds, hot;
 
     mmo_calibrate_load();
     pthread_mutex_lock(&g_lock);
     c = g_base;
+    struck = g_base_strike;
     level = g_level; rule = g_rule;
     paced = g_paced; late = g_late; skipped = g_skipped; drops = g_drops;
     seconds = (unsigned)g_seconds;
+    hot = g_hot_blocks;
     /* The level with the most seconds; the asked one on a tie, and when
      * nothing was ever counted at any. */
     ran = level;
@@ -278,10 +367,24 @@ void mmo_calibrate_flush(void)
     if (level < 2 || paced == 0) {
         return;
     }
+    was_cap = c.cap;
     v = mmo_device_calibrate(&c, level, ran, paced, late, skipped, drops,
                              seconds, rule);
     if (v == MMO_CAL_TOO_SHORT) {
         return;
+    }
+    /* ONE HOT SESSION NEVER BRINGS THE CAP DOWN. Its hot blocks were left
+     * out, but the ones it kept were the ones either side of the heat, on
+     * cores that had not finished cooling; a bad verdict from it is written
+     * as a strike and the cap stays. The next session decides: bad again,
+     * hot or not, and the cap comes down as it would have; anything else
+     * and the strike is gone. The good-run count still resets, so a hot
+     * session never helps a raise either. */
+    if (v == MMO_CAL_BAD && c.cap != was_cap && hot > 0 && !struck) {
+        c.cap = was_cap;
+        strike = 1;
+        held_hot = 1;
+        v = MMO_CAL_HELD;
     }
     cal_path(path, sizeof path);
     if (path[0] == '\0' || (f = fopen(path, "w")) == NULL) {
@@ -289,12 +392,14 @@ void mmo_calibrate_flush(void)
     }
     fprintf(f, "# what this device held; read by mmo_calibrate.c\n");
     fprintf(f, "cap %d\ngood %d\nlevel %d\nran %d\nseconds %u\npaced %u\n"
-               "late %u\nskipped %u\ndrops %u\n",
+               "late %u\nskipped %u\ndrops %u\nstrike %d\n",
             c.cap, c.good_runs, c.level, c.ran, c.seconds, c.paced, c.late,
-            c.skipped, c.drops);
+            c.skipped, c.drops, strike);
     fclose(f);
     LOGI("calibration: hd3d %d (ran at %d) for %u s, %u of %u late,"
-         " %u skipped, %u step-downs -- %s (cap %d, rule %d)",
-         level, c.ran, seconds, late, paced, skipped, drops, words[v], c.cap,
-         rule);
+         " %u skipped, %u step-downs, %u hot block(s) left out -- %s%s"
+         " (cap %d, rule %d)",
+         level, c.ran, seconds, late, paced, skipped, drops, hot, words[v],
+         held_hot ? ", the device ran hot: a strike, not a lower cap" : "",
+         c.cap, rule);
 }

@@ -35,7 +35,7 @@
  
 +    /* HeartGold's page: sixteen badges, badge i on its own sequence's front
 +     * frame at the centre its table gives, drawn only where the world state
-+     * holds it (ov51_021E7AF4; mods/platrevamp/src/platrevamp_card.c). Nothing
++     * holds it (TrainerCardMain_CreateBadgeSprites; mods/platrevamp/src/platrevamp_card.c). Nothing
 +     * sparkles on it and no button springs. */
 +    {
 +        extern int platrevamp_card_page_ready(void);

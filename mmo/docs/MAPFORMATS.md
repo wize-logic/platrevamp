@@ -336,7 +336,7 @@ overlay asm on 2026-08-31: the LOW byte is the indoor flag
 (`AreaDataManager_Alloc` branches its build-model pair on it) and the HIGH
 byte picks the light schedule (`AreaDataManager_GetAreaLightArchiveID`:
 0 to `area01light`, 1 to `area00light`, 2 to `dun20_01light`, anything
-else to `area00light`, through the filename table at `ov01_02206450`).
+else to `area00light`, through the filename table at `sAreaLightFilePaths`).
 
 ### Lighting crosses as the source's own files (2026-08-31)
 
@@ -742,10 +742,10 @@ that map's matrix, and the fold rewrites the header to the package's and the
 tile into the region's cut-out (`maps=`, what `convert_events` does to every
 door), refusing one that lands outside. `MovePersonFacing` -- this game's
 `SetPosition` -- has its tile rewritten the same way. The magnet train's ride
-(`ScrCmd_722`: the far platform's header and tile; its picture is an overlay
+(`MagnetTrainRide`: the far platform's header and tile; its picture is an overlay
 in asm this port does not carry) lowers to a fade, the warp and a fade back,
 which is the shape both games' station scripts put around their own warps.
-The S.S. Aqua's boarding at Olivine (`ScrCmd_723` with port 0: the deck's
+The S.S. Aqua's boarding at Olivine (`ShipVoyage` with port 0: the deck's
 header and tile, five operands as wide as this game's `PlayBoatCutscene`)
 lowers to the ship home to Canalave, exactly Platinum's `TakeShipToCanalave`:
 the deck is a cabin whose exit is `MoveWarp`, which nothing pairs, and
@@ -778,9 +778,9 @@ one sheet (`graphic/trainer_case.narc` member 33, 1D-mapped in 128-byte char
 units), a cell bank, and one palette member a badge holding four blocks of
 dirt. HeartGold's card has no case: its bottom screen is the LEAGUE BADGES
 page (`a/0/4/9` tiles 43, screen 52 with both regions' bands or 51 with
-Johto's alone, palette 28 -- `ov51_021E6354` loads them on layer 2), the
+Johto's alone, palette 28 -- `TrainerCardMain_LoadBgGraphics` loads them on layer 2), the
 sixteen gym leaders' faces always in colour, and a badge sprite stood on each
-face whose badge is held (`ov51_021E7AF4`: char 46, palette 30 with a block a
+face whose badge is held (`TrainerCardMain_CreateBadgeSprites`: char 46, palette 30 with a block a
 badge, cell bank 58 with fourteen spinning frames a badge, animations 59 with
 a sequence a badge, and a table of sixteen sprite centres at 0x021E801C).
 A ported region's card shows that page: `tools/portmap.py` (`card_page`)
@@ -835,14 +835,14 @@ confirms.
 
 An `ApplyMovement` block is a list of `(action, count)` halfword pairs closed
 by 254, in both games, and the actions inside it are their own table: the
-source dispatches 113 (`gMovementCmdTable`, asm/unk_data_020FCBD8.s) and this
+source dispatches 113 (`gMovementCmdTable`, asm/map_object_movement_tables.s) and this
 game 154 (`gMovementActionFuncs`, src/unk_020EDBAC.c). Both trees name them
 in a `movement.inc`, and `tools/gen_scripts.py` pairs them by macro name into
 `mmo/data/MOVEACT`: **105 pair, 0 through 104, and every pair is the same number
 on both sides.** Two of those are paired by hand with their bodies read
 (`NurseJoyBow` is `PokecenterNurseBow`: anim group 9, eight frames, turn
 south; the emote at 103 is one routine with each game's own picture at index
-1), and a counting name (`MoveAction_105`) is vetoed the way `ScrCmd_258` is
+1), and a counting name (`MoveAction_105`) is vetoed the way `LinkSyncClearPackets` is
 for commands, because that is exactly where the numbering stops agreeing:
 **the source's 105..112 are the legendary beasts' leaps** out of Burned
 Tower, Route 42, Cianwood and Vermilion, two arcing hops each, up to five
@@ -1233,7 +1233,7 @@ did before this. What refuses one is counted rather than guessed past: a command
 `mmo/data/SCRCMD` does not pair, a command with an operand this port cannot name, a
 story command that is neither a read it can fold nor a write it may drop, a loop
 (a pc reached twice does not terminate under folding), or a trace past the step
-cap. The largest single blocker is HeartGold's `ScrCmd_609`.
+cap. The largest single blocker is HeartGold's `FollowMonResetMovement`.
 
 **And what a step meets crosses too, on the server side only.** A ported map's
 own header keeps `wildEncountersArchiveID = 0xFFFF`, so the engine never rolls
@@ -1504,11 +1504,11 @@ its target once, and that this engine's delta-following keeps. Its gyms are
 the reason it matters: nine of them use the overworld camera and five use
 one of their own, where a "kind" port had given every interior the room
 camera. `tools/gen_cameras.py` reads the table out of the decompilation's
-overlay 1 (`ov01_02206478`) into `mmo/data/CAMERAS` and prints the C block that
+overlay 1 (`sFieldCameraPresets`) into `mmo/data/CAMERAS` and prints the C block that
 `field_camera.c.patch` carries after this game's seventeen entries;
 `mmo/data/MAPS` carries each header's `cameraType` as CAM and the porter names
 `17 + CAM`. HeartGold also re-targets a template at runtime with
-interpolation (`ov01_021EACBC`, scripts set the global it reads); that half
+interpolation (`FieldCameraShift_Start`, scripts set the global it reads); that half
 is not carried, and a map keeps its header's camera.
 
 A carried track also plays on the channels its own game allotted: this

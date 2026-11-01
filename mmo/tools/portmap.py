@@ -198,7 +198,7 @@ SRC_ANIMELIST = {SRC_PROPMODEL: "a/1/0/7",   # rows for the outdoor archive
 # byte of the record's fourth u16 (the low byte is the indoor flag), by
 # its own table: 0 -> area01, 1 -> area00, 2 -> dun20_01, anything else
 # -> area00 (AreaDataManager_GetAreaLightArchiveID + the filename table
-# at ov01_02206450). This game reads the same commas and the same CR out
+# at sAreaLightFilePaths). This game reads the same commas and the same CR out
 # of a NARC member instead, so a file crosses whole as an appended
 # member. Lighting the ported world with THIS game's own outdoor file
 # was measured wrong on 2026-08-31: its night template paints the
@@ -229,7 +229,7 @@ DST_MMLIST = "fielddata/mm_list/move_model_list.narc"
 # runs a transition routine in both games, and both look for the door at the
 # player's tile -- but this game matches a list of ITS model ids
 # (`ov5_021D433C`) while the source asks each colliding prop whether it
-# animates (`ov01_021E90E4`, asm/overlay_01_021E90C0.s). A carried door is in
+# animates (`DoorTransition_WalkIntoDoor`, src/field/door_transition.c). A carried door is in
 # neither list, so nothing was ever found and the routine hit its own
 # assertion: no door swing, no escalator, on any ported map.
 #
@@ -585,7 +585,7 @@ PL_COND_NE = 5
 # THE BADGES ON THE CARD. This game keeps eight badges and draws them as
 # sprites in a case (graphic/trainer_case); a ported region's card shows
 # HeartGold's own LEAGUE BADGES page instead (a/0/4/9: the sixteen leaders'
-# faces on the bottom screen, ov51_021E6354 loads them, ov51_021E7AF4 stands
+# faces on the bottom screen, TrainerCardMain_LoadBgGraphics loads them, TrainerCardMain_CreateBadgeSprites stands
 # a badge sprite on each face that is held). Every member below is copied
 # as it is -- the page's tiles, screen and palette, and the badges' own
 # tiles, palette, cell bank and animations -- because this game's sprite
@@ -1497,6 +1497,11 @@ def _rom(rom: Path):
 
 
 def _engine_pc() -> Path:
+    # The engine port's own pc/ (modport.NitroRom) is engine/'s: the decomp
+    # submodule holds pret's tree alone, with no pc/ in it.
+    own = MMO.parent / "engine" / "pc"
+    if (own / "modport.py").is_file():
+        return own
     out = subprocess.run([str(MMO / "tools" / "decomp_dir.sh"), "pokeplatinum"],
                          capture_output=True, text=True)
     return Path(out.stdout.strip()) / "pc"
@@ -2288,131 +2293,6 @@ def port_area_windows(rom: Path, dest_rom: Path, pkg: Path,
     return first // 2
 
 
-# --------------------------------------------------------------------- pokegear
-#
-# HeartGold's Pokegear, carried for mods/platrevamp/src/platrevamp_pokegear*.c: the
-# device's five archives whole, under the names the cartridge keeps them at
-# (the a/x/y/z spellings are the ROM's, the named paths the decompilation's
-# and the client's); its text banks appended to this game's message archive;
-# its radio tracks appended to the sound archive with everything else the
-# run carries; the phone book; and one text file saying where each landed
-# and how the ported world looks from the map's side.
-POKEGEAR_NARCS = (
-    ("a/1/4/3", "application/pokegear/pgear_gra.narc"),
-    ("a/1/4/4", "application/pokegear/map/pgmap_gra.narc"),
-    ("a/1/4/5", "application/pokegear/configure/pgconf_gra.narc"),
-    ("a/1/4/6", "application/pokegear/phone/pgphone_gra.narc"),
-    ("a/1/4/7", "application/pokegear/radio/pgradio_gra.narc"),
-    ("a/0/3/7", "fielddata/encountdata/g_enc_data.narc"),
-)
-POKEGEAR_FILES = (("tel/pmtel_book.dat", "tel/pmtel_book.dat"),)
-# The map's, the skins', the radio's, the phone's, the twelve shows', and
-# one bank per phone contact.
-POKEGEAR_BANKS = ([269, 270, 271, 273] + list(range(409, 421))
-                  + list(range(640, 717)))
-POKEGEAR_SEQS = (
-    "SEQ_GS_RADIO_JINGLE", "SEQ_GS_RADIO_KOMORIUTA", "SEQ_GS_RADIO_MARCH",
-    "SEQ_GS_RADIO_UNKNOWN", "SEQ_GS_RADIO_R_101", "SEQ_GS_RADIO_R_201",
-    "SEQ_GS_RADIO_TRAINER", "SEQ_GS_RADIO_PT", "SEQ_GS_RADIO_VARIETY",
-    "SEQ_GS_OHKIDO_RABO", "SEQ_GS_HUE", "SEQ_GS_AIKOTOBA",
-    "SEQ_GS_SENKYO_R", "SEQ_GS_KAIDENPA",
-)
-POKEGEAR_REGIONS = {"johto": 0, "kanto": 1}
-
-
-def _heartgold_dir() -> Path | None:
-    out = subprocess.run([str(MMO / "tools" / "decomp_dir.sh"), "pokeheartgold"],
-                         capture_output=True, text=True)
-    p = Path(out.stdout.strip()) if out.stdout.strip() else None
-    return p if p is not None and p.is_dir() else None
-
-
-def pokegear_header_fields(hg: Path) -> dict[str, tuple[int, int, int, int]]:
-    """HeartGold map name -> (worldMapX, worldMapY, radioSignal, outgoingCalls),
-    off the decompilation's own header table (src/data/map_headers.h)."""
-    out: dict[str, tuple[int, int, int, int]] = {}
-    text = (hg / "src/data/map_headers.h").read_text()
-    for m in re.finditer(r"\[MAP_(\w+)\]\s*=\s*\{(.*?)\n\s*\}", text, re.S):
-        name, body = m.group(1).lower(), m.group(2)
-        wx = re.search(r"\.worldMapX\s*=\s*(\d+)", body)
-        wy = re.search(r"\.worldMapY\s*=\s*(\d+)", body)
-        radio = re.search(r"\.radioSignal\s*=\s*(TRUE|FALSE|\d)", body)
-        calls = re.search(r"\.outgoingCalls\s*=\s*(TRUE|FALSE|\d)", body)
-        out[name] = (int(wx.group(1)) if wx else 0, int(wy.group(1)) if wy else 0,
-                     1 if radio and radio.group(1) in ("TRUE", "1") else 0,
-                     1 if calls and calls.group(1) in ("TRUE", "1") else 0)
-    return out
-
-
-def pokegear_encounter_members(hg: Path) -> dict[str, int]:
-    """ENCDATA name -> member of g_enc_data.narc (encounter_tables_narc.h)."""
-    out: dict[str, int] = {}
-    text = (hg / "include/encounter_tables_narc.h").read_text()
-    for m in re.finditer(r"#define\s+ENCDATA_(\w+)\s+ENCDATA\(_(\d+)\)", text):
-        out[m.group(1)] = int(m.group(2))
-    return out
-
-
-def port_pokegear(rom: Path, pkg: Path, opts: dict, maps: dict, msg_src: list,
-                  cur, music: dict, box: dict, region_matrix: dict) -> None:
-    hg = _heartgold_dir()
-    if hg is None:
-        print("portmap: no heartgold checkout, so the pokegear is not carried")
-        return
-    lines = ["# pokegear.txt -- GENERATED by tools/portmap.py; where HeartGold's",
-             "# device landed in this package (mods/platrevamp/src/platrevamp_pokegear.c).",
-             "#   narc <index> <path>       the archive, whole, at its own path",
-             "#   bank <hg bank> <member>   a HeartGold text bank in pl_msg.narc",
-             "#   seq <name> <id>           a radio track in the sound archive",
-             "#   box <region> <matrix> <x0> <y0> <w> <h>  the region's cut of the plane",
-             "#   map <header> <region> <wx> <wy> <radio> <calls> <enc>"]
-    for i, (src, dst) in enumerate(POKEGEAR_NARCS):
-        dest = pkg / FILE_ROOT[True] / dst
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(rom_file(rom, src))
-        lines.append("narc %d %s" % (i, dst))
-    for src, dst in POKEGEAR_FILES:
-        dest = pkg / FILE_ROOT[True] / dst
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(rom_file(rom, src))
-    banks = 0
-    for hg_bank in POKEGEAR_BANKS:
-        if hg_bank >= len(msg_src):
-            continue
-        member = cur.take(DST_MSG)
-        write_member(pkg, DST_MSG, member, msg_src[hg_bank], cooked=True)
-        lines.append("bank %d %d" % (hg_bank, member))
-        banks += 1
-    # Buena's password answers sit in the Radio Tower's own bank, which the
-    # map carried already; the radio reads it through its cooked member.
-    for m in opts["maps"]:
-        if maps[m["name"]]["msg"] == 66 and m.get("pl_msg") is not None:
-            lines.append("bank 66 %d" % m["pl_msg"])
-            break
-    seqs = 0
-    for name in POKEGEAR_SEQS:
-        if name in music:
-            lines.append("seq %s %d" % (name, music[name]))
-            seqs += 1
-    for region, (x0, y0, w, h) in sorted(box.items()):
-        if region in POKEGEAR_REGIONS:
-            lines.append("box %d %d %d %d %d %d"
-                         % (POKEGEAR_REGIONS[region], region_matrix[region], x0, y0, w, h))
-    fields = pokegear_header_fields(hg)
-    encs = pokegear_encounter_members(hg)
-    for m in opts["maps"]:
-        row = maps[m["name"]]
-        wx, wy, radio, calls = fields.get(m["name"], (0, 0, 0, 0))
-        enc = encs.get(row["enc"], -1) if row["enc"] else -1
-        lines.append("map %d %d %d %d %d %d %d"
-                     % (m["header"], POKEGEAR_REGIONS.get(m["region_of"], 0),
-                        wx, wy, radio, calls, enc))
-    write_generated(pkg, "pokegear.txt", "\n".join(lines) + "\n")
-    print("portmap: pokegear: %d archives, %d text banks, %d radio tracks, "
-          "%d maps -> .cooked/generated/pokegear.txt"
-          % (len(POKEGEAR_NARCS), banks, seqs, len(opts["maps"])))
-
-
 def port_music(rom: Path, dest_rom: Path, wanted: list[str]
                ) -> tuple[bytes, dict]:
     """Every track a run's maps ask for, appended to this game's sound archive.
@@ -2987,7 +2867,7 @@ def main(argv: list[str]) -> int:
     std_open: set = set()
     items = None
     window_first = None
-    # WHERE A WARP LANDS. A script's Warp (and the train ride, ScrCmd_722)
+    # WHERE A WARP LANDS. A script's Warp (and the train ride, MagnetTrainRide)
     # names the source's header and a tile of that map's matrix: an
     # interior's own, the overworld's shared one. The fold rewrites the
     # header to the one this package gave it and the tile into the region's
@@ -3423,8 +3303,6 @@ def main(argv: list[str]) -> int:
             wanted.update(encounter_seqs(classes))
         if class_rows:
             wanted.update(class_theme_seqs(class_rows))
-        if opts["region"]:
-            wanted.update(POKEGEAR_SEQS)
         blob, music = port_music(rom, dest_rom, sorted(wanted))
         dest = pkg / FILE_ROOT[True] / SDAT_PATH
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -3743,8 +3621,6 @@ def main(argv: list[str]) -> int:
                     "# " + " ".join(HEADER_FIELDS) + "\n"
                     + "".join(" ".join(str(v) for v in row) + "\n"
                               for row in rows))
-    if opts["region"] and opts["scripts"]:
-        port_pokegear(rom, pkg, opts, maps, msg_src, cur, music, box, region_matrix)
     write_package_shell(pkg, pkg.name,
                         (" and ".join(opts["region"]) or opts["maps"][0]["name"]
                          ).replace("_", " ").title())

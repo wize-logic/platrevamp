@@ -5,7 +5,7 @@
          v0 = PlayerAvatar_GetMapObject(fieldSystem->playerAvatar);
          LocalMapObj_SetAnimationCode(v0, MOVEMENT_ACTION_WALK_NORMAL_NORTH);
 +        /* platrevamp: the follower steps into the door behind the player
-+         * (HeartGold's door entry, ov01_021E9160). */
++         * (HeartGold's door entry, DoorTransition_WalkIntoDoor). */
 +        {
 +            extern void platrevamp_follow_door_step(FieldSystem *fs, int action);
 +            platrevamp_follow_door_step(fieldSystem, MOVEMENT_ACTION_WALK_NORMAL_NORTH);
@@ -19,7 +19,7 @@
              sub_020656AC(v0);
 +            /* platrevamp: out of the door, the follower is under the player
 +             * facing south, hidden until the next step (HeartGold's
-+             * ov01_021E9410). */
++             * DoorTransition_WalkOutOfDoor). */
 +            {
 +                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
 +                platrevamp_follow_stepped_out(fieldSystem, 1);
@@ -49,7 +49,7 @@
          if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
              sub_020656AC(v0);
 +            /* platrevamp: off the stairs, the follower is under the player
-+             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++             * again, hidden until the next step (HeartGold's DoorTransition_WalkIntoSideDoor). */
 +            {
 +                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
 +                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
@@ -62,7 +62,7 @@
          if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
              sub_020656AC(v0);
 +            /* platrevamp: off the stairs, the follower is under the player
-+             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++             * again, hidden until the next step (HeartGold's DoorTransition_WalkIntoSideDoor). */
 +            {
 +                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
 +                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));
@@ -75,7 +75,7 @@
          if (LocalMapObj_CheckAnimationFinished(v0) == 1) {
              sub_020656AC(v0);
 +            /* platrevamp: off the stairs, the follower is under the player
-+             * again, hidden until the next step (HeartGold's ov01_021E9AA8). */
++             * again, hidden until the next step (HeartGold's DoorTransition_WalkIntoSideDoor). */
 +            {
 +                extern void platrevamp_follow_stepped_out(FieldSystem *fs, int dir);
 +                platrevamp_follow_stepped_out(fieldSystem, PlayerAvatar_GetFacingDir(fieldSystem->playerAvatar));

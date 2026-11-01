@@ -3,8 +3,8 @@
 
     engine_overlay.py <decomp-checkout> <engine-dir> [--check]
 
-The same overlay fills ports/pokeheartgold and ports/pokeblack from their own
-decompilations (ports/README.md); engine/ is the case the prose below describes.
+The same overlay fills ports/pokeblack from its own decompilation
+(ports/README.md); engine/ is the case the prose below describes.
 
 engine/ tracks only the port: pc/, 3ds/ and the tools it adds or edits. The
 port's makefiles and scripts find the decompilation as their own parent folder

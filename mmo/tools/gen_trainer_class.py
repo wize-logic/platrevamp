@@ -59,9 +59,9 @@ HG_ENCOUNTER_BGM = "src/field_bgm.c"
 # The two tables a class byte still indexes in HeartGold's assembly: what a
 # class pays per level of its last monster (the battle overlay's
 # sPrizeMoneyTbl, one row per class) and which theme its fight opens with
-# (unk_020517A4.s: a class -> parameter list, then parameter -> sequence).
+# (battle_intro_config.c: a class -> parameter list, then parameter -> sequence).
 HG_PRIZES = "asm/overlay_12_battle_command.s"
-HG_BATTLE_BGM = "asm/unk_020517A4.s"
+HG_BATTLE_BGM = "src/battle_intro_config.c"
 
 # APPENDED, not stood in for. A class this game has no drawing of used to
 # fight as one of two plain classes, nameless and prizeless. Now the porter
@@ -210,20 +210,20 @@ def hg_prizes(tree: Path) -> dict[str, int]:
 def hg_battle_bgm(tree: Path) -> dict[str, str]:
     """The theme a class's fight opens with, by class constant.
 
-    Two tables: `_020FC3CA` maps a class to a parameter (`CLASS | (n << 10)`)
-    and `_020FC40A` maps the parameter to an intro effect and a sequence. A
-    class in neither plays the plain trainer theme, which the caller writes
-    as `-`.
+    Two tables: `sTrainerBattleIntroParams` maps a class to a parameter and
+    `sBattleIntroEffectsAndMusic` maps the parameter to an intro effect and a
+    sequence. A class in neither plays the plain trainer theme, which the
+    caller writes as `-`.
     """
     text = (tree / HG_BATTLE_BGM).read_text()
-    m1 = re.search(r"_020FC3CA:\n(.*?)\n_020FC40A:", text, re.S)
-    m2 = re.search(r"_020FC40A:\n(.*?)\n\s*\.text", text, re.S)
+    m1 = re.search(r"sTrainerBattleIntroParams\[\d*\]\s*=\s*\{(.*?)\n\};", text, re.S)
+    m2 = re.search(r"sBattleIntroEffectsAndMusic\[\d*\]\s*=\s*\{(.*?)\n\};", text, re.S)
     if m1 is None or m2 is None:
         die("the class and parameter tables moved in %s" % (tree / HG_BATTLE_BGM))
     param_of = {c: int(n) for c, n in
-                re.findall(r"TRAINERCLASS_(\w+)\s*\|\s*\((\d+)\s*<<\s*10\)",
+                re.findall(r"\{\s*TRAINERCLASS_(\w+)\s*,\s*(\d+)\s*\}",
                            m1.group(1))}
-    seqs = re.findall(r"\.short\s+(?:0x[0-9A-Fa-f]+|\d+),\s*(SEQ_\w+)",
+    seqs = re.findall(r"\{\s*(?:0x[0-9A-Fa-f]+|\d+)\s*,\s*(SEQ_\w+)\s*\}",
                       m2.group(1))
     out = {}
     for cls, n in param_of.items():

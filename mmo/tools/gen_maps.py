@@ -219,7 +219,7 @@ def main(argv: list[str]) -> int:
         "# so a Johto town is announced on Johto's sign and not on Sinnoh's.",
         "#",
         "# CAM is the header's own cameraType: which of the source game's",
-        "# seventeen camera templates (its overlay 1 table, ov01_02206478)",
+        "# seventeen camera templates (its overlay 1 table, sFieldCameraPresets)",
         "# the map is viewed through. tools/portmap.py appends those",
         "# seventeen after this game's own and names each ported header's,",
         "# so a Johto gym is looked at the way its own game looked at it.",

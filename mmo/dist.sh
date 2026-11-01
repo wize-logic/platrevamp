@@ -315,7 +315,7 @@ windows_pin_host() {
 # saw, and a host whose make was invoked without RELEASE generates a pin
 # saying so while this run still believes it asked for a release. That is
 # exactly what happened to the android host, and nothing here noticed for as
-# long as it took a player to find the Pokegear button in a published APK.
+# long as it took a player to find a working build's button in a published APK.
 check_dev_features() {  # check_dev_features <host>
     local pin dev
     pin="$(build_dir "$1")/gen/endpoint_pin.h"
@@ -327,8 +327,8 @@ check_dev_features() {  # check_dev_features <host>
            "$pin" | head -1)"
     if [[ "$dev" != 0 ]]; then
         bad "the $1 build compiled DEV_FEATURES=${dev:-<unset>}: this release"
-        bad "would carry the working build's screens -- the Pokegear button,"
-        bad "the Johto & Kanto trainer card and the boat to Olivine."
+        bad "would carry the working build's screens -- the Johto & Kanto"
+        bad "trainer card and the boat to Olivine."
         bad "Its make was not given RELEASE=1 (mmo/dist.sh, build_host)."
         return 1
     fi
@@ -356,7 +356,7 @@ build_dir() {  # build_dir <host>
     # and not before it. It is a release/debug pair like the other two: this
     # said it was not for a while, and the android make was then left without
     # RELEASE to match, which is how a release APK came to carry the working
-    # build's Pokegear button (see build_host).
+    # build's screens (see build_host).
     if [[ "$1" == android ]]; then
         printf '%s' "$d/android$([[ "$RELEASE" -eq 1 ]] && printf -- -release)"
         return
@@ -403,8 +403,8 @@ build_host() {  # build_host <host>
         # RELEASE, FOR THE SAME REASON THE OTHER TWO GET IT, and it was
         # missing here. Without it Makefile.android falls back to RELEASE=0
         # and so to DEV_FEATURES=1, and every published APK carried the
-        # screens a release is supposed to have none of -- the Pokegear
-        # button on the HUD bar and the Johto & Kanto trainer card
+        # screens a release is supposed to have none of -- the Johto &
+        # Kanto trainer card
         # (mmo/Makefile, DEV_FEATURES). It also
         # compiled the client at the working build's -O1 -g.
         android) make -C "$ROOT" -f Makefile.android -j"$JOBS" \

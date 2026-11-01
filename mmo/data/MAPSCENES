@@ -563,6 +563,6 @@ hg  whirl_islands_b1f                      -
 hg  whirl_islands_b2f                      -
 hg  whirl_islands_b3f                      -
 hg  whirl_islands_b3f_lugia_cave           FLAG_HIDE_WHIRL_ISLANDS_BOTTOM_KIMONO_GIRLS=0x245
-hg  wifi_multi_battle_area                 ?  # ScrCmd_284
+hg  wifi_multi_battle_area                 ?  # CommClubStartCardExchange
 hg  wifi_plaza_warp_room                   -
-hg  wifi_single_battle_area                ?  # ScrCmd_284
+hg  wifi_single_battle_area                ?  # CommClubStartCardExchange

@@ -98,6 +98,13 @@
          swipe keyguard with its window revoked. The idle doze also swallowed
          every adb-driven session before these two.
 
+         keyboard|keyboardHidden|navigation: a Bluetooth pad or keyboard
+         paired mid-session changes all three, and a change the activity
+         does not claim is one Android answers by destroying it: the
+         session ended the moment a controller connected. Claimed, it is a
+         callback the native side logs and otherwise ignores
+         (APP_CMD_CONFIG_CHANGED, mmo_android_main.c).
+
          No windowSoftInputMode here, on purpose: NativeActivity.onCreate
          sets the window's mode itself, over the manifest, so the one that
          holds is set in PlatRevampActivity.onCreate after super. -->
@@ -108,7 +115,7 @@
               android:screenOrientation="sensorLandscape"
               android:showWhenLocked="true"
               android:turnScreenOn="true"
-              android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode">
+              android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|density|smallestScreenSize|uiMode">
       <!-- The .so this loads: lib/<abi>/libpokeplatinum.so (armeabi-v7a on a device, x86 on the emulator), which is
            the engine, this client and the code beside this file, fused. -->
       <meta-data android:name="android.app.lib_name" android:value="pokeplatinum" />

@@ -8,7 +8,7 @@
  * is not in this file and was not written for it. This game already has that
  * routine (`ov5_021F5F24`, the object-following emote), and it is step for step,
  * constant for constant, the routine HeartGold's own follower emote runs
- * (`ov01_02203CB8`). Two games, one effect. So the effect stays the engine's.
+ * (`EmoteBubbleEffect_Update`). Two games, one effect. So the effect stays the engine's.
  *
  * WHAT IS HERE IS THE PICTURE. This game draws two bubbles over a person's head
  * and HeartGold draws fourteen over a Pokemon's, and they are not the same two.
@@ -34,7 +34,7 @@
  * resources 0..16. Twenty is clear of all four with room either side.
  *
  * origin: decomp | the carried members and which is which -- pokeheartgold
- * asm/overlay_01_02203A18.s (ov01_02203B28's model load, and ov01_02209544,
+ * src/field/field_emote_bubble.c (EmoteBubble_LoadGfx's model load, and sEmoteBubbleFiles,
  * the fourteen (texture, sequence) pairs). The registration, the rebuild and
  * the fallback are ours; the effect they feed is this game's own.
  */

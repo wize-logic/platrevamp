@@ -1,8 +1,9 @@
-# Every decompilation this repository reads is a submodule under decomp/, each
-# pret's own public repository at the commit recorded here: pokeplatinum (the
-# engine's decompilation, at mmo/ENGINE_COMMIT), pokeheartgold, pokeemerald and
-# pokefirered, plus pokemodding's pokeblack. pokeheartgold and pokeblack also
-# carry this project's own ports of them, in ports/ (ports/README.md).
+# Every decompilation this repository reads is a submodule under decomp/, at
+# the commit recorded here: pret's pokeplatinum (the engine's decompilation, at
+# mmo/ENGINE_COMMIT), pokeemerald and pokefirered; ctrl-cheeb-del's fork of
+# pokeheartgold, which is decompiled whole; and pokemodding's pokeblack.
+# pokeblack also carries this project's own port of it, in ports/
+# (ports/README.md).
 # `git submodule update --init` restores all of them.
 #
 # A machine that also works on those trees elsewhere can point DECOMP_DIR at
@@ -17,7 +18,7 @@
 	url = https://github.com/pret/pokeplatinum
 [submodule "decomp/pokeheartgold"]
 	path = decomp/pokeheartgold
-	url = https://github.com/pret/pokeheartgold
+	url = https://github.com/ctrl-cheeb-del/pokeheartgold
 [submodule "decomp/pokeemerald"]
 	path = decomp/pokeemerald
 	url = https://github.com/pret/pokeemerald

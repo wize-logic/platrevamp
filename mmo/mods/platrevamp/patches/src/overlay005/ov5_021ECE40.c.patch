@@ -74,7 +74,7 @@
      v1.z += (FX32_ONE * 6);
  
 +    /* platrevamp: the follower Pokemon's picture bobs as it walks and rises
-+     * over a ledge, HeartGold's ov01_02205470 and ov01_022054E0 on its
++     * over a ledge, HeartGold's FollowMon_GetFasterMovement and FollowMon_GetHopHeight on its
 +     * billboard (mods/platrevamp/src/platrevamp_follow_move.c). Everyone else
 +     * answers 0. */
 +    {

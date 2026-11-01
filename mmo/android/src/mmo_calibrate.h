@@ -20,8 +20,9 @@ int mmo_calibrate_cap(void);
 /* The hd3d this session runs at, from wherever it was decided. */
 void mmo_calibrate_session_level(int hd3d);
 
-/* One line of the engine's output. Only pc-pace lines are read. Called on
- * the log pump's thread. */
+/* One line of the engine's output. Only pc-pace lines are read, and a
+ * block the platform reports as thermally throttled is not counted
+ * (mmo_calibrate.c says how). Called on the log pump's thread. */
 void mmo_calibrate_note_line(const char *line);
 
 /* The app went to the background (1) or came back (0). A backgrounded

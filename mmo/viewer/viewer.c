@@ -130,6 +130,10 @@ struct viewer {
     uint64_t torn, presented;
     uint32_t *scaled[2];
     uint32_t *mid;               /* scale2x rs==4 scratch */
+    /* The scale each texture's picture was uploaded at: the render scale,
+     * except engine A's screen while the GPU combines its 3D layer, which
+     * holds the native composite (viewer_present). */
+    int tex_rs[2];
 };
 
 static void view_sleep_ms(int ms)
@@ -947,23 +951,26 @@ static void viewer_draw_ui(struct viewer *vw, int win_w, int win_h,
  * and only crops the lower one to the 256-column panel (inset in the 3:2
  * dest). The other three layouts still present the panel on both sides, so
  * their dest sizes and screenshot pins do not move.
+ *
+ * Each in its own texture's pixels: `rs` is the scale each texture was
+ * uploaded at (viewer.tex_rs), which is not always the window's.
  */
 static void view_src_rects(const struct view_opts *o, int sw, int sh,
-                           SDL_Rect *src0, SDL_Rect *src1)
+                           const int rs[2], SDL_Rect *src0, SDL_Rect *src1)
 {
     struct platrevamp_rect panel;
 
-    platrevamp_view_panel_src(sw, sh, o->rs, &panel);
+    platrevamp_view_panel_src(sw, sh, rs[0], &panel);
     if (o->layout == PLATREVAMP_LAYOUT_FILL) {
         src0->x = 0;
         src0->y = 0;
-        src0->w = sw * o->rs;
-        src0->h = sh * o->rs;
-        view_sdl_rect(src1, &panel);
+        src0->w = sw * rs[0];
+        src0->h = sh * rs[0];
     } else {
         view_sdl_rect(src0, &panel);
-        *src1 = *src0;
     }
+    platrevamp_view_panel_src(sw, sh, rs[1], &panel);
+    view_sdl_rect(src1, &panel);
 }
 
 static void viewer_claim_input(struct viewer *vw)
@@ -1122,6 +1129,7 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
          * the seqlock's frame straight out (viewer_present), so this would be
          * 8.4 MB a screen -- the widest page at the highest scale -- that
          * nothing can ever read, on a handheld, twice. */
+        vw->tex_rs[i] = o->rs;
         vw->scaled[i] = o->rs > 1
                         ? malloc((size_t)PLATREVAMP_VIEW_FRAME_WORDS
                                  * o->rs * o->rs * 4)
@@ -1705,7 +1713,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
      * when the handoff gave one. */
     const uint32_t *fr[2] = { frame[0], frame[1] };
     SDL_Rect dst[2], src0, src1;
-    int win_w = 0, win_h = 0, upper = 0, tries, got = 0;
+    int win_w = 0, win_h = 0, upper = 0, tries, got = 0, big;
     int sw = PLATREVAMP_VIEW_W, sh = PLATREVAMP_VIEW_H;
     uint32_t s0, s1;
 
@@ -1794,7 +1802,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         vw->torn++;
         SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
         viewer_report_aspect(vw, o, win_w, win_h);
-        view_src_rects(o, vw->src_w, vw->src_h, &src0, &src1);
+        view_src_rects(o, vw->src_w, vw->src_h, vw->tex_rs, &src0, &src1);
         platrevamp_view_screen_rects(&g, vw->src_w, vw->src_h, vw->sec,
                                   win_w, win_h, rects);
         view_sdl_rect(&dst[0], &rects[0]);
@@ -1802,7 +1810,8 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
         SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
         SDL_RenderClear(vw->ren);
         SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-        viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h, o->rs);
+        viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h,
+                           vw->tex_rs[0]);
         viewer_blit_guest(vw, o, &src1, &dst[1]);
         viewer_draw_ui(vw, win_w, win_h, rects);
         view_frames_note(0);
@@ -1817,9 +1826,9 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
      * is where the game draws the world; swapped, the touch screen, because
      * that is where the world is then (see platrevamp_view_geom.swapped).
      */
+    big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1) : (upper ? 1 : 0);
     {
-        int big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1)
-                                                 : (upper ? 1 : 0);
+        int i;
 
         /*
          * AT SCALE 1 THERE IS NOTHING TO SCALE, and the buffer the seqlock
@@ -1836,36 +1845,54 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
          * Scale 1 is not a corner either -- the front door picks it for every
          * filter but scale2x (mmo_frontdoor_apply), because both resolutions
          * hand over a frame that already carries the engine's own sub-pixels.
+         *
+         * THE SCREEN THE GPU COMBINES GOES UP NATIVE, whatever the scale.
+         * With the 3D layer kept (hd3d_on) engine A's screen on the page is
+         * the 2D planes alone, and the presenter's combine reads it texel for
+         * texel beside the recording's own per-pixel inputs -- the layers
+         * under the 3D and the status byte -- which are native too. A
+         * composite prescaled for scale2x would be read rs times too far into
+         * its corner, which is a quarter of the planes and no 3D map, and its
+         * smoothed edges would disagree with the status byte about which
+         * pixels are 3D. The combined picture comes back at the render grid,
+         * past any prescale, and stands in for the whole texture, so
+         * prescaling what it replaces is work nobody sees. That texture takes
+         * the native frame and is cut in native pixels (tex_rs 1), which is
+         * also the right picture should the presenter decline a frame. Engine
+         * A is pix[0], which goes to tex[big]; the other screen keeps the
+         * filter the player picked.
          */
-        if (o->rs > 1) {
-            platrevamp_view_upscale(fr[big], sw, sh,
-                                 vw->scaled[0], vw->mid, o->rs, o->filter);
-            platrevamp_view_upscale(fr[big ^ 1], sw, sh,
-                                 vw->scaled[1], vw->mid, o->rs, o->filter);
-            up[0] = vw->scaled[0];
-            up[1] = vw->scaled[1];
-        } else {
-            up[0] = fr[big];
-            up[1] = fr[big ^ 1];
+        vw->tex_rs[0] = vw->tex_rs[1] = o->rs;
+        if (hd3d_on) vw->tex_rs[big] = 1;
+        for (i = 0; i < 2; i++) {
+            const uint32_t *f = fr[i == 0 ? big : big ^ 1];
+
+            if (vw->tex_rs[i] > 1) {
+                platrevamp_view_upscale(f, sw, sh, vw->scaled[i], vw->mid,
+                                     vw->tex_rs[i], o->filter);
+                up[i] = vw->scaled[i];
+            } else {
+                up[i] = f;
+            }
         }
     }
     if (view_trace.on) tt2 = SDL_GetPerformanceCounter();
     /* Into the corner of a texture sized for the widest frame; the rest of it
      * is stale and never drawn, because every copy names this rect. */
     {
-        SDL_Rect full = { 0, 0, sw * o->rs, sh * o->rs };
+        int i;
 
-        SDL_UpdateTexture(vw->tex[0], &full, up[0], sw * o->rs * 4);
-        SDL_UpdateTexture(vw->tex[1], &full, up[1], sw * o->rs * 4);
-        view_src_rects(o, sw, sh, &src0, &src1);
+        for (i = 0; i < 2; i++) {
+            SDL_Rect full = { 0, 0, sw * vw->tex_rs[i], sh * vw->tex_rs[i] };
+
+            SDL_UpdateTexture(vw->tex[i], &full, up[i], full.w * 4);
+        }
+        view_src_rects(o, sw, sh, vw->tex_rs, &src0, &src1);
         /* The 3D layer is on the GPU: the presenter combines it with the
          * native composite just uploaded -- engine A's screen, wherever
          * that screen went. */
-        if (hd3d_on && o->rs == 1) {
-            int big = platrevamp_view_swaps_screens(&g) ? (upper ? 0 : 1)
-                                                     : (upper ? 1 : 0);
-
-            hd3d.tex = vw->tex[big == 0 ? 0 : 1];
+        if (hd3d_on) {
+            hd3d.tex = vw->tex[big];
             hd3d.pw = (unsigned)sw;
             hd3d.u1 = hd3d_u1;
             hd3d.u2 = hd3d_u2;
@@ -1942,7 +1969,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
     SDL_RenderClear(vw->ren);
     SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-    viewer_draw_plates(vw, &src0, &dst[0], sw, sh, o->rs);
+    viewer_draw_plates(vw, &src0, &dst[0], sw, sh, vw->tex_rs[0]);
     viewer_blit_guest(vw, o, &src1, &dst[1]);
     viewer_draw_ui(vw, win_w, win_h, rects);
     view_frames_note(s0);

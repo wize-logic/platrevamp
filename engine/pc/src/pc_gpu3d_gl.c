@@ -115,6 +115,21 @@ int pc_gpu3d_gl_active(void)
     return GlActive;
 }
 
+/*
+ * BACKGROUND (pc_gpu3d_gl.h). Written by the app's thread, read once a frame
+ * by the one that renders, and nothing else rides on it -- no other memory is
+ * published through it -- so a relaxed atomic is the whole of the contract:
+ * the frame after the store sees it, which is all "skip the GPU's work while
+ * nobody can see it" needs. Defined outside the host gate so every build
+ * links the call the app makes.
+ */
+static int GlBackground;
+
+void pc_gpu3d_gl_set_background(int on)
+{
+    __atomic_store_n(&GlBackground, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+
 #if defined(__linux__) || defined(_WIN32)
 #if defined(_WIN32)
 /*
@@ -405,6 +420,17 @@ static void (GLCALL *p_glDisableVertexAttribArray)(unsigned);
 static void (GLCALL *p_glUniform1ui)(int, unsigned);  /* GLES3; the check */
 static void (GLCALL *p_glUniformMatrix4fv)(int, int, unsigned char,
                                            const float *);
+/*
+ * A TILED GPU WRITES EVERY PLANE BACK unless it is told the plane is done
+ * with: the phone's GPU draws the frame a tile at a time in on-chip memory
+ * and, at the end of the pass, stores each attachment out to its texture --
+ * depth and stencil included, though nothing reads this frame's depth after
+ * the frame. glInvalidateFramebuffer is that telling. Core in GLES 3.0 and in
+ * desktop GL 4.3; optional here, NULL on a desktop GL older than that, and a
+ * NULL is only a frame that stores what it did not need to.
+ */
+static void (GLCALL *p_glInvalidateFramebuffer)(unsigned, int,
+                                                const unsigned *);
 
 /* The kept context: brought up once at selection, current on the main
  * thread -- render_frame_now() runs there -- for the rest of the run. */
@@ -438,6 +464,8 @@ static unsigned PackFbo, PackTex, PackProg;
  * into it and the quad would be read out of the middle of the town.
  */
 static unsigned VertVbo;
+/* Frames answered without drawing while the app was in the background. */
+static unsigned long long GlBgFrames;
 /*
  * AND ONE FOR THE CASTERS. The shadow pass drew from client-side arrays,
  * which makes the driver re-copy the vertex data on EVERY draw, and that
@@ -513,10 +541,23 @@ static uint32_t *TexScratch;        /* the converter's output           */
  * touches the texture.
  */
 #define KEEP_SLOTS 3
+/*
+ * TWO BANKS OF THE RING, because a grid that moves used to empty it: the
+ * images were remade in place and the latest set to none, so between the
+ * resize and the first frame published at the new grid a presenter asking
+ * got nothing, and the window showed a frame with no 3D layer in it. Now the
+ * new grid's images are made in the other bank, the old bank's frames stay
+ * acquirable at their own grid and serial, and a slot moves to the new bank
+ * only when a frame is drawn into it. The old bank is let go once nothing
+ * the presenter can reach still names it (keep_bank_drop). Slot numbers stay
+ * 0..2 -- the presenter keys its own textures by them -- and each slot
+ * carries the bank, grid and serial of the frame it holds.
+ */
+#define KEEP_BANKS 2
 static int KeepWanted;                 /* pc_gpu3d_gl_keep(1) asked       */
 static int KeepOn;                     /* ...and the display could        */
-static unsigned KeepTex[KEEP_SLOTS];
-static EGLImageKHR KeepImg[KEEP_SLOTS];
+static unsigned KeepTex[KEEP_BANKS][KEEP_SLOTS];
+static EGLImageKHR KeepImg[KEEP_BANKS][KEEP_SLOTS];
 static EGLSyncKHR KeepDone[KEEP_SLOTS];
 static EGLSyncKHR KeepFree[KEEP_SLOTS];
 static int KeepLatest = -1, KeepHeld = -1;
@@ -524,8 +565,14 @@ static int KeepDrawing = -1;           /* the slot the producer is in now */
 static unsigned KeepFrame[KEEP_SLOTS]; /* which published frame a slot holds */
 static unsigned KeepPublished;         /* frames published, the id above   */
 static int KeptThis = -1;              /* this frame's slot, or the rows  */
-static int KeepW, KeepH;               /* the grid the images hold        */
+static int KeepBank;                   /* the bank new frames are drawn in */
+static int KeepBankLive[KEEP_BANKS];   /* the bank's images exist         */
+static int KeepW, KeepH;               /* the grid KeepBank's images hold */
 static unsigned KeepSerial;            /* moves when the images are remade */
+/* Per slot, the frame it holds: which bank, at what grid, of which serial. */
+static int KeepSlotBank[KEEP_SLOTS];
+static int KeepSlotW[KEEP_SLOTS], KeepSlotH[KEEP_SLOTS];
+static unsigned KeepSlotSerial[KEEP_SLOTS];
 #if defined(_WIN32)
 /* Win32's own, for the reason pc_workers.c gives at length: mingw's
  * libwinpthread reaches for symbols that stop the exe loading on the oldest
@@ -1468,6 +1515,7 @@ static int gl_sym_all(void)
         { &p_glDisableVertexAttribArray, "glDisableVertexAttribArray" },
         { NULL, NULL }
     };
+    void *inv;
 
     for (e = entries; e->name != NULL; e++) {
         void *fn = gl_sym(e->name);
@@ -1489,6 +1537,11 @@ static int gl_sym_all(void)
             memcpy(&p_glBindSampler, &b, sizeof b);
             memcpy(&p_glSamplerParameteri, &c, sizeof c);
         }
+    }
+    /* Optional too: the planes a frame is done with (gl_discard). */
+    inv = gl_sym("glInvalidateFramebuffer");
+    if (inv != NULL) {
+        memcpy(&p_glInvalidateFramebuffer, &inv, sizeof inv);
     }
     return 0;
 }
@@ -1632,6 +1685,20 @@ static int gl_context_up_win(void)
         gl_win_down();
         return -1;
     }
+    /* wglGetProcAddress is not a promise the function works: some drivers
+     * answer an address for a name their context does not implement. So
+     * the invalidate is taken only where the context says it has it, 4.3
+     * or the ARB extension, and a NULL is only a frame that stores its
+     * depth (the immediate-mode desktop GPU this path runs on does not
+     * care either way). */
+    if (major * 100 + minor < 403) {
+        const unsigned char *ex = p_glGetString(GL_EXTENSIONS);
+
+        if (ex == NULL
+            || strstr((const char *)ex, "GL_ARB_invalidate_subdata") == NULL) {
+            p_glInvalidateFramebuffer = NULL;
+        }
+    }
     InitializeCriticalSection(&KeepLock);
 
     /* MIN and MAX have been blend equations in core OpenGL since 1.4, so a
@@ -1664,7 +1731,7 @@ static int gl_context_up(void)
                                       EGL_NONE };
     static const EGLint pbattr[] = { EGL_WIDTH, 64, EGL_HEIGHT, 64,
                                      EGL_NONE };
-    const unsigned char *renderer = NULL, *version = NULL, *exts = NULL;
+    const unsigned char *renderer = NULL, *version = NULL;
 
 #if defined(__ANDROID__)
     /*
@@ -1801,9 +1868,14 @@ static int gl_context_up(void)
 
     renderer = p_glGetString(GL_RENDERER);
     version = p_glGetString(GL_VERSION);
-    exts = p_glGetString(GL_EXTENSIONS);
-    GlHaveMaxBlend = exts != NULL
-                  && strstr((const char *)exts, "GL_EXT_blend_minmax") != NULL;
+    /* MIN and MAX are core blend equations from GLES 3.0 on, and a context
+     * this path accepted is GLES3 (ctxattr asks for 3, the config for the
+     * ES3 bit, and eglCreateContext refuses rather than hand back less), so
+     * GL_EXT_blend_minmax is only the GLES2 spelling of something every
+     * context here has. Reading it took the DS's alpha rule away on every
+     * driver that no longer lists the old name -- the Windows path's
+     * reasoning above, for the other API. */
+    GlHaveMaxBlend = 1;
     fprintf(stderr, "pc-gpu3d: gl context up -- EGL %d.%d, %s, %s\n",
             major, minor,
             renderer != NULL ? (const char *)renderer : "(renderer unknown)",
@@ -1890,7 +1962,11 @@ static int gl_program_up(void)
         "precision highp float;\n"
         "in vec4 vCol;\n"
         "in vec2 vTex;\n"
-        "uniform sampler2D uTex;\n"
+        /* highp on every sampler whose texel is decoded as t * 255.0: the
+         * GLSL ES default for a sampler is lowp, and a driver that takes it
+         * at its word returns fewer bits than the byte the arithmetic
+         * recovers (desktop GLSL accepts the qualifier and ignores it). */
+        "uniform highp sampler2D uTex;\n"
         "uniform vec2 uId;\n"
         "uniform float uCut;\n"
         "layout(location = 0) out vec4 oCol;\n"
@@ -1987,8 +2063,8 @@ static int gl_post_up(void)
         GLSL_VERSION
         "precision highp float;\n"
         "precision highp int;\n"
-        "uniform sampler2D uCol;\n"
-        "uniform sampler2D uIdT;\n"
+        "uniform highp sampler2D uCol;\n"
+        "uniform highp sampler2D uIdT;\n"
         "uniform highp sampler2D uDep;\n"
         "uniform vec3 uEdge[8];\n"
         "uniform int uClearId;\n"
@@ -2212,62 +2288,20 @@ static int gl_post_up(void)
  */
 static int gl_grid_apply(void)
 {
-    unsigned status;
+    unsigned status, err;
+    int guard = 0;
+
+    /* Whatever an earlier call left in the error flag is not this one's:
+     * the frame's own check owns it. Cleared so the check after the
+     * storage below answers for the storage alone. */
+    while (p_glGetError() != GL_NO_ERROR && ++guard < 16) {
+    }
 
     p_glBindTexture(GL_TEXTURE_2D, FboTex);
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RndW, RndH, 0, GL_RGBA,
                    GL_UNSIGNED_BYTE, NULL);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
-    /* The kept ring at the same grid: storage respecified, which orphans
-     * the old images, so those go first and new ones are made after. A
-     * presenter still sampling an old image keeps its storage alive by
-     * itself; it sees the serial move and binds the new one. */
-    if (KeepOn) {
-        int i;
-
-        for (i = 0; i < KEEP_SLOTS; i++) {
-            static const EGLint attrs[] = { EGL_GL_TEXTURE_LEVEL_KHR, 0,
-                                            EGL_NONE };
-
-            if (KeepImg[i] != NULL) {
-                p_eglDestroyImageKHR(GlDpy, KeepImg[i]);
-                KeepImg[i] = NULL;
-            }
-            if (KeepTex[i] == 0) {
-                p_glGenTextures(1, &KeepTex[i]);
-            }
-            p_glBindTexture(GL_TEXTURE_2D, KeepTex[i]);
-            p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RndW, RndH, 0, GL_RGBA,
-                           GL_UNSIGNED_BYTE, NULL);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                              GL_NEAREST);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                              GL_NEAREST);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
-                              GL_CLAMP_TO_EDGE);
-            p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
-                              GL_CLAMP_TO_EDGE);
-            KeepImg[i] = p_eglCreateImageKHR(GlDpy, GlCtx,
-                                             EGL_GL_TEXTURE_2D_KHR,
-                                             (void *)(uintptr_t)KeepTex[i],
-                                             attrs);
-            if (KeepImg[i] == NULL) {
-                fprintf(stderr, "pc-gpu3d: keep stood down -- no EGLImage"
-                                " for a %d x %d slot; the run lands its"
-                                " frames\n", RndW, RndH);
-                KeepOn = 0;
-                break;
-            }
-        }
-        keep_lock();
-        KeepSerial++;
-        KeepLatest = -1;                /* nothing drawn at this grid yet */
-        KeepW = RndW;
-        KeepH = RndH;
-        keep_unlock();
-    }
 
     p_glBindTexture(GL_TEXTURE_2D, ScratchTex);
     p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RndW, RndH, 0, GL_RGBA,
@@ -2320,8 +2354,89 @@ static int gl_grid_apply(void)
                         RndH);
         return -1;
     }
+    /* A texture the driver could not find memory for is still complete to
+     * look at -- it is the error flag that says so (GL_OUT_OF_MEMORY), and
+     * left unread it would refuse every frame after as a gl-error. */
+    err = p_glGetError();
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr, "pc-gpu3d: gl refused -- the grid's storage did not"
+                        " come (0x%X) at %d x %d\n", err, RndW, RndH);
+        return -1;
+    }
     p_glViewport(0, 0, RndW, RndH);
     return 0;
+}
+
+/*
+ * THE KEPT RING AT A NEW GRID, after gl_grid_apply() has the rest of the
+ * storage there: the bank the old grid's frames are not in is (re)made at
+ * the new grid, and new frames go to it from now on. The old bank is left
+ * standing -- its frames are what a presenter gets until the first frame at
+ * the new grid is published -- and only a slot of the bank being remade,
+ * if it is still the latest (two grids in a row with no frame between),
+ * stops being acquirable; its storage goes with the respecification, and a
+ * presenter that bound it keeps its own copy alive by itself.
+ */
+static void keep_grid(void)
+{
+    static const EGLint attrs[] = { EGL_GL_TEXTURE_LEVEL_KHR, 0, EGL_NONE };
+    int b, i;
+
+    if (!KeepOn) {
+        return;
+    }
+    b = KeepBankLive[KeepBank] ? KeepBank ^ 1 : KeepBank;
+    keep_lock();
+    for (i = 0; i < KEEP_SLOTS; i++) {
+        if (KeepSlotBank[i] == b && KeepDone[i] != NULL) {
+            /* A frame of the bank about to be remade: nobody may take it. */
+            KeepSlotSerial[i] = 0u;
+            if (KeepLatest == i) {
+                KeepLatest = -1;
+            }
+        }
+    }
+    keep_unlock();
+    for (i = 0; i < KEEP_SLOTS; i++) {
+        if (KeepImg[b][i] != NULL) {
+            p_eglDestroyImageKHR(GlDpy, KeepImg[b][i]);
+            KeepImg[b][i] = NULL;
+        }
+        if (KeepTex[b][i] == 0) {
+            p_glGenTextures(1, &KeepTex[b][i]);
+        }
+        p_glBindTexture(GL_TEXTURE_2D, KeepTex[b][i]);
+        p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, RndW, RndH, 0, GL_RGBA,
+                       GL_UNSIGNED_BYTE, NULL);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        KeepImg[b][i] = p_eglCreateImageKHR(GlDpy, GlCtx,
+                                            EGL_GL_TEXTURE_2D_KHR,
+                                            (void *)(uintptr_t)KeepTex[b][i],
+                                            attrs);
+        if (KeepImg[b][i] == NULL) {
+            fprintf(stderr, "pc-gpu3d: keep stood down -- no EGLImage"
+                            " for a %d x %d slot; the run lands its"
+                            " frames\n", RndW, RndH);
+            keep_lock();
+            KeepOn = 0;
+            KeepLatest = -1;
+            keep_unlock();
+            return;
+        }
+    }
+    keep_lock();
+    KeepBank = b;
+    KeepBankLive[b] = 1;
+    KeepSerial++;
+    if (KeepSerial == 0u) {
+        KeepSerial = 1u;                /* 0 is "no frame" to the page */
+    }
+    KeepW = RndW;
+    KeepH = RndH;
+    keep_unlock();
 }
 
 /*
@@ -2353,7 +2468,7 @@ static int gl_pack_up(void)
     static const char *kFrag =
         GLSL_VERSION
         "precision highp float;\n"
-        "uniform sampler2D uSrc;\n"
+        "uniform highp sampler2D uSrc;\n"
         "out vec4 oCol;\n"
         "void main() {\n"
         "  vec4 t = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0);\n"
@@ -2428,6 +2543,7 @@ static int gl_fbo_up(void)
     if (gl_grid_apply() != 0) {
         return -1;
     }
+    keep_grid();
 
     /* The white texel: an untextured polygon is its vertex colour, and
      * modulating by exact white is the identity. */
@@ -3004,7 +3120,7 @@ static int gl_program_lit_up(void)
         "in vec3 vMatS;\n"
         "in vec3 vMatE;\n"
         "flat in vec3 vLight;\n"
-        "uniform sampler2D uTex;\n"
+        "uniform highp sampler2D uTex;\n"
         "uniform vec2 uId;\n"
         "uniform vec3 uLDir[32];\n"
         "uniform vec3 uLCol[32];\n"
@@ -3127,6 +3243,10 @@ static int gl_program_lit_up(void)
         "  vec3 dvx = dFdx(vView);\n"
         "  vec3 dvy = dFdy(vView);\n"
         "  vec2 tdx = dFdx(vTex), tdy = dFdy(vTex);\n"
+        "  /* and the receiver's depth in the shadow map, for the bias: the"
+        " shadow's test below is behind a discard and two branches, so its"
+        " fwidth is taken here, where every pixel of the quad still runs */\n"
+        "  float shzw = fwidth((uSMat * vec4(vView, 1.0)).z * 0.5);\n"
         "  float t5 = floor(floor(t.a * 255.0 + 0.5) / 8.0 + 0.001);\n"
         "  float p5 = floor(vCol.a * 31.0 + 0.5);\n"
         "  float a5 = floor(((t5 + 1.0) * (p5 + 1.0) - 1.0) / 32.0"
@@ -3147,7 +3267,7 @@ static int gl_program_lit_up(void)
         "        return;\n"
         "      }\n"
         "      float ts = uShTexel;\n"
-        "      float bias = 0.006 + fwidth(s3.z) * 2.0;\n"
+        "      float bias = 0.006 + shzw * 2.0;\n"
         "      /* the floor is measured against flat ground with the sun down"
         " the view axis; the map's depth range is held in 64-unit steps so"
         " it stays the same distance from frame to frame */\n"
@@ -3480,7 +3600,7 @@ static int gl_program_shadow_up(void)
         "precision highp float;\n"
         "in vec2 vTex;\n"
         "in float vAlpha;\n"
-        "uniform sampler2D uTex;\n"
+        "uniform highp sampler2D uTex;\n"
         "out vec4 oCol;\n"
         "void main() {\n"
         "  vec4 t = texture(uTex, vTex);\n"
@@ -3536,13 +3656,22 @@ static int gl_shadow_up(void)
                    ShadowPx, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
     /* Sampled as a comparison: each tap answers how much of its 2 by 2
      * neighbourhood the reference passes, so the 3 by 3 window in the lit
-     * program is a soft edge rather than a stair. */
-    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+     * program is a soft edge rather than a stair. That is LINEAR with the
+     * compare on, and only then: NEAREST was set after it, on the same
+     * bound texture, so every tap answered 0 or 1 and the window stepped in
+     * ninths. The map's diagnostic view (PC_GPU3D_SHADOW_VIEW=3) samples raw
+     * depth with the compare off, and a depth texture is not filterable
+     * that way in GLES, so it alone stays NEAREST. The soft shadows' raw
+     * search has its own NEAREST sampler object (gl_soft_bind). */
     {
         const char *sv = getenv("PC_GPU3D_SHADOW_VIEW");
+        int raw = sv != NULL && atoi(sv) == 3;
 
-        if (sv == NULL || atoi(sv) != 3) {
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                          raw ? GL_NEAREST : GL_LINEAR);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+                          raw ? GL_NEAREST : GL_LINEAR);
+        if (!raw) {
             p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE,
                               GL_COMPARE_REF_TO_TEXTURE);
             p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
@@ -3553,8 +3682,6 @@ static int gl_shadow_up(void)
     if (CastVerts == NULL) {
         return -1;
     }
-    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     p_glGenFramebuffers(1, &ShadowFbo);
@@ -5378,6 +5505,76 @@ static void gl_target(int edge, unsigned final)
     }
 }
 
+/*
+ * The main framebuffer's planes this frame is done with, told to the driver
+ * (p_glInvalidateFramebuffer) after their last use. Without edge marking that
+ * is depth and stencil, right after the last batch: nothing reads them again,
+ * and on a tiled GPU this is what spares the store of both at every tile. With
+ * it the final pass has just read the scratch picture, the ID plane and depth,
+ * and all three go; their store already happened for that read, so the saving
+ * there is the driver's to find, not a promise. Binds the main framebuffer and
+ * leaves `rebind` bound after.
+ */
+static void gl_discard(int edge, unsigned rebind)
+{
+    static const unsigned kDepth[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+    static const unsigned kAll[3] = { GL_COLOR_ATTACHMENT0,
+                                      GL_COLOR_ATTACHMENT1,
+                                      GL_DEPTH_STENCIL_ATTACHMENT };
+
+    if (p_glInvalidateFramebuffer == NULL) {
+        return;
+    }
+    p_glBindFramebuffer(GL_FRAMEBUFFER, Fbo);
+    p_glInvalidateFramebuffer(GL_FRAMEBUFFER, edge ? 3 : 1,
+                              edge ? kAll : kDepth);
+    if (rebind != Fbo) {
+        p_glBindFramebuffer(GL_FRAMEBUFFER, rebind);
+    }
+}
+
+/*
+ * THE SHORE'S COPY ON A TILED GPU. The water reads the depth plane as it
+ * stands after the opaque batches, and taking that copy in the middle of the
+ * pass is, on a phone, the whole pass written out to memory and read back
+ * in: the colour and depth of every tile at the grid, twice, for one effect.
+ * At hd3d 3 and up that is the most expensive single thing a frame with water
+ * does there, so on Android at those levels the copy is not taken and the
+ * water keeps its glint and its sky but not its shore fade, foam or caustics
+ * (uWDepOn stays 0, which the lit program already answers). Below 3 the grid
+ * is small enough to pay for it, and on the desktop the copy is a blit an
+ * immediate-mode GPU does for nothing. PC_GPU3D_SHORE=1 takes the copy
+ * everywhere, =0 nowhere.
+ */
+static int gl_shore_now(void)
+{
+    static int knob = -2;               /* -1 default, 0 off, 1 on */
+    static int said;
+
+    if (knob == -2) {
+        const char *e = getenv("PC_GPU3D_SHORE");
+
+        knob = (e == NULL || e[0] == '\0') ? -1 : e[0] != '0';
+    }
+    if (knob >= 0) {
+        return knob;
+    }
+#if defined(__ANDROID__)
+    if (pc_gpu3d_render_hd() >= 3) {
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "pc-gpu3d: water -- no shore at hd3d %d on this"
+                            " GPU (the mid-pass depth copy is a whole tile"
+                            " flush; PC_GPU3D_SHORE=1 takes it)\n",
+                    pc_gpu3d_render_hd());
+        }
+        return 0;
+    }
+#endif
+    (void)said;
+    return 1;
+}
+
 /* The final pass (see gl_post_up): the picture, marked when the game
  * marks (in a band `band` grid pixels wide), fogged the DS's way when
  * `fog`, and graded when `grade` is not NULL, into `final`. Leaves PostFbo bound -- the
@@ -5554,6 +5751,53 @@ static int keep_pick(void)
  * the swap, never while a presenter could still be about to wait on it --
  * it cannot be: a slot is only drawn into while it is neither latest nor
  * held, and a presenter only waits on the latest, which it holds. */
+/*
+ * The bank the ring left behind at a grid change, let go once a frame of the
+ * new bank is the latest and the presenter holds none of the old: its images
+ * destroyed, its textures cut to a texel so the memory comes back (a phone's
+ * 4x wide grid is 4 MB a slot). A presenter that bound one of them keeps its
+ * own copy of the storage until it binds the slot's new image, which it does
+ * the first time it is handed that slot again.
+ */
+static void keep_bank_drop(void)
+{
+    int old = KeepBank ^ 1, i, busy = 0;
+
+    if (!KeepBankLive[old]) {
+        return;
+    }
+    keep_lock();
+    for (i = 0; i < KEEP_SLOTS; i++) {
+        if (KeepSlotBank[i] == old && KeepSlotSerial[i] != 0u
+            && (i == KeepLatest || i == KeepHeld)) {
+            busy = 1;
+        }
+    }
+    if (!busy) {
+        for (i = 0; i < KEEP_SLOTS; i++) {
+            if (KeepSlotBank[i] == old) {
+                KeepSlotSerial[i] = 0u;     /* nobody may name it now */
+            }
+        }
+    }
+    keep_unlock();
+    if (busy) {
+        return;
+    }
+    for (i = 0; i < KEEP_SLOTS; i++) {
+        if (KeepImg[old][i] != NULL) {
+            p_eglDestroyImageKHR(GlDpy, KeepImg[old][i]);
+            KeepImg[old][i] = NULL;
+        }
+        if (KeepTex[old][i] != 0) {
+            p_glBindTexture(GL_TEXTURE_2D, KeepTex[old][i]);
+            p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                           GL_UNSIGNED_BYTE, NULL);
+        }
+    }
+    KeepBankLive[old] = 0;
+}
+
 static void keep_publish(int slot)
 {
     EGLSyncKHR done = p_eglCreateSyncKHR(GlDpy, EGL_SYNC_FENCE_KHR, NULL);
@@ -5565,10 +5809,17 @@ static void keep_publish(int slot)
     KeepDone[slot] = done;
     KeepLatest = slot;
     KeepFrame[slot] = ++KeepPublished;
+    /* The frame's own grid, bank and serial: a presenter is told what THIS
+     * frame is, whatever the ring has moved on to since. */
+    KeepSlotBank[slot] = KeepBank;
+    KeepSlotW[slot] = KeepW;
+    KeepSlotH[slot] = KeepH;
+    KeepSlotSerial[slot] = KeepSerial;
     keep_unlock();
     if (old != NULL) {
         p_eglDestroySyncKHR(GlDpy, old);
     }
+    keep_bank_drop();
 }
 
 int pc_gpu3d_gl_keep(int on)
@@ -5582,21 +5833,40 @@ int pc_gpu3d_gl_kept(void)
     return GlActive ? KeptThis : -1;
 }
 
+unsigned pc_gpu3d_gl_kept_serial(void)
+{
+    unsigned serial = 0u;
+
+    if (GlActive && KeptThis >= 0) {
+        keep_lock();
+        serial = KeepSlotSerial[KeptThis];
+        keep_unlock();
+    }
+    return serial;
+}
+
+/* What a slot holds, for either acquire; the lock is held. */
+static void keep_fill(int slot, struct pc_gpu3d_gl_kept *out)
+{
+    out->slot = slot;
+    out->w = KeepSlotW[slot];
+    out->h = KeepSlotH[slot];
+    out->image = KeepImg[KeepSlotBank[slot]][slot];
+    out->fence = KeepDone[slot];
+    out->serial = KeepSlotSerial[slot];
+    out->frame = KeepFrame[slot];
+}
+
 int pc_gpu3d_gl_acquire(struct pc_gpu3d_gl_kept *out)
 {
     keep_lock();
-    if (!KeepOn || KeepLatest < 0 || out == NULL) {
+    if (!KeepOn || KeepLatest < 0 || out == NULL
+        || KeepSlotSerial[KeepLatest] == 0u) {
         keep_unlock();
         return 0;
     }
     KeepHeld = KeepLatest;
-    out->slot = KeepHeld;
-    out->w = KeepW;
-    out->h = KeepH;
-    out->image = KeepImg[KeepHeld];
-    out->fence = KeepDone[KeepHeld];
-    out->serial = KeepSerial;
-    out->frame = KeepFrame[KeepHeld];
+    keep_fill(KeepHeld, out);
     keep_unlock();
     return 1;
 }
@@ -5617,19 +5887,14 @@ int pc_gpu3d_gl_acquire_slot(int slot, unsigned serial,
 {
     keep_lock();
     if (!KeepOn || out == NULL || slot < 0 || slot >= KEEP_SLOTS
-        || serial != KeepSerial || KeepDone[slot] == NULL
+        || KeepSlotSerial[slot] == 0u || serial != KeepSlotSerial[slot]
+        || KeepDone[slot] == NULL
         || (slot != KeepLatest && slot == KeepDrawing)) {
         keep_unlock();
         return 0;
     }
     KeepHeld = slot;
-    out->slot = slot;
-    out->w = KeepW;
-    out->h = KeepH;
-    out->image = KeepImg[slot];
-    out->fence = KeepDone[slot];
-    out->serial = KeepSerial;
-    out->frame = KeepFrame[slot];
+    keep_fill(slot, out);
     keep_unlock();
     return 1;
 }
@@ -5780,7 +6045,7 @@ void pc_gpu3d_gl_combine_check(const uint32_t *pix, unsigned pw,
     chk_tex(5, ChkIn[5], GL_R32UI, 192, 1, GL_RED_INTEGER, GL_UNSIGNED_INT,
             ofs);
     p_glActiveTexture(GL_TEXTURE0 + 6u);
-    p_glBindTexture(GL_TEXTURE_2D, KeepTex[KeptThis]);
+    p_glBindTexture(GL_TEXTURE_2D, KeepTex[KeepSlotBank[KeptThis]][KeptThis]);
     p_glActiveTexture(GL_TEXTURE0);
 
     p_glBindFramebuffer(GL_FRAMEBUFFER, ChkFbo);
@@ -5999,6 +6264,26 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     }
     KeptThis = -1;                      /* until this frame lands somewhere */
     /*
+     * IN THE BACKGROUND (pc_gpu3d_gl_set_background) the frame is answered and
+     * not drawn: 0 polygons, so the software rasterizer does not pick the
+     * work up on the CPU, and no shadow pass, no draw, no landing and no
+     * publish. In keep mode the frame names the last published slot, so a
+     * presenter back before the next real frame shows the last picture; the
+     * rows otherwise keep whatever they last held. Read once, here: a store
+     * mid-frame takes effect on the next one.
+     */
+    if (__atomic_load_n(&GlBackground, __ATOMIC_RELAXED)) {
+        GlBgFrames++;
+        if (KeepOn && !KeepCheck) {
+            keep_lock();
+            if (KeepLatest >= 0 && KeepSlotSerial[KeepLatest] != 0u) {
+                KeptThis = KeepLatest;
+            }
+            keep_unlock();
+        }
+        return 0;
+    }
+    /*
      * THE REFUSALS AS THEY HAPPEN, not at exit: an app the OS force-stops
      * never reaches gl_report(), and a run whose overworld frames fall back
      * to soft every few frames LOOKS like a defect -- two rasterizers' edges
@@ -6055,14 +6340,54 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
      * is nothing, and a producer that could not is a frame on soft.
      */
     if (pc_gpu3d_gl_grid_w() != RndW || pc_gpu3d_gl_grid_h() != RndH) {
-        RndW = pc_gpu3d_gl_grid_w();
-        RndH = pc_gpu3d_gl_grid_h();
-        if (gl_grid_apply() != 0) {
-            GlActive = 0;
-            fprintf(stderr, "pc-gpu3d: gl stood down at %d x %d -- the run"
-                            " continues on soft\n", RndW, RndH);
+        /*
+         * AND A GRID THAT WOULD NOT COME IS ONE FRAME, NOT THE RUN. It used
+         * to stand the producer down for the session, so one allocation the
+         * driver refused at a wide layout put a phone on the CPU rasterizer
+         * until the app was restarted. Now the storage goes back to the last
+         * grid that worked (the kept ring was never touched -- keep_grid runs
+         * only on success), the frame is the software rasterizer's, and the
+         * new grid is tried again after a pause so a size that cannot be had
+         * does not cost two respecifications every frame. Said once; a grid
+         * the old size will not come back at either is the old stand-down.
+         */
+        static int failW, failH, failWait, failSaid;
+        const int oldW = RndW, oldH = RndH;
+        const int newW = pc_gpu3d_gl_grid_w(), newH = pc_gpu3d_gl_grid_h();
+
+        if (newW == failW && newH == failH && failWait > 0) {
+            failWait--;
+            GlRefused[REF_ROOM]++;
             return -1;
         }
+        RndW = newW;
+        RndH = newH;
+        if (gl_grid_apply() != 0) {
+            RndW = oldW;
+            RndH = oldH;
+            failW = newW;
+            failH = newH;
+            failWait = 120;
+            GlRefused[REF_ROOM]++;
+            if (gl_grid_apply() != 0) {
+                GlActive = 0;
+                fprintf(stderr, "pc-gpu3d: gl stood down -- %d x %d would not"
+                                " come and %d x %d would not come back; the run"
+                                " continues on soft\n", newW, newH, oldW, oldH);
+                return -1;
+            }
+            if (!failSaid) {
+                failSaid = 1;
+                fprintf(stderr, "pc-gpu3d: gl grid %d x %d would not come --"
+                                " kept at %d x %d, frames at the new grid on"
+                                " soft, tried again every 120 (said once)\n",
+                        newW, newH, oldW, oldH);
+            }
+            return -1;
+        }
+        failW = failH = 0;
+        failWait = 0;
+        keep_grid();
         fprintf(stderr, "pc-gpu3d: gl grid now %d x %d\n", RndW, RndH);
     }
     textured = (r->DispCnt & 1u) != 0;
@@ -6344,7 +6669,7 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
     if (KeepOn && !((*(volatile uint32_t *)0x04000064u) & 0x80000000u)) {
         KeptThis = keep_pick();
     }
-    final = KeptThis >= 0 ? KeepTex[KeptThis] : FboTex;
+    final = KeptThis >= 0 ? KeepTex[KeepBank][KeptThis] : FboTex;
     /* Edge marking is a final pass over the drawn planes; a frame with
      * nothing drawn marks nothing and is the clear, straight to `final`.
      * The world's grade rides the same pass. */
@@ -6486,7 +6811,8 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             }
 
             if (b->blend && LightMode != 0 && WaterOn && FrameWater
-                && !WaterCopied && p_glBlitFramebuffer != NULL) {
+                && !WaterCopied && p_glBlitFramebuffer != NULL
+                && gl_shore_now()) {
                 /* The water's shore reads the ground under it: the depth
                  * plane as it stands after the opaque batches, copied out
                  * because a fragment may not sample the plane it tests
@@ -6569,6 +6895,9 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
             p_glBindSampler(2u, 0u);    /* the post pass reads unit 2 raw */
         }
     }
+    if (!edge) {
+        gl_discard(0, Fbo);             /* depth and stencil: read by nobody */
+    }
     /* Last, the DS's own order: edge marking is a final pass. */
     if (edge) {
         /* The band in grid pixels: the grid is 192 rows a DS screen. */
@@ -6579,6 +6908,7 @@ int pc_gpu3d_gl_frame(struct PcGxPolygon **polys, int npolys)
         if (band < 1.0f) band = 1.0f;
         gl_post(r, reversed, final, mark, graded ? grade : NULL, dsfog,
                 band);
+        gl_discard(1, PostFbo);         /* the planes the final pass read */
         GradeFrames += (unsigned long long)graded;
         DsFogFrames += (unsigned long long)dsfog;
         GlowFrames += (unsigned long long)(GlowN > 0);
@@ -6623,6 +6953,10 @@ static void gl_report(void)
         fprintf(stderr, " %s %llu", kRefusedName[i], GlRefused[i]);
     }
     fprintf(stderr, "\n");
+    if (GlBgFrames > 0) {
+        fprintf(stderr, "pc-gpu3d-gl: %llu frame(s) answered undrawn in the"
+                        " background\n", GlBgFrames);
+    }
     if (FilterOn) {
         fprintf(stderr, "pc-gpu3d-gl: textures filtered on %llu batch(es),"
                         " %llu sprite batch(es) left nearest\n",
@@ -6720,6 +7054,11 @@ int pc_gpu3d_gl_keep(int on)
 int pc_gpu3d_gl_kept(void)
 {
     return -1;
+}
+
+unsigned pc_gpu3d_gl_kept_serial(void)
+{
+    return 0u;
 }
 
 int pc_gpu3d_gl_acquire(struct pc_gpu3d_gl_kept *out)

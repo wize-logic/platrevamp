@@ -40,6 +40,7 @@
 #include "pc_gpu3d_combine.h"
 #include <aaudio/AAudio.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -308,6 +309,7 @@ static EGLSurface g_surf = EGL_NO_SURFACE;
 static int g_surf_gen = -1;             /* window generation the surface is on */
 static int g_dev_w, g_dev_h;            /* device pixels */
 static int g_scale = 2;                 /* logical -> device */
+static int g_gles_major;                /* the context's ES major, as GL_VERSION says */
 
 static GLuint g_prog;
 static GLint g_a_pos, g_a_uv, g_u_screen, g_u_mode, g_u_color, g_u_tex;
@@ -366,8 +368,82 @@ static int gl_ready(void)
     return g_surf != EGL_NO_SURFACE;
 }
 
+/*
+ * THE PANEL AT THE GAME'S RATE, where the system lets a window say so. A 90
+ * or 120 Hz phone otherwise refreshes this window at the panel's own rate,
+ * and every refresh is a whole present -- the viewer's copy and upload, the
+ * HD combine, the swap -- for a picture the game made once per sixtieth.
+ * Nothing in the game's pacer changes: it reads the refreshes the viewer
+ * marks (platform.h, "the display's own clock") and follows a panel that is
+ * a whole multiple of the console's frame, as 60 and 120 are, and keeps its
+ * own clock on one that is not, as 90 is. A 90 Hz panel the system moves to
+ * 60 is therefore one it starts following, by the rule it already had.
+ *
+ * ANativeWindow_setFrameRate is API 30 and this library loads on 26, so it
+ * is looked up rather than linked: an older device simply never asks. Plain
+ * setFrameRate, which only switches the panel when the switch is seamless --
+ * the variant that may blank the screen to switch would do it on every
+ * return from Home. PLATREVAMP_WINDOW_HZ overrides the rate, and 0 leaves the
+ * panel alone, for the A/B on a device. Asked once per surface, because the
+ * vote belongs to the window and a new window has none.
+ */
+typedef int32_t (*shim_set_frame_rate_fn)(ANativeWindow *, float, int8_t);
+
+static void window_frame_rate(ANativeWindow *win)
+{
+    static int looked;
+    static shim_set_frame_rate_fn set_rate;
+    /* The console's own frame, platform.c's VSYNC_GUEST_FRAME_NS. */
+    static float hz = 1e9f / 16715113.0f;
+    int32_t rc;
+
+    if (!looked) {
+        const char *e = getenv("PLATREVAMP_WINDOW_HZ");
+
+        looked = 1;
+        if (e != NULL && *e != '\0')
+            hz = (float)atof(e);
+        set_rate = (shim_set_frame_rate_fn)dlsym(RTLD_DEFAULT,
+                                                 "ANativeWindow_setFrameRate");
+        if (set_rate == NULL)
+            LOGI("window: no ANativeWindow_setFrameRate before API 30; the"
+                 " panel keeps its own rate");
+    }
+    if (set_rate == NULL || hz <= 0.0f)
+        return;
+    rc = set_rate(win, hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+    LOGI("window: asked the panel for %.2f Hz (%s)", hz,
+         rc == 0 ? "taken as a vote" : "refused");
+}
+
+/*
+ * THE CONTEXT IS LOST, which Android may do after a GPU reset or a power
+ * event, and which no other error here resembles: every object the context
+ * held is gone, so retaking the surface cannot help -- eglMakeCurrent fails
+ * on the dead context and the wait for a window that will take a surface
+ * becomes a wait for ever. Rebuilding is not on offer. The shim's own
+ * programs and textures could be made again, but the viewer's textures hold
+ * pictures only the GPU ever had (the font atlases, the theme), the engine's
+ * producer shares this display and its kept images and fences died with it,
+ * and neither of them has a way back. A session that came back with blank
+ * glyphs and no 3D would be worse than one that ends, so it ends: a line in
+ * the log saying why, and exit(), which runs this library's handlers (the
+ * card flush, the offline report -- mmo_android_main.c's __wrap_exit) and
+ * not the driver's. Never called with g_lock held, so a handler that takes
+ * it cannot deadlock behind the thread that is exiting.
+ */
+static void shim_context_lost(const char *where) __attribute__((noreturn));
+static void shim_context_lost(const char *where)
+{
+    LOGE("egl: the context is lost (%s); nothing it held survives and"
+         " nothing that drew through it can rebuild, so the app ends here",
+         where);
+    exit(1);
+}
+
 /* Take (or retake) the window surface. Called on the viewer thread with the
- * lock held; returns holding it too. */
+ * lock held; returns holding it too. 0 taken, -1 not taken (wait for another
+ * window), -2 the context is lost (shim_context_lost, after the unlock). */
 static int surface_up_locked(void)
 {
     ANativeWindow *win = g_window;
@@ -383,12 +459,15 @@ static int surface_up_locked(void)
         return -1;
     }
     if (!eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx)) {
-        LOGE("egl: cannot make current (0x%x)", eglGetError());
+        EGLint e = eglGetError();
+
+        LOGE("egl: cannot make current (0x%x)", e);
         eglDestroySurface(g_dpy, g_surf);
         g_surf = EGL_NO_SURFACE;
-        return -1;
+        return e == EGL_CONTEXT_LOST ? -2 : -1;
     }
     eglSwapInterval(g_dpy, 1);
+    window_frame_rate(win);
     {
         EGLint w = 0, h = 0;
 
@@ -554,15 +633,24 @@ const char *SDL_GetCurrentVideoDriver(void) { return "android-gles2"; }
 
 SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags)
 {
-    const EGLint want[] = {
+    const EGLint want3[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+        EGL_DEPTH_SIZE, 0,
+        EGL_NONE
+    };
+    const EGLint want2[] = {
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
         EGL_DEPTH_SIZE, 0,
         EGL_NONE
     };
-    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    const EGLint ctx3[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    const EGLint ctx2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     EGLint n = 0;
+    int asked = 3;
 
     (void)win; (void)index; (void)flags;
     /* The front door and the viewer both ask; the screen is one. The second
@@ -583,16 +671,32 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags)
         set_err("no EGL display");
         return NULL;
     }
-    if (!eglChooseConfig(g_dpy, want, &g_cfg, 1, &n) || n < 1) {
-        set_err("no ES2 8888 window config");
-        return NULL;
-    }
-    g_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx_attr);
+    /*
+     * ES 3 FIRST, AND ASKED FOR BY NAME. The viewer's own program is ES 2,
+     * but the HD combine (pc_gpu3d_combine.h) is `#version 300 es` with
+     * integer textures and glUniform1ui, and a context asked for as ES 2 is
+     * an ES 3 one only because Android's drivers happen to hand out the
+     * newest they have -- which EGL does not promise. A display with no ES 3
+     * config or context falls back to ES 2, and mmo_sdlshim_hd3d_ready then
+     * refuses, so such a device keeps the readback path it always had.
+     */
+    g_ctx = EGL_NO_CONTEXT;
+    if (eglChooseConfig(g_dpy, want3, &g_cfg, 1, &n) && n >= 1)
+        g_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx3);
     if (g_ctx == EGL_NO_CONTEXT) {
-        set_err("no ES2 context");
-        return NULL;
+        asked = 2;
+        n = 0;
+        if (!eglChooseConfig(g_dpy, want2, &g_cfg, 1, &n) || n < 1) {
+            set_err("no ES2 8888 window config");
+            return NULL;
+        }
+        g_ctx = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ctx2);
+        if (g_ctx == EGL_NO_CONTEXT) {
+            set_err("no ES2 context");
+            return NULL;
+        }
     }
-    LOGI("renderer: EGL up, waiting for the window");
+    LOGI("renderer: EGL up (asked for ES %d), waiting for the window", asked);
 
     /* Wait for the framework's first window, then take it. */
     pthread_mutex_lock(&g_lock);
@@ -642,6 +746,18 @@ SDL_Renderer *SDL_CreateRenderer(SDL_Window *win, int index, Uint32 flags)
      * may the driver dismantle itself -- the other order was a segfault in
      * libGLES_mali on every dead session (the game ends one with exit(1)). */
     atexit(shim_exit_sync);
+    /* What the driver GAVE, which is what the combine has to run on: an ES 2
+     * ask may still come back as 3, and that device keeps the GPU combine
+     * it always had. "OpenGL ES 3.2 ..." by the ES spec's own format. */
+    {
+        const char *ver = (const char *)glGetString(GL_VERSION);
+
+        g_gles_major = 2;
+        if (ver != NULL && sscanf(ver, "OpenGL ES %d", &g_gles_major) != 1)
+            g_gles_major = 2;
+        LOGI("renderer: asked for ES %d, got %s", asked,
+             ver != NULL ? ver : "(no GL_VERSION)");
+    }
     LOGI("renderer: up, %s", (const char *)glGetString(GL_RENDERER));
     /* The driver's name is a fact about the device the defaults read
      * (mmo_device.c): a software rasteriser caps the 3D scale. */
@@ -704,6 +820,12 @@ struct SDL_Texture {
     Uint8 cr, cg, cb, ca;
     void *shadow;                /* streaming lock buffer, w*4 pitch */
     SDL_Rect locked;
+    /* The last upload that started at the corner: the caller's pixels, its
+     * pitch and size. Read only by the HD combine, in the same viewer frame
+     * as the upload, to tell a composite that did not change (see "The 3D
+     * layer on the GPU"); NULL after an upload anywhere else. */
+    const unsigned char *up_px;
+    int up_pitch, up_w, up_h;
 };
 
 static int tex_mode(const SDL_Texture *t)
@@ -769,6 +891,14 @@ static void tex_upload(SDL_Texture *t, int x, int y, int w, int h,
 {
     if (!gl_ready())
         return;
+    if (x == 0 && y == 0) {
+        t->up_px = pixels;
+        t->up_pitch = pitch;
+        t->up_w = w;
+        t->up_h = h;
+    } else {
+        t->up_px = NULL;
+    }
     glBindTexture(GL_TEXTURE_2D, t->id);
     if (pitch == w * 4) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA,
@@ -1083,6 +1213,97 @@ static PFNEGLDESTROYSYNCKHRPROC p_eglDestroySyncKHR;
 static PFNEGLWAITSYNCKHRPROC p_eglWaitSyncKHR;
 static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC p_glEGLImageTargetTexture2DOES;
 static void (*p_glUniform1ui)(GLint, GLuint);
+/* The storage each of the five page inputs holds (hd_upload); 0 is none. */
+static GLint g_hd_in_fmt[5];
+static int g_hd_in_w[5], g_hd_in_h[5];
+
+/*
+ * WHAT THE LAST COMBINE WAS MADE FROM, so a present that brings nothing new
+ * can show the picture already in g_hd_out instead of making it again. On a
+ * panel faster than the game -- a 120 Hz phone the system would not move,
+ * a device older than ANativeWindow_setFrameRate -- every other present is
+ * the same page and the same kept frame, and the five uploads and the
+ * grid-sized pass were all spent on a picture identical to the one on the
+ * glass.
+ *
+ * THE SAME IS DECIDED BY CONTENT, not by a counter, because no counter here
+ * says it. The kept frame has one (the producer's frame number, with its
+ * slot and serial), but the page does not reach the shim with its sequence:
+ * a page can move while the 3D stays put -- a menu over a map the field has
+ * stopped redrawing -- and only its bytes say so. So the composite (as the
+ * viewer just uploaded it) and the five inputs are compared with what the
+ * last combine read, and copied over it when they differ. Once one input is
+ * known to differ the rest are copied without being compared, so a present
+ * that is new pays one copy of the block (about 640 KB) on top of its
+ * combine, and a present that repeats pays one compare of it instead of the
+ * uploads and the pass. Neither cost is measured on a device yet;
+ * PLATREVAMP_HD3D_REUSE=0 combines every present and skips both, for the A/B,
+ * and the 300-frame tally says how many presents were reused.
+ */
+static struct {
+    int valid;
+    int slot, w, h;
+    unsigned serial, frame, mb, pw, rs;
+    const SDL_Texture *tex;
+    unsigned char *pix;                  /* pw*4 x 192, the composite */
+    size_t pix_cap;
+    uint32_t u1[192 * 256], u2[192 * 256];
+    uint8_t st[192 * 256];
+    uint32_t bl[192 * 4], ofs[192];
+} g_hd_last;
+static unsigned g_hd_combined, g_hd_reused;   /* the 300-frame tally's */
+
+/* One input against what the last combine read: nonzero when `same` was
+ * still true and the bytes match; the shadow holds `now` either way. */
+static int hd_keep(void *shadow, const void *now, size_t n, int same)
+{
+    if (same && memcmp(shadow, now, n) == 0)
+        return 1;
+    memcpy(shadow, now, n);
+    return 0;
+}
+
+/* The composite, row by row out of the viewer's own pixels (the texture's
+ * last corner upload, made this same frame): 1 the same, 0 not, -1 when it
+ * cannot be read -- no such upload, or one too small -- and the combine then
+ * simply runs, with nothing recorded to compare the next one with. */
+static int hd_keep_pix(const SDL_Texture *t, unsigned pw, int same)
+{
+    size_t row = (size_t)pw * 4u, need = row * 192u;
+    int r;
+
+    if (t->up_px == NULL || t->up_w < (int)pw || t->up_h < 192
+        || t->up_pitch < (int)row) {
+        return -1;
+    }
+    if (g_hd_last.pix_cap < need) {
+        unsigned char *p = realloc(g_hd_last.pix, need);
+
+        if (p == NULL)
+            return -1;
+        g_hd_last.pix = p;
+        g_hd_last.pix_cap = need;
+        same = 0;
+    }
+    for (r = 0; r < 192; r++)
+        same = hd_keep(g_hd_last.pix + (size_t)r * row,
+                       t->up_px + (size_t)r * (size_t)t->up_pitch, row, same);
+    return same;
+}
+
+static int hd_reuse_on(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        const char *e = getenv("PLATREVAMP_HD3D_REUSE");
+
+        v = !(e != NULL && e[0] == '0');
+        if (!v)
+            LOGI("hd3d: PLATREVAMP_HD3D_REUSE=0 -- every present combines");
+    }
+    return v;
+}
 
 static void hd_tex_params(void)
 {
@@ -1109,6 +1330,14 @@ int mmo_sdlshim_hd3d_ready(void)
      * the viewer proper gets this same renderer afterwards. */
     if (!gl_ready() && SDL_CreateRenderer(NULL, -1, 0) == NULL) {
         LOGI("hd3d: no renderer; the readback path");
+        return 0;
+    }
+    /* The combine is ES 3 (SDL_CreateRenderer, "ES 3 first"): on an ES 2
+     * context it would not compile, and saying so is better than the log
+     * of a shader that did not. */
+    if (g_gles_major < 3) {
+        LOGI("hd3d: the context is OpenGL ES %d and the combine needs 3; the"
+             " readback path", g_gles_major);
         return 0;
     }
     exts = eglQueryString(g_dpy, EGL_EXTENSIONS);
@@ -1160,13 +1389,54 @@ int mmo_sdlshim_hd3d_ready(void)
     return 1;
 }
 
-static void hd_upload(int unit, GLuint tex, GLint ifmt, int w, int h,
-                      GLenum fmt, GLenum type, const void *data)
+/*
+ * One page input into texture unit 1 + i. STORAGE ONCE, CONTENTS EVERY
+ * FRAME: glTexImage2D on a texture the previous frame's combine may still be
+ * sampling asks the driver for new storage, and a tiler (Mali) answers by
+ * shadowing the old copy or by waiting for that frame to finish -- five
+ * times a present. The shapes never change in a run (the page's are fixed),
+ * so the storage is made the first time and whenever a shape or format
+ * does, and every other frame only replaces the texels.
+ */
+static void hd_upload(int i, GLint ifmt, int w, int h, GLenum fmt,
+                      GLenum type, const void *data)
 {
-    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, data);
-    hd_tex_params();
+    glActiveTexture(GL_TEXTURE0 + 1u + (GLenum)i);
+    glBindTexture(GL_TEXTURE_2D, g_hd_in[i]);
+    if (g_hd_in_fmt[i] != ifmt || g_hd_in_w[i] != w || g_hd_in_h[i] != h) {
+        glTexImage2D(GL_TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, data);
+        hd_tex_params();
+        g_hd_in_fmt[i] = ifmt;
+        g_hd_in_w[i] = w;
+        g_hd_in_h[i] = h;
+        return;
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, type, data);
+}
+
+/*
+ * The held slot back to the producer, with a fence behind everything this
+ * context has issued -- the combine that sampled it included -- so the
+ * producer's next draw into it waits on the GPU for that sampling to end
+ * (keep_pick in the engine's pc_gpu3d_gl.c waits on it server-side).
+ * ALWAYS WITH A FENCE: a release with none does not merely skip the wait,
+ * it replaces (and destroys) the fence an earlier release left on the slot,
+ * so the producer could draw into a texture an earlier, still-queued
+ * combine of this context has yet to read. Without a current context the
+ * fence cannot be made and the slot goes back bare, which is the one case
+ * left that trusts the producer's ordering.
+ */
+static void hd_give_back(void)
+{
+    EGLSyncKHR fence;
+
+    if (g_hd_held < 0)
+        return;
+    fence = p_eglCreateSyncKHR(g_dpy, EGL_SYNC_FENCE_KHR, NULL);
+    glFlush();
+    pc_gpu3d_gl_release(g_hd_held,
+                        fence != EGL_NO_SYNC_KHR ? (void *)fence : NULL);
+    g_hd_held = -1;
 }
 
 int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
@@ -1180,11 +1450,9 @@ int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
     if (g_hd_state != 1 || f == NULL || f->tex == NULL || !gl_ready()
         || f->pw == 0)
         return 0;
-    if (g_hd_held >= 0) {
-        /* A frame the viewer never drew: give the slot back, no fence. */
-        pc_gpu3d_gl_release(g_hd_held, NULL);
-        g_hd_held = -1;
-    }
+    /* A frame the viewer never drew: give the slot back -- fenced, because
+     * its combine was issued and may not have run yet. */
+    hd_give_back();
     /* The page's own slot first: the frame these 2D planes were composed
      * with. The latest is a map a frame ahead of the sprites whenever the
      * engine published before this read. */
@@ -1207,10 +1475,13 @@ int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
         last_frame = k.frame;
         if (named + latest >= 300u) {
             LOGI("hd3d: 300 frames -- page's slot %u, latest %u; kept frame"
-                 " stepped +0 %u, +1 %u, +2 %u, more %u",
-                 named, latest, step[0], step[1], step[2], step[3]);
+                 " stepped +0 %u, +1 %u, +2 %u, more %u; combined %u,"
+                 " reused %u",
+                 named, latest, step[0], step[1], step[2], step[3],
+                 g_hd_combined, g_hd_reused);
             named = latest = 0;
             step[0] = step[1] = step[2] = step[3] = 0;
+            g_hd_combined = g_hd_reused = 0;
         }
     }
     g_hd_held = k.slot;
@@ -1220,6 +1491,49 @@ int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
     rs = (unsigned)k.w / f->pw;
     if (rs < 1u)
         rs = 1u;
+
+    /* Nothing new: the picture in g_hd_out is this one already (g_hd_last).
+     * The slot stays held to the swap and goes back fenced like any other,
+     * so the ring the producer sees is the same either way. */
+    {
+        int same = hd_reuse_on() && g_hd_last.valid
+                   && g_hd_last.slot == k.slot && g_hd_last.serial == k.serial
+                   && g_hd_last.frame == k.frame && g_hd_last.w == k.w
+                   && g_hd_last.h == k.h && g_hd_last.pw == f->pw
+                   && g_hd_last.rs == rs && g_hd_last.mb == f->mb
+                   && g_hd_last.tex == f->tex
+                   && g_hd_out_w == k.w && g_hd_out_h == k.h;
+        int pix;
+
+        g_hd_last.slot = k.slot;
+        g_hd_last.serial = k.serial;
+        g_hd_last.frame = k.frame;
+        g_hd_last.w = k.w;
+        g_hd_last.h = k.h;
+        g_hd_last.pw = f->pw;
+        g_hd_last.rs = rs;
+        g_hd_last.mb = f->mb;
+        g_hd_last.tex = f->tex;
+        if (hd_reuse_on()) {
+            pix = hd_keep_pix(f->tex, f->pw, same);
+            same = pix > 0;
+            same = hd_keep(g_hd_last.bl, f->bl, sizeof g_hd_last.bl, same);
+            same = hd_keep(g_hd_last.ofs, f->ofs, sizeof g_hd_last.ofs, same);
+            same = hd_keep(g_hd_last.st, f->st, sizeof g_hd_last.st, same);
+            same = hd_keep(g_hd_last.u1, f->u1, sizeof g_hd_last.u1, same);
+            same = hd_keep(g_hd_last.u2, f->u2, sizeof g_hd_last.u2, same);
+            /* Comparable next time only if all of it was read this time. */
+            g_hd_last.valid = pix >= 0;
+        }
+        if (same) {
+            g_hd_reused++;
+            g_hd_for = f->tex;
+            g_hd_pw = f->pw;
+            g_hd_show = 1;
+            return 1;
+        }
+        g_hd_combined++;
+    }
 
     /* The engine's draw goes first, on the GPU's own clock. */
     if (k.fence != NULL)
@@ -1255,16 +1569,14 @@ int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
     }
 
     /* The recording, as the page carries it. */
-    hd_upload(1, g_hd_in[0], GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER,
-              GL_UNSIGNED_BYTE, f->u1);
-    hd_upload(2, g_hd_in[1], GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER,
-              GL_UNSIGNED_BYTE, f->u2);
-    hd_upload(3, g_hd_in[2], GL_R8UI, 256, 192, GL_RED_INTEGER,
-              GL_UNSIGNED_BYTE, f->st);
-    hd_upload(4, g_hd_in[3], GL_RGBA32UI, 192, 1, GL_RGBA_INTEGER,
-              GL_UNSIGNED_INT, f->bl);
-    hd_upload(5, g_hd_in[4], GL_R32UI, 192, 1, GL_RED_INTEGER, GL_UNSIGNED_INT,
-              f->ofs);
+    hd_upload(0, GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
+              f->u1);
+    hd_upload(1, GL_RGBA8UI, 256, 192, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
+              f->u2);
+    hd_upload(2, GL_R8UI, 256, 192, GL_RED_INTEGER, GL_UNSIGNED_BYTE, f->st);
+    hd_upload(3, GL_RGBA32UI, 192, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+              f->bl);
+    hd_upload(4, GL_R32UI, 192, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, f->ofs);
     /* The native composite is already in the viewer's texture, at its
      * corner, which is where the shader fetches it. */
     glActiveTexture(GL_TEXTURE0);
@@ -1308,14 +1620,7 @@ int mmo_sdlshim_hd3d_frame(const struct view_hd3d_frame *f)
  * context drew, so the engine's next draw into it waits for the panel. */
 static void hd_release_after_swap(void)
 {
-    EGLSyncKHR fence;
-
-    if (g_hd_held < 0)
-        return;
-    fence = p_eglCreateSyncKHR(g_dpy, EGL_SYNC_FENCE_KHR, NULL);
-    glFlush();
-    pc_gpu3d_gl_release(g_hd_held, (void *)fence);
-    g_hd_held = -1;
+    hd_give_back();
 }
 
 int SDL_RenderCopy(SDL_Renderer *ren, SDL_Texture *tex, const SDL_Rect *src,
@@ -2332,8 +2637,15 @@ void SDL_RenderPresent(SDL_Renderer *ren)
         surface_down_locked();
     while (!g_have_surface) {
         if (g_window != NULL && !g_release_asked) {
-            if (surface_up_locked() == 0)
+            int up = surface_up_locked();
+
+            if (up == 0)
                 break;
+            if (up == -2) {
+                /* No window will ever take a surface on this context. */
+                pthread_mutex_unlock(&g_lock);
+                shim_context_lost("make current");
+            }
             /* A window that will not take a surface: wait for a new one. */
             g_window = NULL;
         }
@@ -2346,6 +2658,11 @@ void SDL_RenderPresent(SDL_Renderer *ren)
         EGLint e = eglGetError();
 
         LOGE("egl: swap failed 0x%x", e);
+        if (e == EGL_CONTEXT_LOST)
+            shim_context_lost("swap");
+        /* The slot first, while the context is still current and a fence
+         * can still be made; once the surface is down it could not be. */
+        hd_release_after_swap();
         pthread_mutex_lock(&g_lock);
         surface_down_locked();
         pthread_mutex_unlock(&g_lock);

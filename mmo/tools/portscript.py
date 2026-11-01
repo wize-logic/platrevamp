@@ -91,8 +91,8 @@ def _move_table() -> tuple[dict[int, int], int, int]:
 _MOVES, MOVE_MAX_HG, MOVE_MAX_PL = _move_table()
 
 # THE LEAPS, as this game's own jumps. Each of the source's eight is two hops
-# (pokeheartgold asm/unk_020632B0.s, MapObjectMovementCmd105..112_Step0/2
-# through sub_020632B0: a signed tile offset per axis, a facing, a frame count
+# (pokeheartgold src/map_object_movement_commands.c, MapObjectMovementCmd105..112_Step0/2
+# through MapObject_StartJumpByOffsetMovement: a signed tile offset per axis, a facing, a frame count
 # and anim group 3, with SEQ_SE_DP_DANSA on take-off), and 109's table reuses
 # 107's steps. This game has no arc that covers five tiles in fifteen frames,
 # so a hop lands tile for tile on the jumps it does have: JumpFar is two tiles
@@ -286,22 +286,22 @@ ANSWERS = {
     # list -- the two differ only in which message bank the rows are read
     # from (NULL for the standard one).
     # Writes an object's movement type into a var and nothing else.
-    "ScrCmd_574", "TrainerIsDoubleBattle", "GetPlayerCoords",
+    "GetObjectMovementType", "TrainerIsDoubleBattle", "GetPlayerCoords",
     # Field_GetTimeOfDay into a var. Where it picks a greeting it is
     # LOWERED instead (_time_of_day below) and this line never sees it;
     # the sites that reach it write a temporary the fold cannot carry, and
     # for those zero -- morning -- is as good as any answer.
-    "ScrCmd_379",
+    "GetCurrentTimeOfDay",
     # Whether anything in the party carries Pokerus; the party is the
     # server's and the answer feeds one extra nurse line.
     "PartyHasPokerus",
     # A flag whose number sits in a var (CheckFlagVar) is still a flag of a
-    # story that never ran: clear. A Pokeathlon record (ScrCmd_724), a
-    # fashion accessory owned (ScrCmd_255, the Goldenrod tunnel shop) and a
+    # story that never ran: clear. A Pokeathlon record (GetPokeathlonStat), a
+    # fashion accessory owned (FashionEntryIsSaved, the Goldenrod tunnel shop) and a
     # rematch waiting in the phone book (GetPhoneBookRematch) are all
     # answers about a save this visitor does not have, and zero is what an
     # empty one says.
-    "CheckFlagVar", "ScrCmd_724", "ScrCmd_255", "GetPhoneBookRematch",
+    "CheckFlagVar", "GetPokeathlonStat", "FashionEntryIsSaved", "GetPhoneBookRematch",
     # The friend's sprite into an OBJ var: the hero of the other gender
     # (scrcmd_c.c, ScrCmd_GetFriendSprite), and the person wearing that var
     # is one the porter leaves behind anyway. Whether the day-care holds an
@@ -317,7 +317,7 @@ ANSWERS = {
 PRESENTATION = {
     "SetAvatarBits", "UpdateAvatarState",
     "TouchscreenMenuHide", "TouchscreenMenuShow",
-    "ShowSaveStats", "ScrCmd_436",
+    "ShowSaveStats", "LeaveOverworld",
     # The follower's own commands are not here: a Pokemon walks behind the
     # player on a ported map as it does on its own cartridge, and every one
     # of HeartGold's twenty follower commands is carried on an opcode this
@@ -329,7 +329,7 @@ PRESENTATION = {
     "DebugWatch",
     # Records three heap sizes on 0 and asserts they came back on 1: the
     # retail leak check around a scene, and nothing a player sees.
-    "ScrCmd_682",
+    "CheckFieldHeapFreeSize",
     # A camera shake with four numbers behind it; this game shakes objects,
     # not the screen, so the tremble is lost and the scene keeps its words.
     "ScreenShake",
@@ -480,17 +480,17 @@ MART_COMMANDS = ("MartBuy", "SpecialMartBuy")
 # x, z and a direction, and the number crosses through `maps`: the source's
 # header -> (this package's header, the origin its region's cut-out
 # subtracts from x and z). An interior is its own matrix and subtracts
-# nothing. HeartGold's ScrCmd_722 is the magnet train ride: mode, a spare
+# nothing. HeartGold's MagnetTrainRide is the magnet train ride: mode, a spare
 # byte, the far platform's header and the tile to stand on; the ride's own
 # picture is an overlay this port does not carry, so it lowers to a fade,
 # the warp and a fade back -- the shape both games' station scripts put
 # around their own warps.
 WARP = "Warp"
 PERSON_TO = "MovePersonFacing"
-TRAIN_RIDE = "ScrCmd_722"
+TRAIN_RIDE = "MagnetTrainRide"
 DIR_SOUTH = 1
 
-# THE SHIP OUT OF OLIVINE. HeartGold's ScrCmd_723 boards the S.S. Aqua: the
+# THE SHIP OUT OF OLIVINE. HeartGold's ShipVoyage boards the S.S. Aqua: the
 # port it leaves (0 Olivine, 1 Vermilion), a spare byte, the ship's deck and
 # the tile on it (scr_seq_0153_P01R0102.s, scr_seq_0155_P01R0104.s). The deck
 # is a cabin this port cannot sail -- its exit is MoveWarp, which nothing
@@ -502,7 +502,7 @@ DIR_SOUTH = 1
 # still refuses: no sea lane leaves Kanto. The way back is the client's
 # (mods/platrevamp/src/platrevamp_ferry.c), and the server knows both trips
 # (server.game/.../world/SeaLanes.kt).
-SHIP_BOARD = "ScrCmd_723"
+SHIP_BOARD = "ShipVoyage"
 SHIP_FROM_OLIVINE = 0
 SHIP_TO_CANALAVE_OP = 573         # SCRCMD_PLAYBOATCUTSCENE (include/data/scripts/scrcmd.h)
 BOAT_SOUTH_TO_NORTH = 0            # constants/boat_cutscene.h
@@ -512,7 +512,7 @@ CANALAVE_DOCK = (44, 750)
 
 # THE ONE QUESTION A FOLD MAY KEEP. HeartGold's GetMenuChoice IS the
 # yes/no ask: its body shows the fixed two-button touch prompt
-# (ov01_021F6ABC with 3, 3) and waits. There is no touch screen here, so
+# (FieldSystem_SetTouchscreenChoiceMenuState with 3, 3) and waits. There is no touch screen here, so
 # it lowers to this game's own yes/no box, and the fold emits the one
 # branch it cannot decide: the runtime compare, and a jump to the entry's
 # return when the answer is no. The yes arm is the line the fold already
@@ -534,7 +534,7 @@ YESNO_MARK = "yesno-branch"
 # per bucket. Each guard jumps over exactly one command, so no label outlives
 # the fold. std_nurse_joy (2002) is the shape, and every Pokemon Center in
 # both regions calls it -- morning 83, day 84, the plain welcome otherwise.
-TIME_OF_DAY = "ScrCmd_379"
+TIME_OF_DAY = "GetCurrentTimeOfDay"
 PL_GETTIMEOFDAY = 438
 
 # This game's own two mart commands, counted the same way out of
@@ -1579,7 +1579,7 @@ ARRIVAL_INERT = {END, TIME_OF_DAY, "CompareVarToValue", GOTO_IF,
 # start of this suffix, and the open-box repair inserts just before it.
 SAFE_TAIL = {"WaitButton", "CloseMsg", "HoldMsg", "ReleaseAll",
              "RestartCurrentScript", "End"}
-MSG_PRINTS = {"NonNPCMsg", "NPCMsg", "NonNPCMsgVar", "NPCMsgVar", "ScrCmd_048"}
+MSG_PRINTS = {"NonNPCMsg", "NPCMsg", "NonNPCMsgVar", "NPCMsgVar", "NPCMsgAutoScrollInLink"}
 
 
 def _tail_start(trace: list) -> int:

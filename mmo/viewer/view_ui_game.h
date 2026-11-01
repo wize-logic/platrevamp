@@ -34,7 +34,7 @@
 #define PLATREVAMP_VIEW_UI_GAME_H
 
 /* DEV_FEATURES, out of the build (mmo/Makefile): a release is a Sinnoh
- * client and the bar has no Pokegear button and no card menu in it. */
+ * client and the bar has no card menu in it. */
 #include "endpoint_pin.h"
 
 #include <stddef.h>

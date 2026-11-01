@@ -92,14 +92,14 @@ MAX_STEPS = 4096
 # src/scrcmd_c.c. A command missing from this table is refused, not guessed.
 READS = {
     "GetWeekday": "no calendar: Sunday",
-    "ScrCmd_522": "Field_GetHour: no clock, midnight",
-    "ScrCmd_379": "Field_GetTimeOfDay: no clock",
+    "GetCurrentHour": "Field_GetHour: no clock, midnight",
+    "GetCurrentTimeOfDay": "Field_GetTimeOfDay: no clock",
     "GetPhoneBookRematch": "no phone book, so no rematch",
     "CheckRegisteredPhoneNumber": "no phone book",
     "GetFriendSprite": "no rival chosen",
     "GetPlayerGender": "the first gender",
     "GetGameVersion": "the first version",
-    "ScrCmd_445": "no previous map",
+    "GetPreviousMapId": "no previous map",
     "HasItem": "an empty bag",
     "GetPartyCount": "an empty party",
     "GetPartyLeadAlive": "an empty party",
@@ -109,11 +109,11 @@ READS = {
     "GetOwnedRotomForms": "no Rotom",
     "MomGiftCheck": "no gift queued",
     "MysteryGift": "no gift waiting",
-    "ScrCmd_412": "no party for the Frontier",
+    "BattleTowerAction": "no party for the Frontier",
     "NopVar490": "a no-op that names a variable",
     "DebugWatch": "a no-op that names a variable",
     "PlayerHasSpecies": "an empty party",
-    "ScrCmd_415": "sub_02067398 of an empty save",
+    "BattleTowerGetRecordMilestone": "sub_02067398 of an empty save",
 }
 
 # Reads a cleared save answers YES: the last variable operand is written 1.
@@ -124,7 +124,7 @@ READS_YES = {
 
 # Commands whose whole effect is one flag, read from their handler.
 SETS = {
-    "ScrCmd_814": "FLAG_UNK_99A",   # SetFlag99A
+    "SetFlag99A": "FLAG_UNK_99A",   # SetFlag99A
 }
 
 # Commands an arrival script issues that touch nothing this reads: the gym
@@ -136,8 +136,8 @@ NOOPS = {
     "ViridianGymInit",
     "StopBGM", "SetBikeStateLock", "PalParkAction",
     "LotoIDSet",    # std_init rolling the lottery number
-    "ScrCmd_582",   # a special spawn point
-    "ScrCmd_804",   # Pokegear_SetMapUnlockLevel
+    "SetSpecialSpawnWarp",   # a special spawn point
+    "SetPokegearMapUnlockLevel",   # Pokegear_SetMapUnlockLevel
     "SetObjectMovementType", "SetObjectFacing", "MakeObjectVisible",
     # MoveWarp is Field_SetWarpXYPos: it moves a WARP EVENT's coordinates,
     # not the player and not a person (HeartGold's own ScrCmd_MoveWarp, and

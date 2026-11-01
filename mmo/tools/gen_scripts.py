@@ -74,14 +74,14 @@ MIN_CONFIRMATIONS = 2
 HAND_PAIRS = {"BufferPlayersName": "BufferPlayerName"}
 
 # Pairs that neither a shared name nor a run's position can make, read in
-# both scrcmd sources the same way. HeartGold's ScrCmd_374 and
+# both scrcmd sources the same way. HeartGold's MakeObjectInvisible and
 # MakeObjectVisible clear and set a map object's visibility by local id
 # (MapObject_SetVisible FALSE / TRUE); this game's HideObject and ShowObject
 # set the same flag the other way up (MapObject_SetHidden TRUE / FALSE). One
 # var operand each, and it is the object's local id in both. Written into
 # the table outside the runs, with the widths checked the way a singleton's
 # are.
-HAND_ROWS = {"ScrCmd_374": "HideObject", "MakeObjectVisible": "ShowObject",
+HAND_ROWS = {"MakeObjectInvisible": "HideObject", "MakeObjectVisible": "ShowObject",
              # The two halves of a scripted fight's ending: CheckBattleWon
              # and CheckWonBattle both write IsBattleResultWin(win flag) into
              # the var they name; WhiteOut and BlackOutFromBattle both start
@@ -151,7 +151,7 @@ HAND_ROWS = {"ScrCmd_374": "HideObject", "MakeObjectVisible": "ShowObject",
 # them foreign; the bodies read the number as a local object id:
 # ShowPerson is this game's AddObject (create the map's object event by
 # local id), and the two visibility commands above take the same id.
-HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
+HAND_CLASSES = {"ShowPerson": "local", "MakeObjectInvisible": "local",
                 "MakeObjectVisible": "local",
                 # Two special vars, read and written at runtime: HeartGold's
                 # macro calls them arg0 and arg1, which says nothing.
@@ -178,21 +178,21 @@ HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
                 # this game's patched command hands to the follower's own
                 # (mods/platrevamp/src/platrevamp_follow_move.c), or a person to a
                 # type both games number the same way.
-                "ScrCmd_109": "local,value",
+                "ChangeObjectMovement": "local,value",
                 # The follower's own commands (PLATREVAMP_ROWS below), each
                 # operand read in HeartGold's body: an immediate is a value,
                 # a var the answer lands in is `story`.
-                "ScrCmd_599": "plain", "ScrCmd_600": "plain",
+                "FollowMonHopIntoBall": "plain", "FollowMonRecall": "plain",
                 "FollowMonFacePlayer": "plain",
                 "ToggleFollowingPokemonMovement": "value",
                 "WaitFollowingPokemonMovement": "plain",
                 "FollowingPokemonMovement": "value",
-                "ScrCmd_605": "value,value", "ScrCmd_606": "plain",
-                "ScrCmd_607": "plain", "ScrCmd_608": "plain",
-                "ScrCmd_609": "plain", "ScrCmd_729": "story",
-                "ScrCmd_730": "story", "SetFollowMonInhibitState": "value",
-                "ScrCmd_596": "story", "ScrCmd_597": "plain",
-                "ScrCmd_598": "value", "FollowerPokeIsEventTrigger": "value,story,story",
+                "FollowMonSetPositionNextToPlayer": "value,value", "FollowMonReleaseNextToPlayer": "plain",
+                "FollowMonMoveToPlayer": "plain", "FollowMonSpawnReleaseBall": "plain",
+                "FollowMonResetMovement": "plain", "FollowMonIsActive": "story",
+                "FollowMonIsInactiveOrVisible": "story", "SetFollowMonInhibitState": "value",
+                "FollowMonIsLarge": "story", "FollowMonShowEmoteBubble": "plain",
+                "SwapPlayerAndFollowMonPositions": "value", "FollowerPokeIsEventTrigger": "value,story,story",
                 "GetFollowPokePartyIndex": "story"}
 
 # HEARTGOLD'S FOLLOWER COMMANDS, and the opcodes of this game they ride on.
@@ -207,13 +207,13 @@ HAND_CLASSES = {"ShowPerson": "local", "ScrCmd_374": "local",
 # carry and what the patched body reads. A slot this game later fills is
 # refused here rather than shared.
 PLATREVAMP_ROWS = {
-    "ScrCmd_599": 0x04, "ScrCmd_600": 0x05, "FollowMonFacePlayer": 0x06,
+    "FollowMonHopIntoBall": 0x04, "FollowMonRecall": 0x05, "FollowMonFacePlayer": 0x06,
     "ToggleFollowingPokemonMovement": 0x07,
     "WaitFollowingPokemonMovement": 0x08, "FollowingPokemonMovement": 0x09,
-    "ScrCmd_605": 0x0A, "ScrCmd_606": 0x0B, "ScrCmd_607": 0x0C,
-    "ScrCmd_608": 0x0D, "ScrCmd_609": 0x0E, "ScrCmd_729": 0x0F,
-    "ScrCmd_730": 0x10, "SetFollowMonInhibitState": 0x13,
-    "ScrCmd_596": 0x17, "ScrCmd_597": 0x18, "ScrCmd_598": 0x19,
+    "FollowMonSetPositionNextToPlayer": 0x0A, "FollowMonReleaseNextToPlayer": 0x0B, "FollowMonMoveToPlayer": 0x0C,
+    "FollowMonSpawnReleaseBall": 0x0D, "FollowMonResetMovement": 0x0E, "FollowMonIsActive": 0x0F,
+    "FollowMonIsInactiveOrVisible": 0x10, "SetFollowMonInhibitState": 0x13,
+    "FollowMonIsLarge": 0x17, "FollowMonShowEmoteBubble": 0x18, "SwapPlayerAndFollowMonPositions": 0x19,
     "FollowerPokeIsEventTrigger": 0x6E, "GetFollowPokePartyIndex": 0x6A,
 }
 
@@ -345,16 +345,16 @@ def pl_commands(pl: Path) -> dict[str, tuple[int, list[int]]]:
 # game's at 153, and the eight the source has past 104 are its own: its
 # `MoveAction_105..112` are the legendary beasts' leaps and this game's
 # `MoveAction_105..116` are one-tile stair slides (src/unk_020655F4.c,
-# sub_02066824), so a counting name is vetoed here the way ScrCmd_258 is above.
+# sub_02066824), so a counting name is vetoed here the way a numbered ScrCmd_ is above.
 # tools/portscript.py lowers those eight itself (MOVE_LOWER).
-HG_MOVE_TABLE = "asm/unk_data_020FCBD8.s"
+HG_MOVE_TABLE = "asm/map_object_movement_tables.s"
 PL_MOVE_TABLE = "src/unk_020EDBAC.c"
 NUMBERED_MOVE = re.compile(r"^MoveAction_\d+$")
 
 # The two names the trees chose differently for one body, each read in both
 # games before it earned its line. HeartGold's NurseJoyBow and this game's
 # PokecenterNurseBow both set anim group 9, hold eight frames and turn south
-# (pokeheartgold asm/unk_020632B0.s MapObjectMovementCmd100_Step0/1 against
+# (pokeheartgold src/map_object_movement_commands.c MapObjectMovementCmd100_Step0/1 against
 # src/unk_020655F4.c MovementAction_PokecenterNurseBow_Step0/1). The emote at
 # 103 is the same routine either side with the other game's picture at index 1
 # (a question mark there, a double exclamation here), and no HeartGold map
@@ -499,7 +499,7 @@ def main(argv: list[str]) -> int:
         h, prow = hg_rows[o], pl_rows[p]
         if h is None or prow is None or h[1] != prow[1]:
             continue
-        # A numbered name (ScrCmd_258) is a team labelling an unknown by its
+        # A numbered name (ScrCmd_<n>) is a team labelling an unknown by its
         # own game's index; two of those agreeing is a coincidence of counting,
         # not a word two teams chose. Only a chosen word is a claim.
         if re.fullmatch(r"ScrCmd_\d+", h[0]):

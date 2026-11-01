@@ -9,8 +9,8 @@
  *
  * WHAT THE OTHER FILES ARE. The movement -- the follower is DRIVEN by the
  * player's steps rather than watching them -- is platrevamp_follow_move.c, from
- * asm/unk_020658D4.s. The ball it goes into and comes out of is
- * platrevamp_follow_fx.c, from asm/overlay_01_022031C0.s. The talk is
+ * src/map_object_follow.c. The ball it goes into and comes out of is
+ * platrevamp_follow_fx.c, from src/field/field_follow_mon_ball.c. The talk is
  * platrevamp_follow_talk.c. This file is the object: who follows, what it looks
  * like, whether this map takes it, and the two entry points the map change
  * calls (FollowMon_InitMapObject on a new map, FollowMon_ChangeMon on a field
@@ -46,10 +46,10 @@
  * FollowMon_IsVisible, FollowMon_GetPermission,
  * FollowMon_GetPermissionBySpeciesAndMap, FollowMon_DiglettPermissionCheck,
  * FollowMon_SetObjectParams, FollowMon_SetObjectShiny, FollowMon_SetObjectForm,
- * sub_02069DC8..sub_02069ED4 (the param-2 bit field), sub_0206A040,
- * sub_0206A054; src/save_follow_mon.c; src/field_warp_tasks.c:271 (a warp
- * clears the inhibit); asm/overlay_01_022053EC.s ov01_02205424/ov01_022059AC
- * (the re-evaluation), ov01_02205584/ov01_022055B0/ov01_022055DC (the three
+ * FollowMon_HideUntilStep..FollowMon_GetHopMovement (the param-2 bit field), FollowMon_SetVisibleFlag,
+ * FollowMon_Hide; src/save_follow_mon.c; src/field_warp_tasks.c:271 (a warp
+ * clears the inhibit); src/field/field_follow_mon.c FollowMon_MarkForRecreate/FollowMon_RecreateForMap
+ * (the re-evaluation), FollowMon_GetShapeParamHigh/FollowMon_GetShapeParamLow/FollowMonObject_IsLarge (the three
  * tp_param readers).
  */
 
@@ -120,7 +120,7 @@ MapObject *platrevamp_follow_object(FieldSystem *fs)
 }
 
 /* ------------------------------------------------------------------ *
- *  The param-2 bit field: sub_02069DC8 .. sub_02069ED4
+ *  The param-2 bit field: FollowMon_HideUntilStep .. FollowMon_GetHopMovement
  * ------------------------------------------------------------------ */
 
 static int bits_get(MapObject *obj)
@@ -144,7 +144,7 @@ static void shiny_set(MapObject *obj, int on)
     bits_set(obj, v);
 }
 
-/* sub_02069DEC: bit 1, "hidden by the follow logic and waiting to be shown". */
+/* FollowMon_SetHideUntilStepBit: bit 1, "hidden by the follow logic and waiting to be shown". */
 void platrevamp_follow_bit1_set(MapObject *obj, int on)
 {
     int v = bits_get(obj);
@@ -162,7 +162,7 @@ int platrevamp_follow_bit1_get(MapObject *obj)
     return (bits_get(obj) >> 1) & 1;
 }
 
-/* sub_02069E28: bits 8-9, the facing remembered across a ledge jump. */
+/* FollowMon_SetPendingHop: bits 8-9, the facing remembered across a ledge jump. */
 void platrevamp_follow_pending_set(MapObject *obj, int dir)
 {
     int v = bits_get(obj);
@@ -178,7 +178,7 @@ int platrevamp_follow_pending_get(MapObject *obj)
     return (bits_get(obj) >> 8) & 3;
 }
 
-/* sub_02069E50: bits 10-15, the action a catch-up step repeats. */
+/* FollowMon_SetHopMovement: bits 10-15, the action a catch-up step repeats. */
 void platrevamp_follow_stored_anim_set(MapObject *obj, int a)
 {
     int v = bits_get(obj);
@@ -197,7 +197,7 @@ int platrevamp_follow_stored_anim_get(MapObject *obj)
     return (bits_get(obj) >> 10) & 0x3F;
 }
 
-/* sub_02069E84: bit 2, "come out of the ball when next shown". */
+/* FollowMon_SetReleaseBallPending: bit 2, "come out of the ball when next shown". */
 void platrevamp_follow_wants_ball_set(MapObject *obj, int on)
 {
     int v = bits_get(obj);
@@ -214,7 +214,7 @@ int platrevamp_follow_wants_ball_get(MapObject *obj)
     return (bits_get(obj) >> 2) & 1;
 }
 
-/* sub_0206A040: this game's HIDE bit is HeartGold's "VISIBLE" flag (bit 9 in
+/* FollowMon_SetVisibleFlag: this game's HIDE bit is HeartGold's "VISIBLE" flag (bit 9 in
  * both), and flag 19 rides with it. */
 void platrevamp_follow_set_hidden_flags(MapObject *obj, int on)
 {
@@ -222,14 +222,14 @@ void platrevamp_follow_set_hidden_flags(MapObject *obj, int on)
     sub_02062DB4(obj, on ? 1 : 0);
 }
 
-/* sub_02069DC8. */
+/* FollowMon_HideUntilStep. */
 void platrevamp_follow_hide(MapObject *obj, int on)
 {
     platrevamp_follow_set_hidden_flags(obj, on);
     platrevamp_follow_bit1_set(obj, on ? 1 : 0);
 }
 
-/* sub_0206A054: hidden, and NOT waiting to be shown by the follow logic. */
+/* FollowMon_Hide: hidden, and NOT waiting to be shown by the follow logic. */
 void platrevamp_follow_hide_quiet(FieldSystem *fs)
 {
     MapObject *obj = platrevamp_follow_object(fs);
@@ -241,7 +241,7 @@ void platrevamp_follow_hide_quiet(FieldSystem *fs)
     platrevamp_follow_bit1_set(obj, 0);
 }
 
-/* ov01_022055DC / ov01_022055B0 / ov01_02205584: the three fields of
+/* FollowMonObject_IsLarge / FollowMon_GetShapeParamLow / FollowMon_GetShapeParamHigh: the three fields of
  * tp_param that ride in data slot 1, read only off the follower itself. */
 int platrevamp_follow_is_large(MapObject *obj)
 {
@@ -733,8 +733,8 @@ void platrevamp_follow_change_mon(FieldSystem *fs)
     }
 }
 
-/* ov01_022059AC: the re-evaluation the source runs when its party menu
- * closes (ov01_02205424 asks for it). No follower and a lead that may walk
+/* FollowMon_RecreateForMap: the re-evaluation the source runs when its party menu
+ * closes (FollowMon_MarkForRecreate asks for it). No follower and a lead that may walk
  * -> FollowMon_InitMapObject; one that the map now refuses -> gone. */
 static void reevaluate(FieldSystem *fs)
 {

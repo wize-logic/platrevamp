@@ -1,6 +1,6 @@
 --- a/src/start_menu.c	2026-09-03 12:44:54.381523041 -0400
 +++ b/src/start_menu.c	2026-09-03 12:45:41.192995386 -0400
-@@ -296,6 +296,152 @@
+@@ -296,6 +296,106 @@
      FieldSystem_CreateTask(fieldSystem, StartMenu_Main, menu);
  }
  
@@ -41,49 +41,6 @@
 +    menu->taskData = summary;
 +    menu->callback = StartMenu_ExitSummary;
 +
-+    return FALSE;
-+}
-+
-+/* HeartGold's Pokegear (mods/platrevamp/src/platrevamp_pokegear.c): a child
-+ * application of the field like the rest, and one that can end with a Fly,
-+ * which is a task of the field's own the way a used item's is -- the
-+ * NEW_TASK hand-off below, the same road the bag's Explorer Kit takes. */
-+static BOOL StartMenu_ExitPlatrevampPokegear(FieldTask *fieldTask)
-+{
-+    FieldSystem *fieldSystem = FieldTask_GetFieldSystem(fieldTask);
-+    StartMenu *menu = FieldTask_GetEnv(fieldTask);
-+    extern int platrevamp_pokegear_fly_wanted(const void *args, void **taskFn, void **taskData);
-+    extern void platrevamp_pokegear_free_args(void *args);
-+    void *fn = NULL;
-+    void *data = NULL;
-+
-+    if (platrevamp_pokegear_fly_wanted(menu->taskData, &fn, &data)) {
-+        platrevamp_pokegear_free_args(menu->taskData);
-+        FieldSystem_StartFieldMap(fieldSystem);
-+        menu->callback = fn;
-+        menu->taskData = data;
-+        menu->state = START_MENU_STATE_NEW_TASK;
-+        return FALSE;
-+    }
-+    platrevamp_pokegear_free_args(menu->taskData);
-+    menu->taskData = NULL;
-+    FieldSystem_StartFieldMap(fieldSystem);
-+    menu->state = START_MENU_STATE_REINIT;
-+    return FALSE;
-+}
-+
-+static BOOL StartMenu_PlatrevampPokegear(FieldTask *fieldTask)
-+{
-+    FieldSystem *fieldSystem = FieldTask_GetFieldSystem(fieldTask);
-+    StartMenu *menu = FieldTask_GetEnv(fieldTask);
-+    extern void *platrevamp_pokegear_launch(FieldSystem *fs);
-+
-+    menu->taskData = platrevamp_pokegear_launch(fieldSystem);
-+    if (menu->taskData == NULL) {
-+        menu->state = START_MENU_STATE_REINIT;
-+        return FALSE;
-+    }
-+    menu->callback = StartMenu_ExitPlatrevampPokegear;
 +    return FALSE;
 +}
 +
@@ -129,9 +86,6 @@
 +        sPlatrevampSummaryRoot = TRUE;
 +        menu->callback = StartMenu_PlatrevampSummary;
 +        break;
-+    case 6:
-+        menu->callback = StartMenu_PlatrevampPokegear;
-+        break;
 +    default:
 +        Heap_Free(menu);
 +        return;
@@ -153,7 +107,7 @@
  void StartMenu_OpenUnionRoom(FieldSystem *fieldSystem)
  {
      StartMenu *menu = StartMenu_New();
-@@ -450,6 +596,10 @@
+@@ -450,6 +550,10 @@
          StartMenu_Evolve(fieldTask);
          break;
      case START_MENU_STATE_REINIT:
@@ -164,7 +118,7 @@
          if (FieldSystem_IsRunningFieldMap(fieldSystem)) {
              MapObjectMan_PauseAllMovement(fieldSystem->mapObjMan);
              StartMenu_InitMenu(fieldTask);
-@@ -469,6 +619,8 @@
+@@ -469,6 +573,8 @@
              sub_0203B2EC(menu, fieldSystem);
              Heap_Free(menu);
              MapObjectMan_UnpauseAllMovement(fieldSystem->mapObjMan);
@@ -173,7 +127,7 @@
              return TRUE;
          }
          break;
-@@ -483,11 +635,13 @@
+@@ -483,11 +589,13 @@
          if (IsScreenFadeDone()) {
              FieldTask_InitJump(fieldTask, menu->callback, menu->taskData);
              Heap_Free(menu);
@@ -187,7 +141,7 @@
          return TRUE;
      case START_MENU_STATE_END:
          sub_0203B2EC(menu, fieldSystem);
-@@ -498,6 +652,7 @@
+@@ -498,6 +606,7 @@
          Bg_ScheduleTilemapTransfer(fieldSystem->bgConfig, BG_LAYER_MAIN_3);
          Heap_Free(menu);
          MapObjectMan_UnpauseAllMovement(fieldSystem->mapObjMan);
@@ -195,7 +149,7 @@
          return TRUE;
      case START_MENU_STATE_REINIT_WAIT_FOR_FADE:
          if (IsScreenFadeDone()) {
-@@ -841,9 +996,11 @@
+@@ -841,9 +950,11 @@
      FieldSystem *fieldSystem = FieldTask_GetFieldSystem(fieldTask);
      StartMenu *menu = FieldTask_GetEnv(fieldTask);
  
@@ -210,7 +164,7 @@
  
      menu->callback(fieldTask);
      menu->state = START_MENU_STATE_APP_RUN;
-@@ -1275,7 +1432,13 @@
+@@ -1275,7 +1386,13 @@
  
      menu->taskData = TrainerCase_New(HEAP_ID_FIELD2);
  
@@ -225,7 +179,7 @@
      FieldSystem_OpenTrainerCase(fieldSystem, (TrainerCase *)menu->taskData);
  
      menu->callback = StartMenu_ExitTrainerCase;
-@@ -1504,6 +1667,12 @@
+@@ -1504,6 +1621,12 @@
          StartMenu_SetCallback(menu, StartMenu_ExitPartyMenu);
      } break;
      default:

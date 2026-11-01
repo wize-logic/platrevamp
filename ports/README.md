@@ -1,21 +1,19 @@
 # ports/
 
-This project's own work on two decompilations, kept the way `engine/` keeps
+This project's own work on a decompilation, kept the way `engine/` keeps
 Platinum's: only our files are tracked here, and the decompilation itself is a
 submodule linked in around them.
 
 | port | upstream (submodule) | what is ours |
 |---|---|---|
-| `pokeheartgold/` | `decomp/pokeheartgold` (pret) | `pc/` (the PC port), `tools/armrec`, `tools/makelcf`, `tools/nitrorom`, `tools/setup_toolchain.sh`, `rom.ini`, and edits to `Makefile`, `common.mk`, `config.mk`, `platform.mk`, `main.lsf`, `INSTALL.md` |
 | `pokeblack/` | `decomp/pokeblack` (pokemodding) | the native toolchain (`tools/compstatic`, `makelcf`, `nitrorom`, `tools/ghidra`, the module scripts), `lib/include`, `rom.ini`, and edits to `common.mk`, `platform.mk`, two scripts |
 
-Each builds its ROM natively, byte-identical to the cartridge, with no wine and
+It builds its ROM natively, byte-identical to the cartridge, with no wine and
 no SDK:
 
 ```sh
-python3 mmo/tools/engine_overlay.py decomp/pokeheartgold ports/pokeheartgold
-cd ports/pokeheartgold && tools/setup_toolchain.sh && make
-# pokeblack also wants its cartridge as baserom.nds:
+python3 mmo/tools/engine_overlay.py decomp/pokeblack ports/pokeblack
+# pokeblack wants its cartridge as baserom.nds:
 ln -s ../../roms/pokeblack.nds ports/pokeblack/baserom.nds
 ```
 

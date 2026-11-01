@@ -433,7 +433,7 @@ static void test_bar_table(void)
             ok_act = 0;
     }
     CHECK(ok_order,
-          "the bar is retail's ten buttons in retail's order, then the Poketch, and no Pokegear in any build");
+          "the bar is retail's ten buttons in retail's order, then the Poketch");
     CHECK(view_ui_bar_item(-1) == NULL &&
               view_ui_bar_item(VIEW_UI_BAR_N) == NULL,
           "and asking past either end answers nothing");
