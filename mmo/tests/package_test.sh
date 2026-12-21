@@ -217,7 +217,7 @@ WSTAGE="$WOUT/platrevamp"
 # The list, written here rather than read from the script that produced it --
 # the same rule the Linux list above is held to.
 WWANTED=$(printf '%s\n' \
-    revision.txt PlatRevamp.exe res/launcher/bg.png res/launcher/wordmark.png | sort)
+    revision.txt platrevamp.exe res/launcher/bg.png res/launcher/wordmark.png | sort)
 WACTUAL=$(cd "$WSTAGE" && find . -type f -printf '%P\n' | sort)
 if [ "$WWANTED" = "$WACTUAL" ]; then
     ok "the Windows release holds exactly the files a Windows release holds"
@@ -229,18 +229,18 @@ else
 fi
 
 # No ELF name survives the crossing, and nothing stands in front of the
-# program: PlatRevamp.exe is what a player double-clicks, with no .cmd or shortcut
+# program: platrevamp.exe is what a player double-clicks, with no .cmd or shortcut
 # to start it and no DLL beside it (SDL2 is linked in).
-if [ ! -e "$WSTAGE/platrevamp" ] && [ ! -e "$WSTAGE/PlatRevamp.cmd" ] &&
+if [ ! -e "$WSTAGE/platrevamp" ] && [ ! -e "$WSTAGE/platrevamp.cmd" ] &&
    [ ! -e "$WSTAGE/bin" ]; then
     ok "no unsuffixed program, no .cmd and no bin/ came along"
 else
     bad "the Windows release carries a Linux name, a .cmd or a bin/"
 fi
-if cmp -s "$WSTAGE/PlatRevamp.exe" "$WBUILD/fused/pokeplatinum.exe"; then
-    ok "PlatRevamp.exe at the top is the program itself"
+if cmp -s "$WSTAGE/platrevamp.exe" "$WBUILD/fused/pokeplatinum.exe"; then
+    ok "platrevamp.exe at the top is the program itself"
 else
-    bad "PlatRevamp.exe is not the fused program"
+    bad "platrevamp.exe is not the fused program"
 fi
 
 # The Windows folder is the Linux one with the names changed and nothing added:

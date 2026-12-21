@@ -1,4 +1,4 @@
-# Platinum Revamped (PlatRevamp)
+# Platinum Revamped (platrevamp)
 
 ## ToC
 - [Description](#description)
@@ -13,13 +13,13 @@
 
 ## Description
 
-> PlatRevamp is currently in development and not yet ready for any real use.
+> platrevamp is currently in development and not yet ready for any real use.
 
 Platinum Revamped is Platinum running natively as a single-player game: the
 launcher's PLAY is the whole game on this machine, from its own save, with no
 account and no server. Online play is optional, behind **Play online**.
 
-PlatRevamp, the codename the tree, binaries and settings still carry, is also an
+platrevamp, the codename the tree, binaries and settings still carry, is also an
 open-source implementation of the PokeMMO server, which is what the online
 side dials.
 
@@ -219,7 +219,7 @@ over to it rather than starting a second copy that binds nothing.
 
 ## Website
 
-`web/` is the public site: what PlatRevamp is, where to get the client, and a
+`web/` is the public site: what platrevamp is, where to get the client, and a
 registration form, because the login protocol has no registration packet and an
 account has to come from somewhere. The pages are static and apache serves them;
 `server.web` is a small service on loopback that apache proxies `/api/` to, and

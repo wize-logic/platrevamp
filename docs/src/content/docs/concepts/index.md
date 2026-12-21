@@ -1,9 +1,9 @@
 ---
 title: Concepts
-description: Short explanations of the systems that make up PlatRevamp.
+description: Short explanations of the systems that make up platrevamp.
 ---
 
-Short explanations of the systems that make up PlatRevamp.
+Short explanations of the systems that make up platrevamp.
 
 - [The database](database/): how persistence works and how dev data is
   seeded.

@@ -8,7 +8,7 @@
 Three programs in this project hold settings — the front door
 (`launcher/launch_plan.c`, `$XDG_CONFIG_HOME/platrevamp/launcher.cfg`), the window
 (`viewer/`, its argv) and the game itself (the engine's own OPTIONS screen,
-written into the save) — and a fourth, the PlatRevamp server, holds the ones that
+written into the save) — and a fourth, the platrevamp server, holds the ones that
 are account state rather than preferences. A returning PokeMMO player arrives
 expecting a fifth arrangement: 31914's, where one `config/main.properties`
 holds all 220 of them.

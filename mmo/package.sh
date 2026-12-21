@@ -10,7 +10,7 @@
 #   platrevamp/                   plain, no version: the folder outlives every
 #                              auto-update, so the name must not claim one --
 #                              the archive's name and revision.txt carry it
-#     PlatRevamp.exe              the program (Linux: platrevamp) -- double-click it
+#     platrevamp.exe              the program (Linux: platrevamp) -- double-click it
 #     res/launcher/            the two pictures the front door draws
 #     rom/                     where the three cartridge images go -- EMPTY here
 #     mods/                    where content packages go -- EMPTY here
@@ -129,7 +129,7 @@ fi
 # which carries the front door and the window (mmo/Makefile, ONEBIN), copied
 # to the top of the folder under the name a player double-clicks.
 #   <source under $BUILD>  <path in the package>  <what builds it>
-if [[ "$HOST" == windows ]]; then PROGRAM="PlatRevamp.exe"; else PROGRAM="platrevamp"; fi
+if [[ "$HOST" == windows ]]; then PROGRAM="platrevamp.exe"; else PROGRAM="platrevamp"; fi
 INPUTS=(
     "fused/pokeplatinum$EXE|$PROGRAM|$MK fused"
 )

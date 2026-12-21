@@ -245,9 +245,9 @@ grep -q "i686-w64-mingw32" "$DOC" \
 for lib in SDL2 raylib freetype; do
     grep -qi "$lib" "$DOC" || bad "WINDOWS.md does not say where $lib comes from"
 done
-grep -q "PlatRevamp.exe" "$DOC" \
+grep -q "platrevamp.exe" "$DOC" \
     && ok "and names the one program a release ships" \
-    || bad "WINDOWS.md does not name PlatRevamp.exe, the one program a release ships"
+    || bad "WINDOWS.md does not name platrevamp.exe, the one program a release ships"
 
 # ------------------------------------------------------------- the release
 # The program links SDL2, and the tree's notice for it names a version. The

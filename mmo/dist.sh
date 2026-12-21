@@ -440,7 +440,7 @@ check_hashes() {  # check_hashes <unpacked dir> <sums file>
 # the window inside it are the same program.
 check_binaries() {  # check_binaries <unpacked dir> <host>
     local dir="$1" host="$2" prog="platrevamp" want="ELF 32-bit" rc=0 desc
-    [[ "$host" == windows ]] && { prog="PlatRevamp.exe"; want="PE32 executable"; }
+    [[ "$host" == windows ]] && { prog="platrevamp.exe"; want="PE32 executable"; }
 
     desc="$(file -b "$dir/$prog")"
     case "$desc" in
@@ -464,7 +464,7 @@ check_runs() {  # check_runs <unpacked dir> <host>
     if [[ "$host" == linux ]]; then
         out="$(cd "$dir" && timeout 60 ./platrevamp --help 2>&1)"; rc=$?
     elif command -v wine >/dev/null 2>&1; then
-        out="$(cd "$dir" && timeout 120 wine PlatRevamp.exe --help 2>&1)"; rc=$?
+        out="$(cd "$dir" && timeout 120 wine platrevamp.exe --help 2>&1)"; rc=$?
     else
         warn "  not run: no wine on this machine, so the .exe was read and not started"
         return 0
@@ -496,7 +496,7 @@ check_archive() {  # check_archive <zip> <host>
     # download is broken". zip keeps the mode bits in the external attributes,
     # which is exactly what this is here to prove is still true.
     local door="platrevamp"
-    [[ "$host" == windows ]] && door="PlatRevamp.exe"
+    [[ "$host" == windows ]] && door="platrevamp.exe"
     if [[ ! -f "$top/$door" ]]; then
         bad "no $door at the top of the folder"; rc=1
     elif [[ "$host" == linux && ! -x "$top/$door" ]]; then

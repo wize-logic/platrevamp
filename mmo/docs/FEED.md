@@ -199,7 +199,7 @@ manifest is what makes the switch exist); the install carries on by itself
 when the player comes back with it on. Play Protect may offer a scan in front
 of the confirmation the first time it sees the app. When the player confirms,
 the installer stops the app, replaces it, and leaves the device on its home
-screen: nothing restarts it, and the panel says to open PlatRevamp again.
+screen: nothing restarts it, and the panel says to open platrevamp again.
 Cancelling, a signature that does not match the installed app, or any other
 refusal comes back as one sentence on the panel with a TRY AGAIN.
 
@@ -309,7 +309,7 @@ ever corrected the suite follows it.
 
 ## The one program, and installs from before it
 
-A release is one program now (`PlatRevamp.exe`, `platrevamp` on Linux, at the top of
+A release is one program now (`platrevamp.exe`, `platrevamp` on Linux, at the top of
 the folder; `PACKAGE.md`), and its feed lists that file where it used to list
 `bin/platrevamp-launch`, `bin/platrevamp-view`, `bin/pokeplatinum` and the front
 door script. The program updates itself the way the launcher always did: its

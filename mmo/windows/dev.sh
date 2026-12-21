@@ -12,9 +12,9 @@
 #       --own-config  your real %APPDATA%\platrevamp, not the stage's copy
 #       --for SECS    stop it after SECS
 #       --wait        wait for it to exit and report the exit code
-#       --force       start even though another PlatRevamp is running
+#       --force       start even though another platrevamp is running
 #   ./mmo/windows/dev.sh log [-f] [client|launch|view|out|err]
-#   ./mmo/windows/dev.sh ps               # every PlatRevamp process on Windows
+#   ./mmo/windows/dev.sh ps               # every platrevamp process on Windows
 #   ./mmo/windows/dev.sh stop [PID]       # default: the last run
 #   ./mmo/windows/dev.sh shot [PID] [FILE.png]   # never inside a measurement:
 #                                     forcing the capture stalls the compositor
@@ -22,20 +22,20 @@
 #   ./mmo/windows/dev.sh gdb [PID] [GDB ARGS...]   # interactive gdb, attached
 #   ./mmo/windows/dev.sh dump [PID]       # a full minidump (cdb, non-invasive)
 #   ./mmo/windows/dev.sh present [SECS] [PID|NAME] # PresentMon (elevated);
-#                                     NAME (PlatRevamp.exe) follows restarts
+#                                     NAME (platrevamp.exe) follows restarts
 #   ./mmo/windows/dev.sh trace start|stop|hot [ETL PID [--thread TID ...]]
 #                                     # ETW through wpr (elevated)
 #   ./mmo/windows/dev.sh bench [--present] [--trace] [--for SECS] RUN-ARGS...
 #   ./mmo/windows/dev.sh runs             # the run folders, newest last
 #
-# PID defaults to the last run's everywhere, and may be ANY PlatRevamp process --
+# PID defaults to the last run's everywhere, and may be ANY platrevamp process --
 # the owner's own Desktop copy included. Capturing the owner's session is the
 # point of present, trace and stack; driving it is not, so nothing here sends
 # a key or a click.
 #
 # WSL INTEROP IS THE TRANSPORT. Every Windows program here is started from
 # bash, through powershell.exe or directly, and answers on its stdout or in a
-# file. What makes it more than `./PlatRevamp.exe` is the four traps it holds:
+# file. What makes it more than `./platrevamp.exe` is the four traps it holds:
 #
 #   * THE PROGRAM RUNS FROM NTFS. A Windows process reading this repo reads it
 #     over \\wsl.localhost, where one cartridge read costs 20-57 ms against
@@ -139,8 +139,8 @@ proc_info() {
 }
 
 
-# Every PlatRevamp-ish process: pid, name, working set, start, path.
-OURS='^(PlatRevamp|pokeplatinum|pp-[0-9]+|platrevamp-.*|gdbserver|PresentMon.*)$'
+# Every platrevamp-ish process: pid, name, working set, start, path.
+OURS='^(platrevamp|pokeplatinum|pp-[0-9]+|platrevamp-.*|gdbserver|PresentMon.*)$'
 list_procs() {
     ps1 "Get-Process | Where-Object { \$_.ProcessName -match '$OURS' } |
          ForEach-Object { (\$_.Id, \$_.ProcessName, ('{0:N0} MB' -f (\$_.WorkingSet64/1MB)),
@@ -151,7 +151,7 @@ list_procs() {
 foreign_games() {
     local inst_w; inst_w="$(u2w "$INSTALL")"
     list_procs | INST="$inst_w\\" awk -F'\t' '
-        ($2=="PlatRevamp" || $2=="pokeplatinum") && index($5, ENVIRON["INST"])!=1 { print }'
+        ($2=="platrevamp" || $2=="pokeplatinum") && index($5, ENVIRON["INST"])!=1 { print }'
 }
 stage_games() {
     local inst_w; inst_w="$(u2w "$INSTALL")"
@@ -333,20 +333,20 @@ $s"
     "$MMO/package.sh" --host windows --no-archive --out "$PKG" --version dev >/dev/null ||
         die "package.sh refused (above)"
     local src="$PKG/platrevamp" sha
-    sha=$(sha1sum "$src/PlatRevamp.exe" | cut -d' ' -f1)
+    sha=$(sha1sum "$src/platrevamp.exe" | cut -d' ' -f1)
     mkdir -p "$INSTALL/rom" "$INSTALL/mods" "$INSTALL/logs" "$INSTALL/res/launcher" \
              "$APPDATA_DIR/platrevamp" "$RUNS"
     if [[ "$(cat "$INSTALL/.pushed" 2>/dev/null)" != "$sha" ]]; then
         rm -f "$INSTALL/pokeplatinum.exe"
-        cp "$src/PlatRevamp.exe" "$INSTALL/PlatRevamp.exe" || die "copy failed"
+        cp "$src/platrevamp.exe" "$INSTALL/platrevamp.exe" || die "copy failed"
         # Named pokeplatinum, the same image is the bare game.
-        ln "$INSTALL/PlatRevamp.exe" "$INSTALL/pokeplatinum.exe" ||
-            cp "$INSTALL/PlatRevamp.exe" "$INSTALL/pokeplatinum.exe"
+        ln "$INSTALL/platrevamp.exe" "$INSTALL/pokeplatinum.exe" ||
+            cp "$INSTALL/platrevamp.exe" "$INSTALL/pokeplatinum.exe"
         printf '%s\n' "$sha" > "$INSTALL/.pushed"
-        keep_symbols "$src/PlatRevamp.exe" "$sha"
-        note "pushed PlatRevamp.exe ($sha)"
+        keep_symbols "$src/platrevamp.exe" "$sha"
+        note "pushed platrevamp.exe ($sha)"
     else
-        note "PlatRevamp.exe unchanged ($sha)"
+        note "platrevamp.exe unchanged ($sha)"
     fi
     cp "$src/res/launcher/"*.png "$INSTALL/res/launcher/"
     cp "$src/revision.txt" "$INSTALL/revision.txt"
@@ -358,7 +358,7 @@ $s"
         note "seeded the stage's launcher.cfg from $(u2w "$mine")"
     fi
     stage_roms "$cfg"
-    printf '%s\n' "$(u2w "$INSTALL")\\PlatRevamp.exe"
+    printf '%s\n' "$(u2w "$INSTALL")\\platrevamp.exe"
 }
 
 # The cartridges this side plays (its launcher.cfg's rom, rom-hg, rom-bw) go
@@ -458,11 +458,11 @@ run_main() {  # shared by run and bench; sets RUN_DIR and RUN_PID
             *)            argv+=("$1"); shift;;
         esac
     done
-    [[ -f "$INSTALL/PlatRevamp.exe" ]] || die "nothing staged -- dev.sh push"
-    local exe=PlatRevamp.exe; [[ $bare -eq 1 ]] && exe=pokeplatinum.exe
+    [[ -f "$INSTALL/platrevamp.exe" ]] || die "nothing staged -- dev.sh push"
+    local exe=platrevamp.exe; [[ $bare -eq 1 ]] && exe=pokeplatinum.exe
     local f; f=$(foreign_games)
     if [[ -n "$f" && $force -eq 0 ]]; then
-        die "an PlatRevamp is already running outside the stage -- the owner may be playing:
+        die "a platrevamp is already running outside the stage -- the owner may be playing:
 $f
 (--force to start anyway)"
     fi
@@ -498,10 +498,10 @@ $s"
 cmd_run() { run_main "$@"; printf '%s\n' "$RUN_PID"; }
 
 cmd_plan() {
-    [[ -f "$INSTALL/PlatRevamp.exe" ]] || die "nothing staged -- dev.sh push"
+    [[ -f "$INSTALL/platrevamp.exe" ]] || die "nothing staged -- dev.sh push"
     local envs=""
     [[ "${1:-}" == --own-config ]] || envs="\$env:APPDATA = $(psq "$(u2w "$APPDATA_DIR")"); "
-    ps1 "$envs Set-Location $(psq "$(u2w "$INSTALL")"); & .\\PlatRevamp.exe --print-plan 2>&1 | ForEach-Object { \"\$_\" }; exit 0"
+    ps1 "$envs Set-Location $(psq "$(u2w "$INSTALL")"); & .\\platrevamp.exe --print-plan 2>&1 | ForEach-Object { \"\$_\" }; exit 0"
 }
 
 cmd_log() {
@@ -534,7 +534,7 @@ cmd_stop() {
     local pid; pid=$(pick_pid "${1:-}")
     local info; info=$(proc_info "$pid")
     [[ -n "$info" ]] || { note "$pid is not running"; return 0; }
-    [[ "${info%%$'\t'*}" =~ $OURS ]] || die "$pid is ${info%%$'\t'*}, not an PlatRevamp process"
+    [[ "${info%%$'\t'*}" =~ $OURS ]] || die "$pid is ${info%%$'\t'*}, not a platrevamp process"
     ps1 "Stop-Process -Id $pid -Force"
     note "stopped $pid (${info%%$'\t'*})"
 }
@@ -579,9 +579,9 @@ if (\$h -eq [IntPtr]::Zero) { 'no window'; exit 1 }
 # is package.sh's; anything else is copied once and kept by size and time.
 symbol_file() {
     local path="$1" image; image=$(w2u "$path")
-    if [[ "$path" == "$(u2w "$INSTALL")\\"* && -f "$PKG/platrevamp/PlatRevamp.exe" &&
-          "$(sha1sum < "$PKG/platrevamp/PlatRevamp.exe" | cut -d' ' -f1)" == "$(cat "$INSTALL/.pushed" 2>/dev/null)" ]]; then
-        printf '%s' "$PKG/platrevamp/PlatRevamp.exe"; return
+    if [[ "$path" == "$(u2w "$INSTALL")\\"* && -f "$PKG/platrevamp/platrevamp.exe" &&
+          "$(sha1sum < "$PKG/platrevamp/platrevamp.exe" | cut -d' ' -f1)" == "$(cat "$INSTALL/.pushed" 2>/dev/null)" ]]; then
+        printf '%s' "$PKG/platrevamp/platrevamp.exe"; return
     fi
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/platrevamp-windev"
     local key; key="$(stat -c '%s-%Y' "$image")" || return 1
@@ -600,7 +600,7 @@ gdb_session() {  # gdb_session PID GDBARGS...
     local info; info=$(proc_info "$pid")
     [[ -n "$info" ]] || die "$pid is not running"
     local name="${info%%$'\t'*}" path="${info#*$'\t'}"
-    [[ "$name" =~ $OURS ]] || die "$pid is $name, not an PlatRevamp process"
+    [[ "$name" =~ $OURS ]] || die "$pid is $name, not a platrevamp process"
     local image; image=$(symbol_file "$path") || die "cannot read $path"
     local port; port=$(gdb_port "$pid")
     ps1 "Start-Process -WindowStyle Hidden -FilePath $(psq "$(u2w "$TOOLS/gdbserver.exe")") -ArgumentList '--once --attach 127.0.0.1:$port $pid'" ||
@@ -714,7 +714,7 @@ cmd_trace() {
         # and on a 64 GB host that was a 4.9 GB etl for 15 seconds.
         mkdir -p "$TOOLS"
         cmp -s "$HERE/platrevamp.wprp" "$TOOLS/platrevamp.wprp" || cp "$HERE/platrevamp.wprp" "$TOOLS/platrevamp.wprp"
-        elevate "$WPR" -start "$(u2w "$TOOLS/platrevamp.wprp")!PlatRevamp" ||
+        elevate "$WPR" -start "$(u2w "$TOOLS/platrevamp.wprp")!platrevamp" ||
             die "wpr -start failed (already recording? dev.sh trace stop)"
         note "recording; dev.sh trace stop when the moment has happened";;
     stop)
@@ -777,7 +777,7 @@ cmd_bench() {
     [[ $want_trace -eq 1 ]] && cmd_trace start
     # The run is named here, so the pid below is this run's and never the
     # previous one's read before this one has registered.
-    local exe=PlatRevamp; local a; for a in "${rest[@]}"; do [[ "$a" == --bare ]] && exe=pokeplatinum; done
+    local exe=platrevamp; local a; for a in "${rest[@]}"; do [[ "$a" == --bare ]] && exe=pokeplatinum; done
     local name; name="$(date +%Y%m%d-%H%M%S)-$exe"
     RUN_NAME="$name" run_main --for "$secs" "${rest[@]}" &
     local runner=$!

@@ -45,7 +45,7 @@ matters most on the day it is missing: our binaries are unsigned and brand
 new, and the launcher downloads files and then replaces its own executables,
 which is the shape of a self-updating program and also the shape of a thing a
 scanner is built to catch. Every browser and Windows Defender flagged the
-first Windows release (PlatRevamp-DS#12), and the player it happened to had
+first Windows release (platrevamp-DS#12), and the player it happened to had
 nothing to check the download against, because the hashes had been generated
 and not uploaded. Signing is the durable answer and is a cost decision; the
 hash costs nothing and is the difference between "your machine says this is
@@ -124,7 +124,7 @@ the git trees the programs are built from.
 
 | what | whose | in the artifact? |
 |---|---|---|
-| `platrevamp` (`PlatRevamp.exe` on Windows), the one program: the game, the front door and the window in one process (`include/inproc.h`) | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run. It is at the top of the folder, with nothing in front of it: no script, no shortcut, no `bin/` |
+| `platrevamp` (`platrevamp.exe` on Windows), the one program: the game, the front door and the window in one process (`include/inproc.h`) | the pokeplatinum `pc/` port (GPLv3) fused with this repository (AGPLv3). GPLv3 §13 permits the combination | yes — it is the game; without it the folder does not run. It is at the top of the folder, with nothing in front of it: no script, no shortcut, no `bin/` |
 | `platrevamp-client`, the netcode driven with no window | this repository, AGPLv3 | **no** — nothing in the folder starts it and no player runs it; it is a tool, and a tool belongs in a build tree |
 | the AGPLv3 and GPLv3 texts | the two licences the folder's object code is under | **no** — named on this page, in full in the two git trees |
 | `README.md`, `MANIFEST`, `res/launcher/CREDITS`, the `PUT-…-HERE.txt` notes | this repository | **no** — none of them is opened by a program in the folder. What they said is this page's, and the hashes are the `.sha256` beside the archive |

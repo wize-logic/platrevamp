@@ -1,6 +1,6 @@
 # platrevamp — the client, as an engine mod
 
-Turns the single-player pokeplatinum `pc/` port into the PlatRevamp client by
+Turns the single-player pokeplatinum `pc/` port into the platrevamp client by
 adding client code and stacking authority patches onto the engine's own
 build, without editing the engine tree. This directory is the client half of
 that build; the engine half is the port's documented mod mechanism

@@ -31,7 +31,7 @@ pc/mods/<dirname>/
         props/cool_house.json          # allocates a prop id
         gfx/cool_hero.json             # allocates an overworld graphics id
         maps/hub.json                  # allocates a map header id
-        species/sprigatito.json        # optional; display-only on PlatRevamp
+        species/sprigatito.json        # optional; display-only on platrevamp
     content/
         props/cool_house.gltf          # or a prebuilt .nsbmd
         props/cool_house.png

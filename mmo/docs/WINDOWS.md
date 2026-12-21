@@ -104,7 +104,7 @@ dependency off). Everything lands in `build/win/deps`, inside the gitignored
 build directory: no third-party bytes are ever committed. Delete
 `build/win/deps/.ok` to make it look again.
 
-All three are linked into the one program a release ships (`PlatRevamp.exe`,
+All three are linked into the one program a release ships (`platrevamp.exe`,
 below): SDL2 from its static `libSDL2.a`, so no `SDL2.dll` travels beside it
 and nothing has to be installed. The working tree's own `platrevamp-view.exe`
 still takes `SDL2.dll`, copied beside it, as it always did.
@@ -151,10 +151,10 @@ exists for the traps between the two sides:
   is on, the active AV, and the load on the WSL VM. `bench` refuses to start
   while WSL is busy, because a parallel build here starves the game's CPU
   rasterizer there.
-- **Somebody else's game is not ours to drive.** `run` refuses while an PlatRevamp
+- **Somebody else's game is not ours to drive.** `run` refuses while a platrevamp
   is running outside the stage (`--force` overrides), and nothing in the script
   sends a key or a click. `present`, `trace`, `stack` and `dump` take any
-  PlatRevamp pid, the owner's own copy included: capturing a session someone is
+  platrevamp pid, the owner's own copy included: capturing a session someone is
   playing is the point of them.
 
 | verb | what it does |
@@ -240,14 +240,14 @@ holding one folder a person unzips anywhere they can write:
 
 ```
 platrevamp/
-  PlatRevamp.exe          double-click this -- the one program
+  platrevamp.exe          double-click this -- the one program
   res/launcher/        the two pictures the front door draws
   rom/                 EMPTY -- the player's three cartridge images go here
   mods/                EMPTY -- content packages go here
   revision.txt         the install revision, which the front door reads
 ```
 
-ONE PROGRAM, ONE PROCESS. `PlatRevamp.exe` is the fused game with the front door
+ONE PROGRAM, ONE PROCESS. `platrevamp.exe` is the fused game with the front door
 and the window linked into it (`include/inproc.h`): it opens as the front
 door, and Play runs the game and the window on threads of the same process --
 no second program, no child process, no `.cmd` or shortcut in front of it.

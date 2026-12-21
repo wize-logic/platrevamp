@@ -7,7 +7,7 @@
 #   make -f Makefile.win programs    # all three
 #   make -f Makefile.win fused       # pokeplatinum.exe: the game, with the
 #                                    # front door and the window inside it
-#   make -f Makefile.win package     # that one program as PlatRevamp.exe, zipped
+#   make -f Makefile.win package     # that one program as platrevamp.exe, zipped
 #
 # This is mmo/Makefile retargeted at i686-w64-mingw32 -- ONE pipeline, two
 # toolchains, which is the arrangement the engine's own pc/Makefile.win uses
