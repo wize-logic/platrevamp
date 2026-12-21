@@ -6,8 +6,7 @@ on:
       - "mmo/**"
       - ".github/workflows/client.yml"
   push:
-    # native-client is where work lands; master is fast-forwarded to it.
-    branches: [ "master", "native-client" ]
+    branches: [ "main" ]
     paths:
       - "mmo/**"
       - ".github/workflows/client.yml"

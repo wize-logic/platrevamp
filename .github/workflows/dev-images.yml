@@ -2,13 +2,13 @@ name: Dev images
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "main" ]
 
 permissions:
   contents: read
   packages: write
 
-# Only the newest master is worth an image, so supersede a run still in flight.
+# Only the newest main is worth an image, so supersede a run still in flight.
 concurrency:
   group: dev-images-${{ github.ref }}
   cancel-in-progress: true

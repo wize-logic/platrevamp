@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    # native-client is where work lands; master is fast-forwarded to it.
-    branches: [ "master", "native-client" ]
+    branches: [ "main" ]
 
 permissions:
   contents: write
