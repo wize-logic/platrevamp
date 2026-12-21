@@ -135,3 +135,34 @@ jteCodegen {
 `Main` receives four arguments in order: the output directory, the templates
 directory, the JTE cache directory, and then your `extraArgs` (here, the decomp
 path). By-region generators pass one `region|path` string per region instead.
+
+
+
+## Decomp checkouts
+
+A machine that also works on those decompilations elsewhere can set
+`DECOMP_DIR` to the directory holding them; a name found there wins and any name
+that is not falls back to its submodule. `./gradlew :codegen:printDecompTrees` prints
+the resolved path for each, and `mmo/tools/decomp_dir.sh <name>` answers the same
+question for the shell.
+
+### The dialog table and ROMs
+
+A dialog id is a file offset into the retail GBA ROM. The decomp is byte-identical
+to it, so the generator encodes a text from the decomp, finds those bytes in the
+ROM, and packs the offset into the id. The decomp alone has no offsets.
+
+Resolving them needs the retail ROMs, so the result is committed instead, one
+file per region under `codegen/dialog/`. The build reads only those, which is
+why CI and the release images get the same dialog as a local build.
+
+ROMs are needed only to **change** that table, after a decomp bump renames or
+adds a label. Put the Emerald (`BPEE`) and FireRed (`BPRE`) ROMs in `roms/`,
+which is **gitignored** because this project ships no ROMs, and run:
+
+```bash
+./gradlew :codegen:refreshDialogTable   # then commit codegen/dialog/
+```
+
+Filenames do not matter, each ROM is identified by the game code in its GBA
+header.
