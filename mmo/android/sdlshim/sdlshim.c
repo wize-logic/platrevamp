@@ -1759,7 +1759,7 @@ int SDL_RenderReadPixels(SDL_Renderer *ren, const SDL_Rect *rect,
  * send key, the caret keys -- and one record saying how many rows of the
  * glass the keyboard covers. Text becomes SDL_TEXTINPUT and an edit becomes
  * the SDL_KEYDOWN a desktop keyboard would have made. The Java half, and
- * the byte values, are in PlatRevampActivity.java.
+ * the byte values, are in platrevampActivity.java.
  *
  * THE WINDOW SHRINKS ABOVE THE KEYBOARD. The keyboard takes the bottom of
  * the glass, which is where the chat line composes, so while it is up the

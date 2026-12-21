@@ -3,7 +3,7 @@
  * Every vector is from a published reference, not from our own implementation:
  * SHA-256 from the FIPS 180-4 examples, HMAC-SHA256 from RFC 4231, and
  * AES-128-CTR from NIST SP 800-38A F.5.1. If these pass, the primitives agree
- * with the standards the PlatRevamp server's Java crypto is itself built on. The
+ * with the standards the platrevamp server's Java crypto is itself built on. The
  * AES streaming check additionally feeds the input across ragged byte
  * boundaries to prove the continuous keystream survives partial writes. */
 #include <stdio.h>

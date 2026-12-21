@@ -1,6 +1,6 @@
 /* codec_test.c — known-answer and round-trip checks for the wire codec.
  *
- * The oracle is the PlatRevamp server's own byte layer: the 112-byte LoginRequest
+ * The oracle is the platrevamp server's own byte layer: the 112-byte LoginRequest
  * body for user "test"/password "test" and the `05 00 AA BB CC` frame are the
  * bytes the server's bytecodec produces, transcribed here as fixtures. If these
  * pass, the C codec agrees with the server on the wire, field for field. */
@@ -125,7 +125,7 @@ static void test_primitive_roundtrip(void)
     mmo_put_s64le(&w, -1);
     mmo_put_bool(&w, 1);
     mmo_put_bytes_u8(&w, "hi", 2);
-    mmo_put_utf16_nt(&w, "PlatRevamp");
+    mmo_put_utf16_nt(&w, "platrevamp");
     CHECK(!w.err, "writer reported no error");
 
     mmo_rbuf r;
@@ -144,7 +144,7 @@ static void test_primitive_roundtrip(void)
 
     char str[16];
     size_t sn = mmo_get_utf16_nt(&r, str, sizeof str);
-    CHECK(sn == 10 && strcmp(str, "PlatRevamp") == 0, "utf16 nul-nul string");
+    CHECK(sn == 10 && strcmp(str, "platrevamp") == 0, "utf16 nul-nul string");
 
     CHECK(!r.err && mmo_rbuf_remaining(&r) == 0, "reader consumed exactly");
     mmo_wbuf_free(&w);
@@ -178,7 +178,7 @@ static void test_underflow_is_sticky(void)
  * high surrogate back as one replacement character. */
 static void test_utf16_transcodes(void)
 {
-    static const u8 W_ASCII[]  = { 0x50,0x00, 0x6C,0x00, 0x61,0x00, 0x74,0x00, 0x52,0x00, 0x65,0x00,
+    static const u8 W_ASCII[]  = { 0x70,0x00, 0x6C,0x00, 0x61,0x00, 0x74,0x00, 0x72,0x00, 0x65,0x00,
                                    0x76,0x00, 0x61,0x00, 0x6D,0x00, 0x70,0x00, 0x00,0x00 };
     /* "café" — U+00E9, one code unit, three UTF-8 bytes it never used to have */
     static const u8 W_ACCENT[] = { 0x63,0x00, 0x61,0x00, 0x66,0x00, 0xE9,0x00,
@@ -197,7 +197,7 @@ static void test_utf16_transcodes(void)
         size_t      wire_n;
         const char *what;
     } V[] = {
-        { "PlatRevamp",                   W_ASCII,  sizeof W_ASCII,  "ASCII" },
+        { "platrevamp",                   W_ASCII,  sizeof W_ASCII,  "ASCII" },
         { "caf\xC3\xA9",               W_ACCENT, sizeof W_ACCENT, "an accent" },
         { "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
                                        W_CJK,    sizeof W_CJK,    "CJK" },

@@ -339,9 +339,9 @@ static void test_chat_format(void)
 
     memset(&c, 0, sizeof c);
     c.type = PLATREVAMP_HUD_CHAT_NOTICE;
-    snprintf(c.text, sizeof c.text, "Welcome to PlatRevamp!");
+    snprintf(c.text, sizeof c.text, "Welcome to platrevamp!");
     view_hud_format_chat(&c, line, sizeof line);
-    CHECK(strstr(line, "NOTICE") != NULL && strstr(line, "Welcome to PlatRevamp!") != NULL,
+    CHECK(strstr(line, "NOTICE") != NULL && strstr(line, "Welcome to platrevamp!") != NULL,
           "a notice is tagged NOTICE and keeps the words");
     CHECK(strchr(line, '[') == NULL && strchr(line, ']') == NULL,
           "and does not use brackets the ROM font cannot draw");

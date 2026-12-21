@@ -210,7 +210,7 @@ static const struct pc_opt PC_OPTS[] = {
       " 0)" },
     { "--gpu3d-grade",    "PC_GPU3D_GRADE",    "0|1|T,G,S,L",
       "with --gpu3d-light soft or full: the colour grade a host lays over"
-      " the 3D layer, never the 2D (default 1 -- the host's; PlatRevamp's is"
+      " the 3D layer, never the 2D (default 1 -- the host's; platrevamp's is"
       " the season and the place, and the engine alone has none); 0 refuses"
       " it; T,G,S,L fixes temperature (+ warm), tint (+ green), saturation"
       " (1 as drawn) and lift toward white (0) for the eye, wherever the"

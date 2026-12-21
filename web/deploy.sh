@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the PlatRevamp website on this machine: the static pages into apache's
+# Installs the platrevamp website on this machine: the static pages into apache's
 # document root, the registration service under systemd, and the apache virtual
 # host that ties the two together.
 #
@@ -60,7 +60,7 @@ if [ ! -f "$envfile" ]; then
   echo "==> $envfile from the repository .env"
   # The website needs the login database and nothing else out of it.
   {
-    echo "# PlatRevamp website. Written by web/deploy.sh, edit in place afterwards."
+    echo "# platrevamp website. Written by web/deploy.sh, edit in place afterwards."
     echo "PLATREVAMP_WEB_HOST=127.0.0.1"
     echo "PLATREVAMP_WEB_PORT=8088"
     if [ -f "$repo/.env" ]; then

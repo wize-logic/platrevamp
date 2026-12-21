@@ -178,7 +178,7 @@ include $(NROOT)/Makefile
 #
 # IT USED TO COUNT BUILD ARTIFACTS, and that stopped being the right question
 # the day the doorbell landed (the one class, below): a successful `make apk`
-# leaves classes.dex, three PlatRevampActivity classes and the APK itself under
+# leaves classes.dex, three platrevampActivity classes and the APK itself under
 # the build directory, so every `make test` after an APK build failed here
 # with the app's own output. The rule was never about leftovers. It is about
 # what is WRITTEN in this language, and the answer is one file -- the java/
@@ -573,7 +573,7 @@ TARGET_SDK ?= 35
 #
 # THE DEFAULTS ARE THE SHIPPED BRAND, not the bare engine's, and that is
 # deliberate. dist.sh builds the published APK through this makefile without
-# passing either knob, so a default of PlatRevamp plus the committed art would
+# passing either knob, so a default of platrevamp plus the committed art would
 # mean the only way to ship the real name and the real icon was for one
 # script to remember to say so -- and a hand build, an emulator run and the
 # published app would then be three different-looking apps. The name and the
@@ -618,7 +618,7 @@ $(KEYSTORE):
 	@mkdir -p $(dir $@)
 	@keytool -genkeypair -keystore $@ -storepass android -keypass android \
 	   -alias platrevamp -keyalg RSA -keysize 2048 -validity 10000 \
-	   -dname "CN=PlatRevamp handheld debug" >/dev/null 2>&1
+	   -dname "CN=platrevamp handheld debug" >/dev/null 2>&1
 	@echo "  KEY     $@"
 
 # ------------------------------------------------------- the release key
@@ -712,7 +712,7 @@ releasekey:
 	 keytool -genkeypair -keystore $(RELEASE_KEYSTORE) \
 	   -storepass "$$pw" -keypass "$$pw" -alias $(RELEASE_KEY_ALIAS) \
 	   -keyalg RSA -keysize 4096 -validity 10000 \
-	   -dname "CN=PlatRevamp, O=PlatRevamp" >/dev/null 2>&1
+	   -dname "CN=platrevamp, O=platrevamp" >/dev/null 2>&1
 	@chmod 600 $(RELEASE_KEYSTORE)
 	@echo "  KEY     $(RELEASE_KEYSTORE)"
 	@echo ""
@@ -819,7 +819,7 @@ LAUNCHART := $(NROOT)/res/launcher/bg.png $(NROOT)/res/launcher/wordmark.png
 # anonymous Runnable with a nameless parameter entry and this d8 dies on it
 # with a bare NullPointerException that names neither the file nor the
 # reason.
-JAVA_SRC := $(APPDIR)/java/org/platrevamp/handheld/PlatRevampActivity.java
+JAVA_SRC := $(APPDIR)/java/org/platrevamp/handheld/platrevampActivity.java
 D8       ?= $(SDK_BT)/d8
 
 $(BUILD)/classes.dex: $(JAVA_SRC)

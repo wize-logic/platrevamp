@@ -1106,7 +1106,7 @@ static void ug_queue_clear(void)
  * broadcasts command 30 -- a `TalkEvent` naming the two of them and one of
  * three results.
  *
- * Here the PlatRevamp server is that console, because it is the only party that
+ * Here the platrevamp server is that console, because it is the only party that
  * holds both players' positions, and the person in front of you is one of its
  * entities rather than a comm slot. So the first half of
  * `UndergroundMan_ProcessInteractEvent` is the one thing this file replaces:

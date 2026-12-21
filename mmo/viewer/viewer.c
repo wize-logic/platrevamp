@@ -14,7 +14,7 @@
  * Derived from the base engine's pc/sdl/pcview.c (GPLv3): its seqlock read, its
  * audio cushion, its layouts and its scalers are carried as code rather than
  * re-derived, because they have an oracle we can run. What is ours is the shape
- * around them — this window is PlatRevamp's, it opens before the channel exists
+ * around them — this window is platrevamp's, it opens before the channel exists
  * rather than after, and it says what is wrong ON SCREEN, where a player is
  * looking, instead of on a stderr nobody sees.
  *

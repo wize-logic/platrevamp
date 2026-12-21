@@ -32,7 +32,7 @@ set -eu
 
 # The engine's git history is the decompilation's. In this repo engine/ is the
 # port with the decompilation linked in (tools/engine_overlay.py), so its git
-# answers are PlatRevamp's; ask the checkout engine/src really lives in instead.
+# answers are platrevamp's; ask the checkout engine/src really lives in instead.
 egit() {
     _eg=$engine
     if [ -L "$engine/src" ]; then _eg=$(cd "$engine/src" && pwd -P)/..; fi

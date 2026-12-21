@@ -74,9 +74,9 @@ static void test_format_and_colour(void)
 
     line.type = MMO_CHAT_SYSTEM;
     line.sender = "ignored";
-    line.text = "Welcome to PlatRevamp!";
+    line.text = "Welcome to platrevamp!";
     mmo_chatwin_format(&line, buf, sizeof buf);
-    CHECK(strcmp(buf, "Welcome to PlatRevamp!") == 0,
+    CHECK(strcmp(buf, "Welcome to platrevamp!") == 0,
           "a system line has no sender prefix");
 
     line.type = MMO_CHAT_NOTICE;

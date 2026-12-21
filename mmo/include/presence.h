@@ -75,7 +75,7 @@
 #define MMO_PRESENCE_BUTTON "Play now"
 
 /*
- * The Discord application this game is, which is what puts "PlatRevamp" and its
+ * The Discord application this game is, which is what puts "platrevamp" and its
  * icon at the top of the card -- so the two lines below it really are the whole
  * of what this client says.
  *

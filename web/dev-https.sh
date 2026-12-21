@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local https for the PlatRevamp website: a self-signed cert stands in for the
+# Local https for the platrevamp website: a self-signed cert stands in for the
 # Cloudflare Origin Certificate, so the Full (strict) virtual host already in
 # apache/platrevamp.conf switches itself on. Nothing here is fit to be public; a
 # browser will warn because nothing but this script signed the cert.

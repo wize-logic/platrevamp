@@ -1,5 +1,5 @@
 [Unit]
-Description=PlatRevamp databases (login and game postgres containers)
+Description=platrevamp databases (login and game postgres containers)
 Documentation=https://github.com/wize-logic/platrevamp
 After=docker.service network-online.target
 Requires=docker.service

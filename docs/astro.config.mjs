@@ -10,7 +10,7 @@ export default defineConfig({
   base: url?.pathname,
   integrations: [
     starlight({
-      title: "PlatRevamp",
+      title: "platrevamp",
       social: [
         {
           icon: "github",

@@ -334,7 +334,7 @@ void pc_video_close_dump(void) {
  * OFF BY DEFAULT, AND THE REASON IS MEASURED RATHER THAN CAUTIOUS. The 3D
  * list this draws is the one latched a boundary ago, but the 2D state
  * composited over it -- OAM, the palettes, the registers -- is read now, so
- * every 2D overlay sits one frame ahead of the 3D world under it. PlatRevamp's
+ * every 2D overlay sits one frame ahead of the 3D world under it. platrevamp's
  * label_test caught it on the client that draws names over players: the
  * projected anchor and the avatar it belongs to came apart by (1,3) pixels
  * while the player walked. A one-frame blink at a sprite swap is the smaller

@@ -43,7 +43,7 @@ OUT="${EMU_OUT:-$ROOT/mmo/build/emu}"
 APK="${APK:-$ROOT/mmo/build/android-x86/platrevamp.apk}"
 ROM="${ROM:-${PC_ROM:-$(cd "$(dirname "$0")/../.." && pwd)/engine/build/rom/pokeplatinum.us.nds}}"
 PKG=org.platrevamp.handheld
-ACT=org.platrevamp.handheld/.PlatRevampActivity
+ACT=org.platrevamp.handheld/.platrevampActivity
 # An even console port well away from the default 5554, so a developer's own
 # emulator is not the one this script kills.
 PORT="${EMU_PORT:-5580}"

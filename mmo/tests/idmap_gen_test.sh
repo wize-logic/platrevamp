@@ -2,7 +2,7 @@
 # idmap_gen_test.sh — the committed shared-item table against the two item
 # tables it is derived from.
 #
-# src/idmap_items.gen.h is the set of item ids the PlatRevamp server and the engine
+# src/idmap_items.gen.h is the set of item ids the platrevamp server and the engine
 # both have. It is committed rather than generated at build time because
 # libplatrevamp.a builds and is tested with no engine checkout at all, and a
 # committed generated file is only trustworthy if something re-derives it.

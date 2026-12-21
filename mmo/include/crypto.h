@@ -1,4 +1,4 @@
-/* crypto.h — the symmetric crypto the PlatRevamp transport envelope needs.
+/* crypto.h — the symmetric crypto the platrevamp transport envelope needs.
  *
  * These are the primitives the session layer swaps in after the handshake: the
  * login stream's checksum is HMAC-SHA256 truncated to 16 bytes, and both streams

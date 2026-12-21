@@ -1,5 +1,5 @@
 [Unit]
-Description=PlatRevamp website (registration and status)
+Description=platrevamp website (registration and status)
 Documentation=https://github.com/wize-logic/platrevamp
 After=network-online.target docker.service platrevamp-db.service
 Wants=network-online.target

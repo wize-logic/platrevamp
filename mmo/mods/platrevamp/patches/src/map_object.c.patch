@@ -18,7 +18,7 @@
      MapObject *mapObj;
  
      while (MapObjectMan_FindObjectWithStatus(mapObjMan, &mapObj, &v0, MAP_OBJ_STATUS_0)) {
-+        /* PlatRevamp: the save holds 64 objects and a crowd is more than that.
++        /* platrevamp: the save holds 64 objects and a crowd is more than that.
 +         * Another player and the Pokemon walking behind them are the server's,
 +         * re-sent after every reload (the glue deletes any that come back), so
 +         * their local-id bands are not saved; and nothing is written past the

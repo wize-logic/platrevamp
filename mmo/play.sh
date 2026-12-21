@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mmo/play.sh — start the fused PlatRevamp client in a window.
+# mmo/play.sh — start the fused platrevamp client in a window.
 #
 # The fused binary (mmo/build/fused/pokeplatinum) is the engine and this
 # client's netcode in one process; the window (mmo/build/platrevamp-view) is a
@@ -10,7 +10,7 @@
 # takes the port down when the window closes.
 #
 #   ./mmo/play.sh                       # boot to the port's own title, no session
-#   ./mmo/play.sh --online              # PlatRevamp title, then join the game
+#   ./mmo/play.sh --online              # platrevamp title, then join the game
 #   ./mmo/play.sh --online --world      # skip the title, into a connected map
 #   ./mmo/play.sh --server HOST[:PORT]  # --online, but at a different address.
 #                                       # WHICH server a client dials is compiled

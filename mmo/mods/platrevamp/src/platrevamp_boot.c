@@ -922,7 +922,7 @@ static int session_configured(void)
 }
 
 /* PLAY OFFLINE's front door is this game's character select, not Platinum's
- * title (the owner's ask, 2026-09-08: "exactly like the menu from PlatRevamp,
+ * title (the owner's ask, 2026-09-08: "exactly like the menu from platrevamp,
  * just without 'new character'"). Four reports of "it just boots regular
  * pokemon platinum" were about that screen and never about the save behind it,
  * and a caption could not have fixed it: the player still meets NEW GAME

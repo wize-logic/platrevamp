@@ -1,4 +1,4 @@
-/* session.h — the PlatRevamp transport session handshake and its crypto state.
+/* session.h — the platrevamp transport session handshake and its crypto state.
  *
  * Before any application packet flows, the client runs a three-message
  * handshake over the plaintext-framed socket (the cipher and checksum are the
@@ -63,7 +63,7 @@
  * one however correctly the ServerHello was signed. */
 #define MMO_HS_MIN_CHECKSUM 4
 
-/* The pinned PlatRevamp server ROOT public key: the uncompressed P-256 point of the
+/* The pinned platrevamp server ROOT public key: the uncompressed P-256 point of the
  * key in the server's game.private.pem, used to authenticate every ServerHello.
  * A ServerHello whose signature does not verify under this key is rejected. */
 extern const u8 mmo_root_pubkey[MMO_P256_POINT];

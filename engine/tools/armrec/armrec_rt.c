@@ -37,7 +37,7 @@ int armrec_trace = 0;
  * address or nothing.
  *
  * OR THE PROGRAM'S OWN IMAGE. A program can carry the console's addresses in a
- * section of its own -- PlatRevamp's one program does (mmo/launcher/onebin.c),
+ * section of its own -- platrevamp's one program does (mmo/launcher/onebin.c),
  * because the loader maps an image before anything else in the process exists
  * and nothing can then take those addresses from it -- and VirtualAlloc
  * refuses an address inside an image. A range that lies wholly inside a

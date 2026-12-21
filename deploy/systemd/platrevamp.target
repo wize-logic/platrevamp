@@ -1,5 +1,5 @@
 [Unit]
-Description=PlatRevamp (databases, login, game and website)
+Description=platrevamp (databases, login, game and website)
 Documentation=https://github.com/wize-logic/platrevamp
 # The one handle for the whole product. Every service below is PartOf= this, so
 # stopping the target stops them all, and starting it starts them in order:

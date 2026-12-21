@@ -3380,7 +3380,7 @@ def test_mods(tmp):
             "renders, and the dumped frame has the planted white cube")
 
     # First packages. The landed sources (hub / bodies / sprigatito)
-    # live in the PlatRevamp checkout; this proves those files cook and
+    # live in the platrevamp checkout; this proves those files cook and
     # that this binary serves them. No .c. Copy out of that tree so
     # a cook here cannot dirty it.
     first_ok = False
@@ -3390,7 +3390,7 @@ def test_mods(tmp):
     if env_mmo:
         first_cands.append(os.path.join(env_mmo, "mmo", "mods"))
     first_cands.append(os.path.abspath(os.path.join(
-        ROOT, "..", "..", "..", "PlatRevamp", "mmo", "mods")))
+        ROOT, "..", "..", "..", "platrevamp", "mmo", "mods")))
     for cand in first_cands:
         if all(os.path.isdir(os.path.join(cand, n))
                for n in ("hub", "bodies", "sprigatito")):

@@ -9,7 +9,7 @@
  * authoritative vector per primitive the wire depends on (frame, CRC-16, HMAC,
  * AES-128-CTR, ECDH), run from inside the product binary and reporting a verdict
  * as its return value. Same standards the tests/ suites cite, the same
- * standards the PlatRevamp server's Java crypto is built on — transcribed here so
+ * standards the platrevamp server's Java crypto is built on — transcribed here so
  * the check travels with the code rather than with the harness.
  *
  * WHY ONE VECTOR EACH AND NOT THE WHOLE SUITE. The exhaustive coverage stays in

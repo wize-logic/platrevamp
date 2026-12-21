@@ -1,6 +1,6 @@
-/* mockserver.h — a hermetic, pinned-key stand-in for a PlatRevamp server.
+/* mockserver.h — a hermetic, pinned-key stand-in for a platrevamp server.
  *
- * The real oracle for this client is a live PlatRevamp server on 2106/7777. That
+ * The real oracle for this client is a live platrevamp server on 2106/7777. That
  * oracle is authoritative but heavy: it needs a JVM, a Postgres container, dev
  * accounts and a network that does not flake. A great many things a test wants
  * to pin — that the handshake completes, that an app frame round-trips through

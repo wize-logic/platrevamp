@@ -536,7 +536,7 @@ GAMETU     := $(BUILD)/gametu_boot.o
 OBJ := $(BUILD)/obj
 
 # lib/ppwlobby is C++ and stays out, as on PC.
-# -H: src/ may be a link to the decompilation (PlatRevamp's engine/ overlay).
+# -H: src/ may be a link to the decompilation (platrevamp's engine/ overlay).
 # Sources src/meson.build no longer lists stay out, as on PC (pc/gen_game_orphans.py).
 GAME_SRCS := $(filter-out $(shell $(PYTHON) $(ROOT)/pc/gen_game_orphans.py $(ROOT)/src), \
                $(shell find -H $(ROOT)/src $(ROOT)/lib/crypto $(ROOT)/lib/gds \

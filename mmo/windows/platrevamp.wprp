@@ -11,11 +11,11 @@
 -->
 <WindowsPerformanceRecorder Version="1.0">
   <Profiles>
-    <SystemCollector Id="SC_PlatRevamp" Name="NT Kernel Logger">
+    <SystemCollector Id="SC_platrevamp" Name="NT Kernel Logger">
       <BufferSize Value="1024"/>
       <Buffers Value="256"/>
     </SystemCollector>
-    <SystemProvider Id="SP_PlatRevamp">
+    <SystemProvider Id="SP_platrevamp">
       <Keywords>
         <Keyword Value="ProcessThread"/>
         <Keyword Value="Loader"/>
@@ -24,10 +24,10 @@
         <Keyword Value="ReadyThread"/>
       </Keywords>
     </SystemProvider>
-    <Profile Id="PlatRevamp.Verbose.Memory" Name="PlatRevamp" Description="PlatRevamp frame pacing: CPU samples and scheduling" LoggingMode="Memory" DetailLevel="Verbose">
+    <Profile Id="platrevamp.Verbose.Memory" Name="platrevamp" Description="platrevamp frame pacing: CPU samples and scheduling" LoggingMode="Memory" DetailLevel="Verbose">
       <Collectors>
-        <SystemCollectorId Value="SC_PlatRevamp">
-          <SystemProviderId Value="SP_PlatRevamp"/>
+        <SystemCollectorId Value="SC_platrevamp">
+          <SystemProviderId Value="SP_platrevamp"/>
         </SystemCollectorId>
       </Collectors>
     </Profile>

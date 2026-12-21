@@ -410,7 +410,7 @@ int pc_gpu3d_scene_weather(void);
  * holding the pixel's brightness; g[2] saturation (1 as drawn); g[3] lift
  * toward white (0 as drawn). NULL is none.
  *
- * The host says it every frame it wants one (PlatRevamp: the season and the
+ * The host says it every frame it wants one (platrevamp: the season and the
  * place, mods/platrevamp/src/platrevamp_grade.c), and the value is taken with
  * the polygon list at the swap, so a grade never lands on the frame before
  * the scene it was chosen for. The game itself never grades: with no host

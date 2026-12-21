@@ -1,11 +1,11 @@
 #!/bin/sh
 #
-# kill-servers.sh — find and stop every PlatRevamp server on this machine.
+# kill-servers.sh — find and stop every platrevamp server on this machine.
 #
 # `stop-server.sh` is the other half of `start-server.sh`: it stops the pair on
 # the ports this checkout is configured for. This one asks a different
 # question. It walks every process on the machine and stops each one that IS an
-# PlatRevamp server, whatever port it took, however it was started, and whoever
+# platrevamp server, whatever port it took, however it was started, and whoever
 # started it — including a server left behind by a session that has long since
 # ended, which is the case worth having a tool for. A server that has been up
 # since before today's fixes answers with yesterday's bytes and is a worse
@@ -21,7 +21,7 @@
 # the task name. All of them die at once, with no message, and it reads as a
 # crash rather than as this command. So the pattern is never the test here.
 # `/proc/<pid>/comm` is — the name of the program actually executing, which
-# arguments cannot forge. Every PlatRevamp server is a JVM; nothing that merely
+# arguments cannot forge. Every platrevamp server is a JVM; nothing that merely
 # mentions one gets past that line.
 #
 # WHY NOT BY PORT ALONE. Because `:server.login:run` is two processes — the
@@ -124,7 +124,7 @@ for d in /proc/[0-9]*; do
 done
 
 if [ -z "$FOUND" ]; then
-    say 'no PlatRevamp server is running'
+    say 'no platrevamp server is running'
     exit 0
 fi
 
@@ -192,5 +192,5 @@ for port in 2106 7777 7778 ${PLATREVAMP_LOGIN_PORT:-} ${PLATREVAMP_GAMEPORT:-} $
     fi
 done
 
-[ "$rc" -eq 0 ] && say 'every PlatRevamp server is down'
+[ "$rc" -eq 0 ] && say 'every platrevamp server is down'
 exit "$rc"

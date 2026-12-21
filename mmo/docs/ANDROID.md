@@ -340,7 +340,7 @@ desktop keyboard makes. Nothing above the shim knows the difference.
 an object the framework asks the focused view for, and the NDK has no way to
 supply one. Without it an IME falls back to key events, which carry a keycode
 and lose everything else: a word swiped, a suggestion taken, any character
-that is not a key on a US layout. So `PlatRevampActivity` holds a view whose
+that is not a key on a US layout. So `platrevampActivity` holds a view whose
 only job is to have focus and answer `onCreateInputConnection`, which makes
 the keyboard the fourth job of the one Java class, and the same shape as the
 other three: a framework object with no C entry point.
@@ -353,7 +353,7 @@ the way an input event does and there is no `RegisterNatives`, no
 with a few control bytes for the edits a character stream cannot say
 (backspace, delete, the SEND key, the caret keys) and one record for the rows
 of glass the keyboard covers; the values are written out in
-`PlatRevampActivity.java` and `sdlshim.c`, "The keyboard".
+`platrevampActivity.java` and `sdlshim.c`, "The keyboard".
 
 **The connection keeps a mirror of the line.** The keyboard reads what is
 before the caret to correct a word it committed, so the connection holds its

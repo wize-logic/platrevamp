@@ -1,4 +1,4 @@
-# Makefile — the native PlatRevamp client.
+# Makefile — the native platrevamp client.
 #
 # A standalone C program (socket + codec + session) built 32-bit so its struct
 # layout matches the base engine it will later link with. It does not pull in

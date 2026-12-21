@@ -88,13 +88,13 @@ class ChatMessagePacketTest :
             ChatMessagePacket(
                 type = ChatType.GAME_NOTIFICATIONS,
                 language = Language.EN,
-                message = "Welcome to PlatRevamp!",
+                message = "Welcome to platrevamp!",
                 sender = "",
             )
         val decoded = ChatMessagePacketCodec.decodeBytes(ChatMessagePacketCodec.encodeToBytes(pkt))
         decoded.type shouldBe ChatType.GAME_NOTIFICATIONS
         decoded.senderId shouldBe 0L
         decoded.sender shouldBe ""
-        decoded.message shouldBe "Welcome to PlatRevamp!"
+        decoded.message shouldBe "Welcome to platrevamp!"
       }
     })

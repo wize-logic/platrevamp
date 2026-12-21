@@ -28,7 +28,7 @@
  */
 package org.platrevamp.handheld;
 
-public class PlatRevampActivity extends android.app.NativeActivity {
+public class platrevampActivity extends android.app.NativeActivity {
     private static final int PICK_ROM = 41;
     private static final int INSTALL_PERM = 42;
     private static final String INSTALL_STATUS =
@@ -117,7 +117,7 @@ public class PlatRevampActivity extends android.app.NativeActivity {
 
     /* Called from C over JNI when the player asks to choose a cartridge. */
     public void pickRom() {
-        final PlatRevampActivity self = this;
+        final platrevampActivity self = this;
         runOnUiThread(new Runnable() {
             public void run() {
                 try {
@@ -141,7 +141,7 @@ public class PlatRevampActivity extends android.app.NativeActivity {
      * that door is an Intent too. Fire and forget -- no result to hear, so no
      * request code and no listener. */
     public void openUrl(final String url) {
-        final PlatRevampActivity self = this;
+        final platrevampActivity self = this;
         runOnUiThread(new Runnable() {
             public void run() {
                 try {
@@ -206,7 +206,7 @@ public class PlatRevampActivity extends android.app.NativeActivity {
     public void installApk(String path) {
         pendingApk = path;
         if (!getPackageManager().canRequestPackageInstalls()) {
-            final PlatRevampActivity self = this;
+            final platrevampActivity self = this;
             runOnUiThread(new Runnable() {
                 public void run() {
                     try {
@@ -255,7 +255,7 @@ public class PlatRevampActivity extends android.app.NativeActivity {
             out.close();
             in.close();
             android.content.Intent i = new android.content.Intent(
-                this, PlatRevampActivity.class);
+                this, platrevampActivity.class);
             i.setAction(INSTALL_STATUS);
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                        | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -374,7 +374,7 @@ public class PlatRevampActivity extends android.app.NativeActivity {
                     public void run() { commit(apk); }
                 }).start();
             } else {
-                result("failed PlatRevamp was not allowed to install apps");
+                result("failed platrevamp was not allowed to install apps");
             }
             return;
         }

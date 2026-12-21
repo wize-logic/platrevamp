@@ -4,7 +4,7 @@
  * A directory with mod.toml is a package. A directory with only src/ and
  * patches/, or a plugins/ nest, is a compile-time plugin; listing it in
  * PC_MODS is a boot error that says to use MODS=. The two doors do not
- * share a variable because PlatRevamp's fused build is MODS=platrevamp and must
+ * share a variable because platrevamp's fused build is MODS=platrevamp and must
  * not be treated as a content package.
  *
  * mod.toml is a flat key = value file. This is not a TOML library. The

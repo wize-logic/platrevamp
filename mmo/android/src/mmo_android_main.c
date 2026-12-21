@@ -2557,7 +2557,7 @@ static void on_cmd(struct android_app *app, int32_t cmd)
 /* ==================================================================== picker
  *
  * THE SYSTEM DOCUMENT PICKER, reached over JNI. The one Java class this app
- * carries (java/.../PlatRevampActivity.java) fires the Intent and writes the
+ * carries (java/.../platrevampActivity.java) fires the Intent and writes the
  * answer to picked.uri in the app's directory; everything here is the C side
  * of that handshake, exported for the front door, which owns the face but
  * has no ANativeActivity of its own to speak JNI through.
@@ -2733,7 +2733,7 @@ int mmo_android_open_url(const char *url)
 
 /*
  * Hand a downloaded, proven APK to the package installer -- the activity's
- * installApk (PlatRevampActivity.java), which streams it into an installer
+ * installApk (platrevampActivity.java), which streams it into an installer
  * session and asks the system to confirm. The verdict comes back to
  * update.result under the private directory, which mmo_android_install_result
  * reads. Runs on the notice's worker thread, attached like every JNI call
@@ -2782,7 +2782,7 @@ int mmo_android_install_result(char *out, size_t cap)
 /* ================================================================= keyboard
  *
  * THE SYSTEM KEYBOARD, through the same doorbell. The activity supplies the
- * InputConnection the input method types into (PlatRevampActivity.java, "The
+ * InputConnection the input method types into (platrevampActivity.java, "The
  * keyboard") and writes what is typed down a pipe made here. The read end
  * sits on this thread's looper, so a keystroke wakes the loop the way an
  * input event does and is handed to the shim (mmo_sdlshim_ime_bytes), which

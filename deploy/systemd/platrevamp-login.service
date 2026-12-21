@@ -1,5 +1,5 @@
 [Unit]
-Description=PlatRevamp login server (2106)
+Description=platrevamp login server (2106)
 Documentation=https://github.com/wize-logic/platrevamp
 After=network-online.target platrevamp-db.service
 Wants=network-online.target

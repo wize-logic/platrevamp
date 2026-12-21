@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install every PlatRevamp service on this machine under systemd, so that the whole
+# Install every platrevamp service on this machine under systemd, so that the whole
 # product starts and stops with one command and comes back on its own after a
 # crash or a reboot:
 #
@@ -121,7 +121,7 @@ write_env() {
   fi
   say "$file from the repository .env"
   {
-    echo "# PlatRevamp. Written by deploy/install.sh, edit in place afterwards."
+    echo "# platrevamp. Written by deploy/install.sh, edit in place afterwards."
     echo "JAVA_HOME=$java_home"
     env_from "$pattern"
     echo "PLATREVAMP_GAME_PRIVATE_KEY_FILE=/etc/platrevamp/game.private.pem"

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Java side of this app is one class of four small jobs: PlatRevampActivity
+  The Java side of this app is one class of four small jobs: platrevampActivity
   extends NativeActivity to hear the document picker's answer (which the
   framework delivers to onActivityResult and NativeActivity swallows), to
   hide the system bars, to hand a downloaded update to the package
@@ -107,8 +107,8 @@
 
          No windowSoftInputMode here, on purpose: NativeActivity.onCreate
          sets the window's mode itself, over the manifest, so the one that
-         holds is set in PlatRevampActivity.onCreate after super. -->
-    <activity android:name="org.platrevamp.handheld.PlatRevampActivity"
+         holds is set in platrevampActivity.onCreate after super. -->
+    <activity android:name="org.platrevamp.handheld.platrevampActivity"
               android:label="@string/app_name"
               android:launchMode="singleTask"
               android:exported="true"

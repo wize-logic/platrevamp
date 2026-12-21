@@ -60,7 +60,7 @@ listening() { ss -ltn 2>/dev/null | grep -q ":$1 "; }
 # nothing and reads like the first has failed -- so hand over rather than
 # racing it for the ports.
 if systemctl cat platrevamp.target &>/dev/null && [[ "${PLATREVAMP_IGNORE_SYSTEMD:-0}" != 1 ]]; then
-    say "this machine runs PlatRevamp under systemd"
+    say "this machine runs platrevamp under systemd"
     if (( DRY_RUN )); then
         say "would start platrevamp.target (databases, login, game, website)"
         say "nothing started (--dry-run)"

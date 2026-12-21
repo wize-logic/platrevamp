@@ -7,7 +7,7 @@
 # in HW_OPT, and the four --wrap=__aeabi_* flags plus pc_div0_wrap.o that give
 # a division by zero the cartridge's answer on ARM. None of those exist on
 # i686. This file includes that makefile and changes exactly those three,
-# from PlatRevamp's side, because the engine checkout is not this project's to
+# from platrevamp's side, because the engine checkout is not this project's to
 # write. Folding an ANDROID_ABI switch into
 # pc/Makefile.android itself is the engine tree's call; this is what it would
 # contain.

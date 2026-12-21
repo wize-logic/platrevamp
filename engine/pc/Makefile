@@ -60,7 +60,7 @@ MODS ?=
 MODS_DIR ?= $(ROOT)/pc/mods
 override MODS_DIR := $(abspath $(MODS_DIR))
 # Runtime content packages. A different variable from MODS on purpose:
-# PlatRevamp's fused build is MODS=platrevamp and must not be cooked as a
+# platrevamp's fused build is MODS=platrevamp and must not be cooked as a
 # content package. cook reads PC_MODS if set, otherwise loadorder.txt.
 PC_MODS ?=
 PC_MODS_DIR ?= $(ROOT)/pc/mods
@@ -310,7 +310,7 @@ LINK_PREP ?= true
 
 # Game C: src/** plus the in-tree libraries. lib/ppwlobby is C++ and is
 # excluded for now.
-# -H: src/ may be a link to the decompilation (PlatRevamp's engine/ overlay).
+# -H: src/ may be a link to the decompilation (platrevamp's engine/ overlay).
 # A .c upstream retired but left in src/ is not game code: src/meson.build is
 # what the ROM compiles (pc/gen_game_orphans.py).
 GAME_SRCS := $(filter-out $(shell $(PYTHON) $(ROOT)/pc/gen_game_orphans.py $(ROOT)/src), \
@@ -520,7 +520,7 @@ OBJS += $(OBJ)/pc/armrec_rt.o
 # answer: the binary prints `pc-mods: <list>` at boot when the list is
 # non-empty, and a vanilla binary carries the empty string rather than a
 # second code path.
-# Historical src/*.c stays one level (PlatRevamp, existing mods). Nested
+# Historical src/*.c stays one level (platrevamp, existing mods). Nested
 # plugins/src/**/*.c is additive. The default MODS list stays empty.
 MOD_SRCS := $(foreach m,$(MODS),$(wildcard $(MODS_DIR)/$(m)/src/*.c)) \
             $(foreach m,$(MODS),$(shell find $(MODS_DIR)/$(m)/plugins/src -name '*.c' 2>/dev/null | sort))

@@ -42,14 +42,14 @@ static void test_join_request(void)
 static void test_serverlist(void)
 {
     printf("GameServerList decode (first joinable server):\n");
-    /* count=1, leading id, then one server: id=0, name "PlatRevamp", players,
+    /* count=1, leading id, then one server: id=0, name "platrevamp", players,
      * joinable=1. Mirrors GameServerListPacketCodec. */
     mmo_wbuf b;
     mmo_wbuf_init(&b);
     mmo_put_u8(&b, 1);          /* count */
     mmo_put_u8(&b, 0);          /* leading first-id */
     mmo_put_u8(&b, 0);          /* server id */
-    mmo_put_utf16_nt(&b, "PlatRevamp");
+    mmo_put_utf16_nt(&b, "platrevamp");
     mmo_put_u16le(&b, 0);       /* currentPlayers */
     mmo_put_u16le(&b, 1);       /* maxPlayers */
     mmo_put_bool(&b, 1);        /* joinable */
@@ -57,7 +57,7 @@ static void test_serverlist(void)
     mmo_gameserver gs;
     int rc = mmo_handoff_read_serverlist(b.data, b.len, &gs);
     CHECK(rc == 0 && gs.found && gs.id == 0, "found the joinable server id 0");
-    CHECK(strcmp(gs.name, "PlatRevamp") == 0, "decoded the server name");
+    CHECK(strcmp(gs.name, "platrevamp") == 0, "decoded the server name");
     mmo_wbuf_free(&b);
 
     /* Empty list: count 0 then two trailing zero bytes. */
