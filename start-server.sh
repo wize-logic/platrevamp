@@ -98,7 +98,7 @@ set +a
 # twice, and had been papered over that morning with a one-off
 # PLATREVAMP_GAMEPORT= in front of the command.
 LAUNCHER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/platrevamp/launcher.cfg"
-cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1)"
+cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1 || true)"
 GAME_PORT="${PLATREVAMP_GAMEPORT:-${GAME_SERVER_PORT:-${cfg_port:-7777}}}"
 
 # Both servers refuse to start on the session secret this repository ships with, because a public

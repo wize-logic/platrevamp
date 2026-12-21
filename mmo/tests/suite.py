@@ -78,7 +78,7 @@ SUITE = [
     ("datacheck",          ["{root}/tests/datacheck_test.sh", "{root}", "{engine}"]),
     ("tablediff",          ["{root}/tests/tablediff_test.sh", "{root}", "{engine}"]),
     ("surfaces",           ["{root}/tests/surfaces_test.sh", "{root}"]),
-    ("modwarn",            ["{root}/tests/modwarn_test.sh", "{root}"]),
+    ("modwarn",            ["{root}/tests/modwarn_test.sh", "{root}", "{engine}"]),
     ("pvp",                ["{root}/tests/pvp_test.sh", "{root}"]),
     ("battle_cmd",         ["{root}/tests/battle_cmd_test.sh", "{root}", "{engine}"]),
     ("anim",               ["{root}/tests/anim_test.sh", "{root}", "{engine}"]),

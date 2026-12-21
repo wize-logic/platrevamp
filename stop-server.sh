@@ -19,7 +19,7 @@ STOP_DB=0
 
 LOGIN_PORT="${PLATREVAMP_LOGIN_PORT:-2106}"
 LAUNCHER_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/platrevamp/launcher.cfg"
-cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1)"
+cfg_port="$(awk '$1 == "gameport" { print $2 }' "$LAUNCHER_CFG" 2>/dev/null | tail -1 || true)"
 GAME_PORT="${PLATREVAMP_GAMEPORT:-${cfg_port:-7777}}"
 
 say()  { printf '\033[1m[platrevamp]\033[0m %s\n' "$1"; }

@@ -115,8 +115,14 @@ for dir in "$MODS"/*/; do
     # only the recipe that says where they come from; and a region port writes
     # `.cooked/` rather than `narc/`, because a map header table and a
     # billboard list are cooked artifacts with nothing here to cook them from.
+    # A composed sound package (sound_<tracks>_<font>) tracks only its mod.toml:
+    # `make -C mmo soundtrack` or the launcher fills replace/ from the player's
+    # own cartridges, so a clean checkout has nothing else in it.
     if find "$dir" \( -name '*.c' -o -name '*.h' \) | grep -q .; then
         bad "$pkg carries no C"
+    elif case "$pkg" in sound_[a-z][a-z]_[a-z][a-z]) true ;; *) false ;; esac \
+            && [ -z "$(git -C "$dir" ls-files -- . ':!mod.toml' 2>/dev/null)" ]; then
+        ok "$pkg is a composed sound package, filled from the player's cartridges"
     elif [ ! -d "$dir/content" ] && [ ! -d "$dir/records" ] \
             && [ ! -d "$dir/narc" ] && [ ! -d "$dir/replace" ] \
             && [ ! -d "$dir/.cooked" ] && [ ! -f "$dir/port.recipe" ]; then
@@ -198,6 +204,10 @@ echo "every authored package cooks from its tracked sources, and the cook rebuil
 cooked=
 if [ ! -f "$ENGINE/pc/modcook.py" ]; then
     echo "  SKIP (no cook under $ENGINE)"
+elif [ ! -d "$ENGINE/include" ]; then
+    echo "  SKIP (no engine checkout at $ENGINE)"
+elif [ ! -d "$ENGINE/build/rom" ]; then
+    echo "  SKIP (the engine is not built: no $ENGINE/build/rom)"
 elif ! command -v python3 > /dev/null 2>&1; then
     echo "  SKIP (no python3)"
 elif [ -z "$authored" ]; then

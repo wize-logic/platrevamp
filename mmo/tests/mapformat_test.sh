@@ -971,7 +971,7 @@ same "the loaded-model table this client builds" "$pycap" "$ktcap"
 # a fixed struct. Johto's is 24x14 and Kanto's would be its own; a bound moving
 # under either is what this catches, from the engine's own header.
 mw=$(sed -n 's/^#define MAP_MATRIX_MAX_WIDTH *\([0-9]*\).*/\1/p' \
-     "$ENGINE/include/constants/field/map_matrix.h" 2>/dev/null)
+     "$ENGINE/include/constants/field/map_matrix.h" 2>/dev/null || true)
 pymw=$(sed -n 's/^MAP_MATRIX_MAX_WIDTH = \([0-9]*\).*/\1/p' "$ROOT/tools/portmap.py")
 if [ -n "$mw" ]; then
     same "the matrix width the porter checks against" "$pymw" "$mw"
@@ -1122,6 +1122,8 @@ if [ ! -f "$TRC" ]; then
     bad "mmo/data/TRAINER_CLASS is missing; a ported trainer's class rests on it"
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "TRAINER_CLASS left unchecked (no python3 to regenerate it with)"
+elif [ ! -d "$HG" ] || [ ! -d "$PL/include" ]; then
+    echo "  SKIP (TRAINER_CLASS against its trees; no heartgold or engine checkout)"
 else
     gen="${TMPDIR:-/tmp}/mapfmt.trclass.$$"
     if python3 "$ROOT/tools/gen_trainer_class.py" "$gen" >/dev/null 2>&1; then

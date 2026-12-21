@@ -23,8 +23,18 @@ set -u
 
 MMO_ROOT=${1:-}
 if [ -z "$MMO_ROOT" ]; then
-    echo "usage: modwarn_test.sh <mmo-root>" >&2
+    echo "usage: modwarn_test.sh <mmo-root> [<engine>]" >&2
     exit 1
+fi
+
+# The engine the fused build compiles against. With no engine checkout there is
+# no compile line to borrow, which is a tree that cannot be checked here rather
+# than a broken one, so it SKIPs like every other engine-backed suite. An engine
+# that IS there and still yields no compile line fails below, as it always has.
+ENGINE=${2:-$(cd "$MMO_ROOT/.." && pwd)/engine}
+if [ ! -d "$ENGINE/include" ]; then
+    echo "modwarn: SKIP (no engine checkout at $ENGINE)"
+    exit 0
 fi
 
 pass=0
