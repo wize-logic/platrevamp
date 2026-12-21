@@ -59,7 +59,8 @@ class ClientRevisionFloorTest :
       }
 
       test("a client that claims no revision is admitted rather than measured") {
-        val floor = ClientRevisionFloor(feedgenDocument(createTempDirectory("platrevamp-feed"), 1500))
+        val floor =
+            ClientRevisionFloor(feedgenDocument(createTempDirectory("platrevamp-feed"), 1500))
         floor.admits(0) shouldBe true
         floor.admits(-1) shouldBe true
         floor.admits(1499) shouldBe false

@@ -7,8 +7,8 @@ import java.io.File
  * The machines the species Black adds are compatible with.
  *
  * Until 2026-09-06 the server held no move source of any kind for 494..649, which is stronger than
- * it sounds: [de.fiereu.platrevamp.pokemon.MoveSourceRegistry] answering null is "nothing here knows",
- * but the level up learnsets for those species HAVE been there since the species port, so
+ * it sounds: [de.fiereu.platrevamp.pokemon.MoveSourceRegistry] answering null is "nothing here
+ * knows", but the level up learnsets for those species HAVE been there since the species port, so
  * `LocalScriptService` already had a table to hold them to and refused every move that was not on
  * it. A ported species could not legally be taught a machine move, and the report that said it had
  * been was written down as a cheat.

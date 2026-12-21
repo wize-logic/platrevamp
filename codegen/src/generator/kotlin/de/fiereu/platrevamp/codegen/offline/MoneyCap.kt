@@ -13,7 +13,8 @@ import de.fiereu.platrevamp.codegen.trainer.ParsedTrainer
  * so there is no fixed gift to add.
  *
  * This is deliberately generous: it is a bound on what may CROSS the door, not a claim about what a
- * given save should hold, and the record's own [de.fiereu.platrevamp.common.MONEY_MAX] caps it again.
+ * given save should hold, and the record's own [de.fiereu.platrevamp.common.MONEY_MAX] caps it
+ * again.
  */
 object MoneyCap {
 

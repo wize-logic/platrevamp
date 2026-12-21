@@ -176,8 +176,8 @@ constructor(
    * The spawn row a reported landing is Fly's, or null when the landing is not one at all.
    *
    * Fly is the one scene that crosses the world with no warp tile behind it, so the graph
-   * [de.fiereu.platrevamp.server.game.world.WarpNeighbours] reads cannot say anything about it and the
-   * landing arrives looking exactly like the teleport the audit's `IMPOSSIBLE_POSITION` check
+   * [de.fiereu.platrevamp.server.game.world.WarpNeighbours] reads cannot say anything about it and
+   * the landing arrives looking exactly like the teleport the audit's `IMPOSSIBLE_POSITION` check
    * exists to refuse. What bounds it instead is that a Fly can only ever end in one of twenty
    * places: the cartridge's own spawn table is the destination list, `Location_InitFly` copies the
    * row's tile out of it verbatim, and the engine faces the player south on arrival. So a landing
@@ -204,8 +204,8 @@ constructor(
    * destination is offered only once the player has stood in that town —
    * `TryUnlockFlyLocationByMap` sets the row's own `FLAG_FIRST_ARRIVAL_*` on entry and
    * `CheckFlyLocationUnlocked` reads it back — and that flag lives in the engine's `VarsFlags`,
-   * which the client diffs and reports whole (`platrevamp_script.c`) and this server seats back on the
-   * next join. So the visited set is already here, under [VmStoryKeys], written by the same map
+   * which the client diffs and reports whole (`platrevamp_script.c`) and this server seats back on
+   * the next join. So the visited set is already here, under [VmStoryKeys], written by the same map
    * entry the cartridge writes it on. Measured 2026-09-07: characters that had walked into
    * Twinleaf, Sandgem, Jubilife and Canalave held exactly those rows and no others.
    */

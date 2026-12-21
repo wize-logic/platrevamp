@@ -709,14 +709,14 @@ constructor(
      *
      * The bands are wire ids, which are [ITEM_ID_BASE] plus an item's index in the engine's own
      * `generated/items.txt` (its line less one) -- the same join [ONE_EACH_IDS] and
-     * [de.fiereu.platrevamp.server.game.services.KEY_ITEM_IDS] are cut from. Every boundary below was
-     * read off that file: Master Ball line 2 and Cherish Ball 17; Potion 18 through Old Gateau 55,
-     * which is the medicines and the vitamins together; Guard Spec. 56 through White Flute 70;
+     * [de.fiereu.platrevamp.server.game.services.KEY_ITEM_IDS] are cut from. Every boundary below
+     * was read off that file: Master Ball line 2 and Cherish Ball 17; Potion 18 through Old Gateau
+     * 55, which is the medicines and the vitamins together; Guard Spec. 56 through White Flute 70;
      * Super Repel 77 through Repel 80; Grass Mail 138 through Brick Mail 149; Cheri Berry 150
      * through Rowap Berry 213; TM01 329 through TM92 420, with HM01 at 421 -- HMs are equipment and
-     * cross. [de.fiereu.platrevamp.server.game.offline.OfflineImportLegalityTest] pins each endpoint
-     * by the name the item table gives it, so a table that shifts under this fails loudly rather
-     * than quietly fencing the wrong pocket.
+     * cross. [de.fiereu.platrevamp.server.game.offline.OfflineImportLegalityTest] pins each
+     * endpoint by the name the item table gives it, so a table that shifts under this fails loudly
+     * rather than quietly fencing the wrong pocket.
      *
      * What still crosses and could: the sellable goods -- nuggets, pearls, shards, star pieces,
      * Shoal salt and shells, mushrooms, mulch. They are money once a shop buys them, so a bagful of
@@ -769,7 +769,9 @@ constructor(
             0xC0 to "the settings screen is this machine's, not the character's",
         )
 
-    /** The trainer id and secret id, under the id the mod gave them (`platrevamp_save_blocks.c`). */
+    /**
+     * The trainer id and secret id, under the id the mod gave them (`platrevamp_save_blocks.c`).
+     */
     const val TRAINER_ID_BLOCK = 0xC1
 
     /**

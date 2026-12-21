@@ -38,5 +38,6 @@ tasks.named<JavaExec>("run") {
           "GAME_SERVER_PORT")
       .forEach { key -> env.fetchOrNull(key)?.let { environment(key, it) } }
   // A developer run serves the site itself, so the whole thing works without apache.
-  environment("PLATREVAMP_WEB_ROOT", env.fetchOrNull("PLATREVAMP_WEB_ROOT") ?: "$rootDir/web/public")
+  environment(
+      "PLATREVAMP_WEB_ROOT", env.fetchOrNull("PLATREVAMP_WEB_ROOT") ?: "$rootDir/web/public")
 }

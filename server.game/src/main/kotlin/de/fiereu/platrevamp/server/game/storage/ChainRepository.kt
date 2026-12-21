@@ -213,7 +213,8 @@ constructor(
             .map { it.toChain() }
       }
 
-  private fun de.fiereu.platrevamp.db.game.tables.records.ImportChainsRecord.toChain(): StoredChain =
+  private fun de.fiereu.platrevamp.db.game.tables.records.ImportChainsRecord.toChain():
+      StoredChain =
       StoredChain(
           id = id,
           characterId = characterId,

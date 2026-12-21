@@ -344,11 +344,11 @@ constructor(
    *
    * The cartridge cannot save down there: it saves on the surface before it opens a hole, so a game
    * that ends underground resumes at the hole. A session that ends cleanly is put back by
-   * [de.fiereu.platrevamp.server.game.handler.GameAppHandler], which still knows the tile it went down
-   * from — but a server that stopped while somebody was down there has no session left to ask, and
-   * the way out lives in a client save block the next boot rebuilds from what we send. So the join
-   * is the second net: the character comes up at the respawn their last Pokémon Center set, which
-   * is the same place a white out puts them.
+   * [de.fiereu.platrevamp.server.game.handler.GameAppHandler], which still knows the tile it went
+   * down from — but a server that stopped while somebody was down there has no session left to ask,
+   * and the way out lives in a client save block the next boot rebuilds from what we send. So the
+   * join is the second net: the character comes up at the respawn their last Pokémon Center set,
+   * which is the same place a white out puts them.
    */
   private fun surfacedFromUnderground(info: CharacterInfo): CharacterInfo {
     if (!UndergroundMap.isUnderground(

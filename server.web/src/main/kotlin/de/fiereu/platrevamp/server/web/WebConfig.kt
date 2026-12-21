@@ -78,7 +78,9 @@ data class WebConfig(
                   "PLATREVAMP_WEB_REGISTRATION_ATTEMPTS_PER_HOUR",
                   RegistrationService.ATTEMPTS_PER_ADDRESS),
           registrationsPerHourTotal =
-              int("PLATREVAMP_WEB_REGISTRATIONS_PER_HOUR_TOTAL", RegistrationService.CREATIONS_TOTAL),
+              int(
+                  "PLATREVAMP_WEB_REGISTRATIONS_PER_HOUR_TOTAL",
+                  RegistrationService.CREATIONS_TOTAL),
           concurrentRegistrations = int("PLATREVAMP_WEB_CONCURRENT_REGISTRATIONS", 4),
       )
     }

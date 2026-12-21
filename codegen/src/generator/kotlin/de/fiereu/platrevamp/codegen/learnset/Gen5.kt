@@ -5,8 +5,8 @@ import java.io.File
 
 /**
  * The level up learnsets of the species Black adds. A species with an empty list gets no row, the
- * same way the decomp reader drops one, so [de.fiereu.platrevamp.pokemon.LearnsetRegistry] answers for
- * it the way it answers for anything it has never heard of.
+ * same way the decomp reader drops one, so [de.fiereu.platrevamp.pokemon.LearnsetRegistry] answers
+ * for it the way it answers for anything it has never heard of.
  */
 fun gen5Learnsets(dir: File): List<ParsedLearnset> =
     Gen5Tables(dir)

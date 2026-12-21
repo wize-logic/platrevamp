@@ -15,10 +15,10 @@ package de.fiereu.platrevamp.server.game.world
  *
  * The last two are ours: the sea between Sinnoh and Johto. Canalave is Sinnoh's harbour and Olivine
  * Johto's, and Eldritch's boat sails between Canalave and the S.S. Aqua's gangway at Olivine's port
- * (mods/platrevamp/src/platrevamp_ferry.c one way, tools/portscript.py SHIP_BOARD the other). The Olivine
- * landing is the tile HeartGold's own arrival leaves a passenger on, the ship's door walked three
- * south. A ported map is a Platinum header, 594 + HeartGold's own, on the same region, so the trip
- * is a local warp like the rest.
+ * (mods/platrevamp/src/platrevamp_ferry.c one way, tools/portscript.py SHIP_BOARD the other). The
+ * Olivine landing is the tile HeartGold's own arrival leaves a passenger on, the ship's door walked
+ * three south. A ported map is a Platinum header, 594 + HeartGold's own, on the same region, so the
+ * trip is a local warp like the rest.
  */
 object SeaLanes {
   /** One boat trip: boarded on header [from], landing on [to] at ([x], [y]). */

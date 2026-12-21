@@ -14,8 +14,8 @@ private val log = KotlinLogging.logger {}
  * knows it can mint a ticket for any account and join as them: the check in
  * `LoginService.onJoinGame` asks the token, and the token would be a real one. It is a default so a
  * checkout runs, and it is in a file anyone can read, so a deployment that never set
- * `PLATREVAMP_SESSION_SECRET` has no authentication at all. Said out loud at every start rather than
- * left to be noticed.
+ * `PLATREVAMP_SESSION_SECRET` has no authentication at all. Said out loud at every start rather
+ * than left to be noticed.
  */
 private const val DEV_SESSION_SECRET = "dev-only-secret-do-not-use-in-production"
 

@@ -60,11 +60,12 @@ private val log = KotlinLogging.logger {}
 /**
  * What one script-state report may carry, which is what the client's own reporter will send.
  *
- * These are not guesses at a reasonable size. `mmo/mods/platrevamp/src/platrevamp_script.c` diffs the
- * engine's `VarsFlags` block against a shadow and stops at `REPORT_FLAGS_MAX` / `REPORT_VARS_MAX`,
- * leaving the rows that did not fit for the next report to find, and `MMO_SAVE_BLOCK_MAX` is the
- * number of blocks one frame carries. So a report past any of them did not come from that reporter,
- * and the ceiling can be the protocol's own rather than a number invented here.
+ * These are not guesses at a reasonable size. `mmo/mods/platrevamp/src/platrevamp_script.c` diffs
+ * the engine's `VarsFlags` block against a shadow and stops at `REPORT_FLAGS_MAX` /
+ * `REPORT_VARS_MAX`, leaving the rows that did not fit for the next report to find, and
+ * `MMO_SAVE_BLOCK_MAX` is the number of blocks one frame carries. So a report past any of them did
+ * not come from that reporter, and the ceiling can be the protocol's own rather than a number
+ * invented here.
  *
  * The codec would otherwise take about 21,000 flags in a single full frame, and each one is a write
  * to the character's story rows.

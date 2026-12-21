@@ -4,11 +4,11 @@ package de.fiereu.platrevamp.net.game
  * The monster record as the game client itself reads it, transcribed from the client's reader so
  * that tests have an oracle independent of this project's own encoder.
  *
- * A round-trip through [de.fiereu.platrevamp.net.game.codecs.PokemonCodec] only proves the encoder and
- * the decoder agree with each other. What matters is whether the client agrees, and the only thing
- * that answers that is the client's own walk over the bytes — every read, at its own width, in its
- * own order. [read] returns the offset one past the record, which is the whole point: a record that
- * ends anywhere else desyncs every record after it in a list.
+ * A round-trip through [de.fiereu.platrevamp.net.game.codecs.PokemonCodec] only proves the encoder
+ * and the decoder agree with each other. What matters is whether the client agrees, and the only
+ * thing that answers that is the client's own walk over the bytes — every read, at its own width,
+ * in its own order. [read] returns the offset one past the record, which is the whole point: a
+ * record that ends anywhere else desyncs every record after it in a list.
  */
 object RetailMonsterRecord {
 

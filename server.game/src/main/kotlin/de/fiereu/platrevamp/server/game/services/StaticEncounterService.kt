@@ -34,10 +34,10 @@ private val log = KotlinLogging.logger {}
  *
  * Once it is won, or the Pokemon caught, a person is hidden for this character -- the npc's own
  * hide flag, one of the character's story flags -- and taken off the map, and the client hides its
- * copy when it sees the same end (platrevamp_static.c), so the two sides agree without a word between
- * them. A sign has nothing to hide here: its scene is the client's own and the flags that scene
- * sets are the record. A lost or fled fight leaves the Pokemon where it stands, which is what both
- * sources do for all but the fleeing beasts.
+ * copy when it sees the same end (platrevamp_static.c), so the two sides agree without a word
+ * between them. A sign has nothing to hide here: its scene is the client's own and the flags that
+ * scene sets are the record. A lost or fled fight leaves the Pokemon where it stands, which is what
+ * both sources do for all but the fleeing beasts.
  */
 @Singleton
 class StaticEncounterService

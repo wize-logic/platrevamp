@@ -18,9 +18,9 @@ import kotlinx.coroutines.test.runTest
 
 /**
  * Route trainers, who could not see anyone. Both halves were missing: the client's sight check is
- * behind `platrevamp_local_field_scripts_enabled()` because a battle is the server's, and the server
- * read neither `trainerType` nor the sight range — nor, until the map parser stopped throwing it
- * away, which trainer an npc even is.
+ * behind `platrevamp_local_field_scripts_enabled()` because a battle is the server's, and the
+ * server read neither `trainerType` nor the sight range — nor, until the map parser stopped
+ * throwing it away, which trainer an npc even is.
  *
  * Sebastian stands on Route 203 at (234, 757) looking west with five tiles of sight, and he is
  * `TRAINER_YOUNGSTER_SEBASTIAN`, trainer **356**.

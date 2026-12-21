@@ -637,10 +637,10 @@ class PlatinumNdsParser(
    * has no event table at all -- `eventsArchiveID = events_empty` -- because every person in that
    * world is added from a table in `overlay009` rather than from the map's events, so there is
    * nothing for a mark to sit on. Both scenes still reach a battle command, and the client still
-   * asks across at it by pressing the tile it faces (platrevamp_static.c), so both presses resolved to
-   * nothing and both fights fell back to the client's own after a three second wait: an uncatchable
-   * Giratina and an uncatchable Arceus, neither of them in the dex and neither of them a fight this
-   * server ever heard about.
+   * asks across at it by pressing the tile it faces (platrevamp_static.c), so both presses resolved
+   * to nothing and both fights fell back to the client's own after a three second wait: an
+   * uncatchable Giratina and an uncatchable Arceus, neither of them in the dex and neither of them
+   * a fight this server ever heard about.
    *
    * So a fight nothing carries belongs to the MAP. It needs no tile, which is the point: the Hall
    * of Origin's has no tile to sit on, and the Distortion World's would need this parser to read a

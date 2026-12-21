@@ -234,14 +234,17 @@ tasks.register("printDecompTrees") {
   val root = decompRoot
   val itemTable = itemDataDir.asFile.absolutePath
   val trees =
-      (mapRegionSources.values + portedMapSource + "pokeemerald" + "pokefirered").distinct().sorted().map { name ->
-        val dir = decompDir(name).asFile
-        "  %-14s %s%s"
-            .format(
-                name,
-                dir.absolutePath,
-                if (dir.startsWith(rootDir)) "  (submodule)" else "  (DECOMP_DIR)")
-      }
+      (mapRegionSources.values + portedMapSource + "pokeemerald" + "pokefirered")
+          .distinct()
+          .sorted()
+          .map { name ->
+            val dir = decompDir(name).asFile
+            "  %-14s %s%s"
+                .format(
+                    name,
+                    dir.absolutePath,
+                    if (dir.startsWith(rootDir)) "  (submodule)" else "  (DECOMP_DIR)")
+          }
   doLast {
     println("decomp trees" + (root?.let { ", DECOMP_DIR=$it" } ?: ", submodules") + ":")
     trees.forEach { println(it) }

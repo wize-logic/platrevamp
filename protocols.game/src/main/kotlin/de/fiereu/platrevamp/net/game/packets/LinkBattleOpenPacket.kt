@@ -31,8 +31,8 @@ data class LinkBattleOpenPacket(
     val netId: Int,
     val peerName: String,
     /**
-     * [de.fiereu.platrevamp.common.enums.CharacterGender]'s wire value: the sprite the other side is
-     * drawn as. Each client draws its own from its own save, so only the opponent's travels.
+     * [de.fiereu.platrevamp.common.enums.CharacterGender]'s wire value: the sprite the other side
+     * is drawn as. Each client draws its own from its own save, so only the opponent's travels.
      */
     val peerGender: Int,
     val party: List<Pokemon>,
