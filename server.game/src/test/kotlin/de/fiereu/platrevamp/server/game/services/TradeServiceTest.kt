@@ -28,6 +28,7 @@ import de.fiereu.platrevamp.server.game.battle.BattleRewards
 import de.fiereu.platrevamp.server.game.battle.MoveLearner
 import de.fiereu.platrevamp.server.game.battle.TurnEngine
 import de.fiereu.platrevamp.server.game.battle.WildMonFactory
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SNAPSHOT
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.Containers
@@ -419,6 +420,25 @@ class TradeServiceTest :
           fx.request(green, "Blue")
           green.replies().last() shouldContain "busy"
           green.states().shouldBeEmpty()
+        }
+      }
+
+      test("a trade is not settled while either side is inside a script") {
+        runTest {
+          val fx = TradeFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1)
+          val (blue, blueId) = fx.seated("Blue", 2, 4)
+          fx.request(red, "Blue")
+          fx.action(blue, ACCEPT)
+          fx.select(red, 0)
+          fx.select(blue, 0)
+          // A script that never finishes puts this party back, Blue's monster or no.
+          blue.attributes[SCRIPT_SNAPSHOT] = fx.store.getCharacter(blueId)!!
+          fx.action(red, CONFIRM)
+          fx.action(blue, CONFIRM)
+          fx.partyDex(redId) shouldBe listOf(1)
+          fx.partyDex(blueId) shouldBe listOf(4)
+          fx.trades.inTrade(redId) shouldBe false
         }
       }
     })

@@ -90,14 +90,7 @@ constructor(
       return
     }
 
-    // The item goes in first, so a bag that refuses it costs the player nothing.
-    if (!characterStore.addItem(charId, itemId, quantity)) return
-    if (!characterStore.addMoney(charId, -cost.toInt())) {
-      if (!characterStore.addItem(charId, itemId, -quantity)) {
-        log.error { "char=$charId keeps $quantity ${item.name} unpaid, the refund did not persist" }
-      }
-      return
-    }
+    if (!characterStore.exchangeItem(charId, itemId, quantity, -cost.toInt())) return
 
     log.info { "char=$charId bought $quantity ${item.name} for $cost" }
     sendBagAndMoney(session, charId, itemId)
@@ -147,13 +140,7 @@ constructor(
     }
 
     val paid = item.price / 2 * quantity
-    if (!characterStore.addItem(charId, itemId, -quantity)) return
-    if (!characterStore.addMoney(charId, paid)) {
-      if (!characterStore.addItem(charId, itemId, quantity)) {
-        log.error { "char=$charId lost $quantity of stack $itemId, the refund did not persist" }
-      }
-      return
-    }
+    if (!characterStore.exchangeItem(charId, itemId, -quantity, paid)) return
 
     log.info { "char=$charId sold $quantity of ${item.name} for $paid" }
     sendBagAndMoney(session, charId, itemId)

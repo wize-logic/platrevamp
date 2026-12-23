@@ -531,9 +531,10 @@ constructor(
    * new total itself hands back a stale one that pays the spend again. A spend the balance cannot
    * cover is refused whole (false), which is also the race the affordability check in front of a
    * purchase cannot win on its own. An earning past [MONEY_MAX] is clamped and still counts as
-   * applied, because a full wallet is not a failed payment.
+   * applied, because a full wallet is not a failed payment -- unless [whole] is asked for, by a
+   * caller that would rather keep what does not fit than have it vanish.
    */
-  suspend fun addMoney(characterId: Long, amount: Int): Boolean {
+  suspend fun addMoney(characterId: Long, amount: Int, whole: Boolean = false): Boolean {
     var applied = 0
     return mutateDurably(
         characterId,
@@ -541,6 +542,7 @@ constructor(
           val before = stored.info.money
           val target = before.toLong() + amount
           if (target < 0) return@mutateDurably null
+          if (whole && target > MONEY_MAX) return@mutateDurably null
           val after = target.coerceAtMost(MONEY_MAX.toLong()).toInt()
           applied = after - before
           if (after == before) stored else stored.copy(info = stored.info.copy(money = after))
@@ -550,6 +552,41 @@ constructor(
         rollback = { it.copy(info = it.info.copy(money = it.info.money - applied)) },
     )
   }
+
+  /**
+   * A sale over a counter: [quantity] of an item in (or out, when negative) and [money] the other
+   * way, in one write. As two writes, a session that ended between them kept the item and never
+   * paid, because the character was evicted and the second one had nothing to land on. False when
+   * the wallet or the bag refuses its half, and then neither moved.
+   */
+  suspend fun exchangeItem(characterId: Long, itemId: Int, quantity: Int, money: Int): Boolean {
+    var paid = 0
+    return mutateDurably(
+        characterId,
+        apply = { stored ->
+          val before = stored.info.money
+          val target = before.toLong() + money
+          val held = (stored.items[itemId] ?: 0) + quantity
+          if (target < 0 || held < 0) return@mutateDurably null
+          if (quantity > 0 && held > bagStackLimit(itemId)) return@mutateDurably null
+          val after = target.coerceAtMost(MONEY_MAX.toLong()).toInt()
+          paid = after - before
+          stored.copy(
+              info = stored.info.copy(money = after),
+              items = stored.items.withStack(itemId, held),
+          )
+        },
+        rollback = { stored ->
+          stored.copy(
+              info = stored.info.copy(money = stored.info.money - paid),
+              items = stored.items.withStack(itemId, (stored.items[itemId] ?: 0) - quantity),
+          )
+        },
+    )
+  }
+
+  private fun Map<Int, Int>.withStack(itemId: Int, quantity: Int): MutableMap<Int, Int> =
+      toMutableMap().also { if (quantity <= 0) it.remove(itemId) else it[itemId] = quantity }
 
   /** Add (or remove with a negative amount) one persisted bag stack. */
   /** False when the bag would go negative, or when the change could not be written. */

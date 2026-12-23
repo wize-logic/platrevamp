@@ -160,6 +160,9 @@ interface GtlRepository {
    */
   suspend fun claimUnits(id: Long, sellerId: Long, units: Int): Boolean
 
+  /** Undo a [claimUnits] whose money did not land, so the seller can claim it again. */
+  suspend fun restoreClaim(id: Long, sellerId: Long, units: Int): Boolean
+
   /** Lower a standing listing's price. [cutoff] is the oldest allowed previous change. */
   suspend fun changePrice(
       id: Long,
@@ -419,6 +422,20 @@ constructor(
             .where(GTL_LISTINGS.ID.eq(id))
             .and(GTL_LISTINGS.SELLER_ID.eq(sellerId))
             .and(GTL_LISTINGS.UNCLAIMED_UNITS.ge(units))
+            .execute() == 1
+      }
+
+  override suspend fun restoreClaim(id: Long, sellerId: Long, units: Int): Boolean =
+      withContext(dispatcher) {
+        dsl.update(GTL_LISTINGS)
+            .set(GTL_LISTINGS.UNCLAIMED_UNITS, GTL_LISTINGS.UNCLAIMED_UNITS.plus(units))
+            .set(
+                GTL_LISTINGS.STATE,
+                DSL.`when`(
+                        GTL_LISTINGS.STATE.eq(GTL_STATE_CLOSED.toShort()), GTL_STATE_SOLD.toShort())
+                    .otherwise(GTL_LISTINGS.STATE))
+            .where(GTL_LISTINGS.ID.eq(id))
+            .and(GTL_LISTINGS.SELLER_ID.eq(sellerId))
             .execute() == 1
       }
 

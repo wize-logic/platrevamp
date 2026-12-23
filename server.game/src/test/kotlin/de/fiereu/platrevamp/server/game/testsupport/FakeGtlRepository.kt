@@ -27,7 +27,11 @@ class FakeGtlRepository : GtlRepository {
   private val saleIds = AtomicLong(1)
   var failNextInsert = false
 
+  /** Runs as a listing is being written, for whatever else happens on the server meanwhile. */
+  var duringInsert: () -> Unit = {}
+
   override suspend fun insert(listing: GtlListing): GtlListing {
+    duringInsert()
     if (failNextInsert) {
       failNextInsert = false
       throw IllegalStateException("simulated insert failure")
@@ -198,6 +202,21 @@ class FakeGtlRepository : GtlRepository {
             state =
                 if (row.state == GTL_STATE_SOLD && row.unclaimedUnits == units) GTL_STATE_CLOSED
                 else row.state,
+        )
+      }
+    }
+    return done
+  }
+
+  override suspend fun restoreClaim(id: Long, sellerId: Long, units: Int): Boolean {
+    var done = false
+    rows.computeIfPresent(id) { _, row ->
+      if (row.sellerId != sellerId) row
+      else {
+        done = true
+        row.copy(
+            unclaimedUnits = row.unclaimedUnits + units,
+            state = if (row.state == GTL_STATE_CLOSED) GTL_STATE_SOLD else row.state,
         )
       }
     }

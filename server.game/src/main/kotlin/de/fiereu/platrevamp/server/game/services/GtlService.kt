@@ -52,6 +52,7 @@ import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
 import de.fiereu.platrevamp.server.game.battle.StatCalculator
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SNAPSHOT
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.GTL_KIND_ITEM
@@ -218,10 +219,30 @@ constructor(
    * the unit price, the quantity. The goods leave first, the fee is paid second, the row is written
    * third, and every later failure walks the earlier steps back.
    */
-  suspend fun onCreateListing(event: PacketEvent<CreateMarketListingPacket>) {
+  suspend fun onCreateListing(event: PacketEvent<CreateMarketListingPacket>) =
+      atTheShelf(event.session) { charId -> createListing(event, charId) }
+
+  /**
+   * Runs a gesture that moves goods or money across the shelf, or refuses it.
+   *
+   * Each is several writes with the listing's own between them, so the character is held loaded
+   * until the last one: a session that ends in the middle otherwise evicts it, and the write that
+   * was to pay, deliver or undo is dropped. And none of them may happen inside a server script,
+   * because a script that does not finish puts the bag, the party and the wallet back as they were
+   * -- while the listing, and the other player, keep what they were given.
+   */
+  private suspend fun atTheShelf(session: SessionContext, gesture: suspend (Long) -> Unit) {
+    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
+    if (session.attributes.contains(SCRIPT_SNAPSHOT)) {
+      session.send(notice("You are busy."))
+      return
+    }
+    store.withLoaded(charId) { gesture(charId) }
+  }
+
+  private suspend fun createListing(event: PacketEvent<CreateMarketListingPacket>, charId: Long) {
     val session = event.session
     val state = session.attributes[PLAYER_STATE] ?: return
-    val charId = state.characterId ?: return
     val self = store.getCharacter(charId) ?: return
     // Listing takes a monster out of the party, which is the same gesture a box move is, and it
     // has to be refused for the same reason: a settlement is two writes and this one lands between
@@ -344,18 +365,24 @@ constructor(
 
   /** c2s 0x9C: buy [GtlConfirmPurchasePacket.quantity] units (a monster is one unit). */
   suspend fun onConfirmPurchase(event: PacketEvent<GtlConfirmPurchasePacket>) {
-    buy(event.session, event.packet.listingEntityId, event.packet.quantity.toInt(), null)
+    atTheShelf(event.session) {
+      buy(event.session, event.packet.listingEntityId, event.packet.quantity.toInt(), null)
+    }
   }
 
   /** c2s 0x71: the older single-packet purchase; its price is a stale-shelf check. */
   suspend fun onPurchaseListing(event: PacketEvent<GtlPurchaseListingPacket>) {
-    buy(event.session, event.packet.listingId.toLong(), 1, event.packet.price)
+    atTheShelf(event.session) {
+      buy(event.session, event.packet.listingId.toLong(), 1, event.packet.price)
+    }
   }
 
   /** c2s 0xA3: a market buy — fill [GtlPurchasePacket.quantity] of an item, cheapest first. */
-  suspend fun onPurchase(event: PacketEvent<GtlPurchasePacket>) {
+  suspend fun onPurchase(event: PacketEvent<GtlPurchasePacket>) =
+      atTheShelf(event.session) { purchase(event) }
+
+  private suspend fun purchase(event: PacketEvent<GtlPurchasePacket>) {
     val session = event.session
-    if (session.attributes[PLAYER_STATE]?.characterId == null) return
     val itemId = event.packet.itemTypeId.toInt()
     var remaining = event.packet.quantity.toInt()
     var budget = event.packet.totalPrice
@@ -380,9 +407,11 @@ constructor(
    * c2s 0xA1: cancel an active listing, by its id in decimal. Fees are not refunded, and a listing
    * with unclaimed money on it refuses — claim first, as retail does.
    */
-  suspend fun onListingCancel(event: PacketEvent<GtlListingCancelPacket>) {
+  suspend fun onListingCancel(event: PacketEvent<GtlListingCancelPacket>) =
+      atTheShelf(event.session) { charId -> cancelListing(event, charId) }
+
+  private suspend fun cancelListing(event: PacketEvent<GtlListingCancelPacket>, charId: Long) {
     val session = event.session
-    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     val id = event.packet.listingId.toLongOrNull() ?: return
     val standing = ownRow(charId, id)
     if (standing != null && standing.unclaimedUnits > 0) {
@@ -403,18 +432,29 @@ constructor(
     log.info { "gtl cancel listing=$id char=$charId" }
   }
 
-  /** c2s 0x54: claim the money the named listings have settled. */
-  suspend fun onClaim(event: PacketEvent<GtlClaimPacket>) {
+  /**
+   * c2s 0x54: claim the money the named listings have settled. A wallet stops at [MONEY_MAX], so
+   * only the units that fit are taken off the row and the rest stay there to be claimed later.
+   */
+  suspend fun onClaim(event: PacketEvent<GtlClaimPacket>) =
+      atTheShelf(event.session) { charId -> claim(event, charId) }
+
+  private suspend fun claim(event: PacketEvent<GtlClaimPacket>, charId: Long) {
     val session = event.session
-    val charId = session.attributes[PLAYER_STATE]?.characterId ?: return
     var total = 0L
+    var full = false
     for (id in event.packet.listingIds.distinct()) {
       val row = ownRow(charId, id) ?: continue
-      val units = row.unclaimedUnits
+      if (row.unclaimedUnits < 1) continue
+      val room = MONEY_MAX - (store.getCharacter(charId)?.info?.money ?: MONEY_MAX)
+      val units = minOf(row.unclaimedUnits, room / row.price)
+      if (units < row.unclaimedUnits) full = true
       if (units < 1) continue
       if (!shelf.claimUnits(id, charId, units)) continue
-      if (!store.addMoney(charId, units * row.price)) {
-        log.error { "gtl listing=$id char=$charId: claim of ${units * row.price} did not persist" }
+      if (!store.addMoney(charId, units * row.price, whole = true)) {
+        if (!shelf.restoreClaim(id, charId, units)) {
+          log.error { "gtl listing=$id char=$charId: claim of ${units * row.price} was lost" }
+        }
         continue
       }
       total += units.toLong() * row.price
@@ -425,8 +465,11 @@ constructor(
       imports.seal(charId, LocalDateTime.now(), "money was claimed from the market")
       sendMoney(session, charId)
       session.send(GtlResultPacket(GtlResultPacket.CODE_CLAIMED, total, 0))
-    } else {
+    } else if (!full) {
       session.send(GtlResultPacket(GtlResultPacket.CODE_GONE, 0, 0))
+    }
+    if (full) {
+      session.send(notice("Your wallet is full. The rest is kept here until you have room."))
     }
   }
 

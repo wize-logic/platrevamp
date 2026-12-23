@@ -198,4 +198,17 @@ class GtlRepositoryIT :
         checkNotNull(shelf.close(id, seller, GTL_STATE_ACTIVE))
         shelf.findOwn(seller, id).shouldBeNull()
       }
+
+      test("a claim that is undone is owed again, and its listing is back with its seller") {
+        val seller = character(5)
+        val buyer = character(6)
+        val id = shelf.insert(listing(seller, null, 700, now())).id
+        checkNotNull(shelf.purchaseUnits(id, 1, buyer, now()))
+        shelf.claimUnits(id, seller, 1) shouldBe true
+        shelf.findOwn(seller, id).shouldBeNull()
+
+        shelf.restoreClaim(id, seller, 1) shouldBe true
+        shelf.findOwn(seller, id)!!.unclaimedUnits shouldBe 1
+        shelf.claimUnits(id, seller, 1) shouldBe true
+      }
     })

@@ -28,6 +28,7 @@ import de.fiereu.platrevamp.net.game.packets.gtl.GtlSpeciesFilter
 import de.fiereu.platrevamp.net.game.packets.gtl.GtlTradeLogRequestPacket
 import de.fiereu.platrevamp.pokemon.SpeciesRegistry
 import de.fiereu.platrevamp.server.game.battle.BattleRegistry
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SNAPSHOT
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.EntityIdService
@@ -51,6 +52,7 @@ import io.kotest.matchers.string.shouldContain
 import java.time.LocalDateTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 private const val TACKLE: Short = 33
@@ -665,6 +667,92 @@ class GtlServiceTest :
           fx.money(redId) shouldBe 500
           fx.shelf.rows.values.shouldBeEmpty()
           red.replies().last() shouldContain "could not be written"
+        }
+      }
+
+      test("a wallet with no room leaves the money on the listing instead of losing it") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 100_000)
+          val (blue, _) = fx.seated("Blue", 2, 25, money = 700_000)
+          val (green, _) = fx.seated("Green", 3, 4, money = 700_000)
+          fx.store.addItem(redId, 17, 2)
+          fx.listItem(red, 17, 2, 600_000)
+          val listingId = fx.shelf.rows.values.single().id
+          fx.buy(blue, listingId)
+          fx.buy(green, listingId)
+          val before = fx.money(redId)
+
+          fx.claim(red, listingId)
+          fx.money(redId) shouldBe before + 600_000
+          fx.shelf.rows.values.single().unclaimedUnits shouldBe 1
+          red.replies().last() shouldContain "wallet is full"
+
+          fx.store.addMoney(redId, -500_000)
+          fx.claim(red, listingId)
+          fx.money(redId) shouldBe before + 700_000
+          fx.shelf.rows.values.single().unclaimedUnits shouldBe 0
+          fx.shelf.rows.values.single().state shouldBe GTL_STATE_CLOSED
+        }
+      }
+
+      test("a claim whose money does not land can be made again") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 1000)
+          val (blue, _) = fx.seated("Blue", 2, 25, money = 8000)
+          fx.store.addItem(redId, 17, 1)
+          fx.listItem(red, 17, 1, 5000)
+          val listingId = fx.shelf.rows.values.single().id
+          fx.buy(blue, listingId)
+          val before = fx.money(redId)
+
+          fx.repo.failNextSave = true
+          fx.claim(red, listingId)
+          fx.money(redId) shouldBe before
+          fx.shelf.rows.values.single().unclaimedUnits shouldBe 1
+
+          fx.claim(red, listingId)
+          fx.money(redId) shouldBe before + 5000
+        }
+      }
+
+      test("a seller who leaves while a listing fails to write gets the monster back") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 1000)
+          fx.store.addPokemon(redId, mon(redId, 4))
+          val listed = fx.store.getCharacter(redId)!!.pokemon.first { it.dexId == 4 }
+          fx.shelf.duringInsert = {
+            fx.store.unloadCharacterAsync(redId)
+            runCurrent()
+            error("the write failed")
+          }
+
+          fx.listMon(red, listed.id, 5000)
+          runCurrent()
+
+          fx.repo.saved[redId]!!.pokemon.map { it.dexId }.sorted() shouldBe listOf(1, 4)
+          fx.repo.saved[redId]!!.info.money shouldBe 1000
+        }
+      }
+
+      test("nothing is listed or bought from inside a script that could be rolled back") {
+        runTest {
+          val fx = GtlFixture(backgroundScope)
+          val (red, redId) = fx.seated("Red", 1, 1, money = 1000)
+          fx.store.addItem(redId, 17, 5)
+          red.attributes[SCRIPT_SNAPSHOT] = fx.store.getCharacter(redId)!!
+
+          fx.listItem(red, 17, 5, 300)
+
+          fx.shelf.rows.values.shouldBeEmpty()
+          fx.store.getCharacter(redId)!!.items[17] shouldBe 5
+          fx.money(redId) shouldBe 1000
+
+          red.attributes.remove(SCRIPT_SNAPSHOT)
+          fx.listItem(red, 17, 5, 300)
+          fx.shelf.rows.size shouldBe 1
         }
       }
     })
