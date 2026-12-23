@@ -238,8 +238,16 @@ DEFINES := -DPM_KEEP_ASSERTS \
 # fault handler's backtrace() answers zero frames.
 EXTRA_BASEFLAGS ?=
 
+# The decompilation calls functions it never declares and passes pointers as
+# integers, which mwcc takes. GCC 14 made those errors even under -std=gnu99,
+# and each one costs a whole file (`SKIP` below) and then the link. They go
+# back to being warnings, ahead of the -w that silences them, so that a check
+# which swaps the -w for its own -Werror= (mmo/tests/modwarn_test.sh) wins.
+LAXC := -Wno-error=implicit-function-declaration -Wno-error=implicit-int \
+        -Wno-error=int-conversion -Wno-error=incompatible-pointer-types
+
 BASEFLAGS := $(ABI) $(OPT) $(SANITIZE) $(EXTRA_BASEFLAGS) -g -std=gnu99 -fms-extensions -fno-strict-aliasing -fwrapv -fcommon \
-             -include $(ROOT)/pc/include/pc_prelude.h $(INCLUDES) -w $(DEFINES)
+             -include $(ROOT)/pc/include/pc_prelude.h $(INCLUDES) $(LAXC) -w $(DEFINES)
 
 # The ROM build force-includes include/pch/global_pch.h into every *game*
 # translation unit (meson c_pch on the main executable); the game C leans on
