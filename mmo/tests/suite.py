@@ -679,7 +679,7 @@ def main():
                 pass
         shutil.rmtree(tmpdir, ignore_errors=True)
         with lock:
-            results[name] = (rc, dt, note)
+            results[name] = (rc, dt, note, skipped)
             if rc == 0:
                 times[name] = round(dt, 1)
 
@@ -739,12 +739,16 @@ def main():
     (state / "profile.json").write_text(json.dumps(profile, indent=0, sort_keys=True))
     hasher.save()
     (state / "times.json").write_text(json.dumps(times, indent=0, sort_keys=True))
-    failed = [n for n, (rc, _, _) in results.items() if rc != 0]
-    say("\nsuite: %d run, %d cached, %d failed, %.0fs wall" % (
-        len(results), len(plan) - len(torun), len(failed), time.time() - t0))
+    failed = [n for n, r in results.items() if r[0] != 0]
+    partial = [n for n, r in results.items() if r[0] == 0 and r[3]]
+    # A SKIP is counted, because a pass that checked nothing reads as a pass:
+    # "partly" is a test that said SKIP about some or all of what it checks.
+    say("\nsuite: %d run, %d cached, %d failed, %d skipped something, %.0fs wall" % (
+        len(results), len(plan) - len(torun), len(failed), len(partial), time.time() - t0))
     for n, _, _ in torun:
-        rc, dt, note = results[n]
-        say("  %-15s %-6s %6.0fs  %s" % (n, "ok" if rc == 0 else "FAIL", dt, note))
+        rc, dt, note, skipped = results[n]
+        verdict = "FAIL" if rc != 0 else "partly" if skipped else "ok"
+        say("  %-15s %-6s %6.0fs  %s" % (n, verdict, dt, note))
     return 1 if failed else 0
 
 

@@ -1131,7 +1131,7 @@ The pin is four published pictures and two composed window sizes,
 compared by hash:
 
 * Native session title, `PC_DUMP_FRAMES` digest of frame 200
-  (`42CD7020C6C2D4AA`). HUD and ROM-font NET line live here.
+  (`441AC487E929F30A`). HUD and ROM-font NET line live here.
 * 16:9 attract, both published planes. Extra columns stay black
   (the 2D title). `--dump-frames` is refused beside `--aspect`, so
   the picture is a P6 of the view channel packed at width 340.

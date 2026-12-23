@@ -11,11 +11,16 @@
 # rendered-state differential; both leave the other layer intact so each is
 # proved on its own. No socket, no server — the trace is the frozen server.
 #
+# The trace was signed under one server's key, and a build pins this machine's
+# own (mmo/Makefile SERVER_ROOT_KEY), so every replay names the key the trace
+# was recorded under: tests/capture_root.h, the one the C suite checks under.
+#
 # Usage: realbin_test.sh <client-binary> <trace-file>
 set -eu
 
 BIN=${1:?usage: realbin_test.sh <client-binary> <trace-file>}
 TRACE=${2:?usage: realbin_test.sh <client-binary> <trace-file>}
+ROOT_KEY=$(grep -oE '0x[0-9a-f]{2}' "$(dirname "$0")/capture_root.h" | cut -c3- | tr -d '\n')
 
 fail=0
 tmp=$(mktemp -d)
@@ -37,7 +42,7 @@ echo "the shipped client binary replays and vets a recorded server trace:"
               || { bad "client binary $BIN is missing"; echo "realbin: FAILED"; exit 1; }
 
 # 1. happy path: the committed trace replays clean, exit 0
-out=$("$BIN" replay --trace "$TRACE" 2>&1); rc=$?
+out=$("$BIN" replay --root "$ROOT_KEY" --trace "$TRACE" 2>&1) && rc=0 || rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "replays clean"; then
     ok "committed login trace replays clean (exit 0)"
 else
@@ -45,7 +50,7 @@ else
 fi
 
 # 2. a missing trace is a loud non-zero, not a silent pass
-rc=$(run_exit "$BIN" replay --trace "$tmp/nope.trace")
+rc=$(run_exit "$BIN" replay --root "$ROOT_KEY" --trace "$tmp/nope.trace")
 [ "$rc" -ne 0 ] && ok "a missing trace file fails (exit $rc)" \
                 || bad "a missing trace file should fail, got exit 0"
 
@@ -57,7 +62,7 @@ sed 's/render login-state=0/render login-state=2/' "$TRACE" > "$tmp/render.trace
 cmp -s "$TRACE" "$tmp/render.trace" \
     && bad "render-pin corruption changed nothing" \
     || {
-        rc=$(run_exit "$BIN" replay --trace "$tmp/render.trace")
+        rc=$(run_exit "$BIN" replay --root "$ROOT_KEY" --trace "$tmp/render.trace")
         [ "$rc" -ne 0 ] && ok "a wrong render pin is rejected with bytes intact (exit $rc)" \
                         || bad "a wrong render pin should be rejected, got exit 0"
     }
@@ -74,12 +79,17 @@ awk 'BEGIN{done=0}
 cmp -s "$TRACE" "$tmp/wire.trace" \
     && bad "wire-byte corruption changed nothing" \
     || {
-        rc=$(run_exit "$BIN" replay --trace "$tmp/wire.trace")
+        rc=$(run_exit "$BIN" replay --root "$ROOT_KEY" --trace "$tmp/wire.trace")
         [ "$rc" -ne 0 ] && ok "a flipped ciphertext byte is rejected (exit $rc)" \
                         || bad "a flipped ciphertext byte should be rejected, got exit 0"
     }
 
-# 5. the binary's own primitive self-test still passes end to end
+# 5. the same trace under a key it was not signed with is refused
+rc=$(run_exit "$BIN" replay --root mock --trace "$TRACE")
+[ "$rc" -ne 0 ] && ok "a trace signed by another server is rejected (exit $rc)" \
+                || bad "a trace signed by another server should be rejected, got exit 0"
+
+# 6. the binary's own primitive self-test still passes end to end
 rc=$(run_exit "$BIN" selftest)
 [ "$rc" -eq 0 ] && ok "the binary's built-in selftest passes (exit 0)" \
                 || bad "the binary's selftest should pass, got exit $rc"

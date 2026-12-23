@@ -221,7 +221,7 @@ static int usage(const char *argv0)
         "  record --out FILE [--user U --pass W]\n"
         "                    capture a live login session (pinned client key) to a\n"
         "                    replayable trace of both the wire and cleartext layers\n"
-        "  replay --trace FILE [--root pinned|mock]\n"
+        "  replay --trace FILE [--root pinned|mock|HEX]\n"
         "                    replay a recorded trace offline and check it still\n"
         "                    reproduces byte- and render-clean; exit 0/1, no server\n"
         "  sprite [--table] [--species N] [--form F] [--gender 0|1|2] \\\n"
@@ -7316,17 +7316,34 @@ cleanup:
     return rc;
 }
 
+/* An uncompressed point (04 | X | Y) spelled as hex. 0 when it is one. */
+static int replay_root_hex(const char *s, u8 out[MMO_P256_POINT])
+{
+    size_t i;
+
+    if (strlen(s) != 2 * MMO_P256_POINT
+        || strspn(s, "0123456789abcdefABCDEF") != 2 * MMO_P256_POINT)
+        return -1;
+    for (i = 0; i < MMO_P256_POINT; i++) {
+        char byte[3] = { s[2 * i], s[2 * i + 1], '\0' };
+
+        out[i] = (u8)strtoul(byte, NULL, 16);
+    }
+    return out[0] == 0x04 ? 0 : -1;
+}
+
 /* replay a recorded session trace offline and report whether it still
  * reproduces byte-for-byte (and render-for-render). This is the shipped binary
  * verifying a capture with no socket: parse the trace, drive a fresh seeded
  * session through it, and exit 0 only if every produced byte and rendered-state
  * pin matches. The root the ServerHello signature is checked against is the
  * pinned production key by default; --root mock picks the mock double's test
- * root for a trace captured against it. */
+ * root for a trace captured against it, and a hex point any other server's. */
 static int cmd_replay(int argc, char **argv)
 {
     const char *path = NULL;
     const u8 *root = NULL; /* NULL = pinned production root */
+    u8 hex_root[MMO_P256_POINT];
     for (int i = 0; i < argc; i++) {
         int has_next = (i + 1 < argc);
         if (strcmp(argv[i], "--trace") == 0 && has_next) path = argv[++i];
@@ -7334,7 +7351,12 @@ static int cmd_replay(int argc, char **argv)
             const char *r = argv[++i];
             if (strcmp(r, "pinned") == 0) root = NULL;
             else if (strcmp(r, "mock") == 0) root = mmo_mock_root_pub;
-            else { fprintf(stderr, "replay: --root must be pinned or mock\n"); return 2; }
+            else if (replay_root_hex(r, hex_root) == 0) root = hex_root;
+            else {
+                fprintf(stderr, "replay: --root must be pinned, mock or an"
+                        " uncompressed P-256 point in hex\n");
+                return 2;
+            }
         }
         else if (argv[i][0] != '-' && !path) path = argv[i];
     }

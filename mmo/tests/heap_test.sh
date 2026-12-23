@@ -117,7 +117,7 @@ fi
 # allocated: the init line prints what was asked for and what the arena had left
 # afterwards. A clamp would have made the two disagree.
 init=$(grep 'platrevamp: heaps at init' "$tmp/run.log" | tail -1)
-if echo "$init" | grep -q 'APPLICATION +0x1a000' \
+if echo "$init" | grep -q 'APPLICATION +0x23000' \
    && ! grep -q 'the arena has' "$tmp/run.log"; then
     ok "APPLICATION is raised by the full amount, out of the arena's spare"
 else
