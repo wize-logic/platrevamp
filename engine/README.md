@@ -4,7 +4,7 @@ The pokeplatinum PC port that the client is fused with: `pc/` (the port and
 its hardware models), `3ds/` (the 3DS build) and the tools it adds under
 `tools/`. It builds against an unmodified checkout of
 [pret/pokeplatinum](https://github.com/pret/pokeplatinum) at the commit in
-`mmo/ENGINE_COMMIT`; `mmo/tools/engine_overlay.sh` links that checkout's files
+`mmo/ENGINE_COMMIT`; `mmo/tools/engine_overlay.py` links that checkout's files
 into this folder, so the port finds the decompilation exactly where it always
 has. The linked files are not tracked here.
 

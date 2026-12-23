@@ -57,6 +57,7 @@
 #include "berry_patches.h"
 #include "daycare_save.h"
 #include "overlay005/daycare.h"
+#include "overlay005/ov5_021EA714.h"
 #include "evolution.h"
 #include "field_bgm.h"
 #include "field_transition.h"

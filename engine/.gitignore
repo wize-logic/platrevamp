@@ -1,6 +1,6 @@
 # engine/ holds the port: pc/, 3ds/ and the tools it adds. Everything else in
 # this folder is the pokeplatinum decompilation it builds against, linked in
-# by mmo/tools/engine_overlay.sh and never tracked here.
+# by mmo/tools/engine_overlay.py and never tracked here.
 /*
 !/.gitignore
 !/README.md
