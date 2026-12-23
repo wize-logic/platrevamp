@@ -436,7 +436,7 @@ $(APPOBJ)/plan/%.o: $(NROOT)/launcher/%.c
 # panel, the launcher's headers to ask the question -- so it takes the
 # viewer's flags plus the launcher and the generated pin.
 #
-# THE REVISION IS COMPILED IN, from the same commit count as the APK's
+# THE REVISION IS COMPILED IN, from the same number as the APK's
 # versionCode, because there is nothing on a device to read it back out of:
 # the desktop parses revision.txt beside the install and an app has no
 # install. Zero (a working tree with no git) asks nothing at all.
@@ -641,7 +641,7 @@ $(KEYSTORE):
 # build prefers it whenever it exists. `make -f Makefile.android releasekey`
 # creates one and refuses to overwrite one.
 # The revision, the way every other half of this release names itself.
-APK_VERSION_CODE ?= $(shell git -C $(NROOT) rev-list --count HEAD 2>/dev/null || echo 1)
+APK_VERSION_CODE ?= $(shell $(NROOT)/tools/revision.sh 2>/dev/null || echo 1)
 APK_VERSION_NAME ?= r$(APK_VERSION_CODE)
 
 # WHAT THE UPDATE NOTICE THINKS THIS BUILD IS, which is the versionCode and
@@ -873,7 +873,7 @@ $(APK): $(APPOBJS) $(VIEWOBJS) $(FEEDOBJS) $(MBEDTLS_LIB) $(PLANOBJS) \
 	@# THE VERSION A STORE ORDERS UPDATES BY. The manifest carries 1, and a
 	@# store will not take a second upload at the same versionCode -- so a
 	@# hardcoded one means exactly one release, ever. The revision is the
-	@# commit count, which is the same number dist.sh names a release by
+	@# release number (tools/revision.sh), the one dist.sh names a release by
 	@# (r837) and the feed publishes, so the store, the channel and the
 	@# filename all say one thing. --replace-version because the manifest
 	@# already has the attributes and aapt2 otherwise only fills in absent

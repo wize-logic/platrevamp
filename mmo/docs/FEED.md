@@ -125,7 +125,7 @@ out fetches it once, which the Makefile does itself
 
 **A feed that names a lower revision than the install is followed, not
 refused.** That is deliberate, twice over. A rollback is an operator's
-legitimate act, and the revision is the publishing checkout's commit count
+legitimate act, and the revision is the publishing checkout's own count
 (`revision.txt`, `package.sh`), which two checkouts do not share: the live
 channel said r896 on 2026-09-05 while this tree counted 1078, so a launcher
 that refused to go backwards would strand every install the moment the
@@ -172,7 +172,7 @@ the handheld's front door does exactly that.
 same public key, and at start asks `mmo_update_latest_revision`
 (`launcher/update.c`) for `main_feed.txt` and its signature -- those two
 documents and nothing else, verified before parsed -- and compares the
-published revision with its own, compiled in from the same commit count as
+published revision with its own, compiled in from the same `tools/revision.sh` as
 its `versionCode`. A rail button, CHECK FOR UPDATES, is the same ask by hand,
 and answers on its own label ("UP TO DATE (r1181)") so a current build has no
 panel to dismiss.
@@ -212,7 +212,7 @@ channels. What Android adds on top is its own: the update must be signed by
 the same certificate as the installed app (`make -f Makefile.android
 releasekey`, and Makefile.android's account of why that key can never be
 lost) and carry a `versionCode` no lower than the installed one, which the
-commit count guarantees.
+climbing revision (`mmo/tools/revision.sh`) guarantees.
 
 The APK also sits at `<URL>/platrevamp-android.apk` for a first install from the
 download page. The published names carry no revision (owner's call,
@@ -225,7 +225,7 @@ confirmation and its failure panel, a retry, the Play Protect offer, and the
 replaced app relaunched reporting current against the live channel.
 
 **`revision.txt` is emitted.** `package.sh` writes the commit count
-(`git rev-list --count HEAD`) into the install root, which is what
+plus a fixed base (`mmo/tools/revision.sh`) into the install root, which is what
 `mmo_feed_installed_revision` parses. A missing or unparseable file is still
 "unknown" and still asks for a full update; a packaged tree no longer is.
 

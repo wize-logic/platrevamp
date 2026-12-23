@@ -137,7 +137,7 @@ done
 # minute apart can disagree (a commit lands between them), and a pair of
 # releases whose names disagree is a pair nobody can tell came from one tree.
 #
-# A release is named by its revision -- r<commit count>, the same number
+# A release is named by its revision -- r<tools/revision.sh>, the same number
 # package.sh writes into revision.txt, the feed publishes, and the launcher
 # says out loud ("the install is current at revision N") -- so the name a
 # player downloads, the number support asks for and the number the channel
@@ -151,7 +151,7 @@ done
 # every archive `-dirty`. Ask git status what changed instead, submodules aside.
 if [[ -z "$VERSION" ]]; then
     if [[ "$RELEASE" -eq 1 ]]; then
-        VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+        VERSION="$("$ROOT/tools/revision.sh" 2>/dev/null)"
         VERSION="${VERSION:+r$VERSION}"
     fi
     if [[ -z "$VERSION" ]]; then
@@ -785,6 +785,22 @@ if [[ "$LOOPBACK_OK" -eq 0 ]]; then
             bad "--loopback builds it anyway."
             exit 2
         fi
+    done
+fi
+
+# AN APP IS ITS SIGNATURE. Android installs an update only over an app signed
+# with the same key, and with no release key on this machine Makefile.android
+# signs with a debug key it makes up on the spot. That APK installs, passes
+# every check below and can never update, or be updated by, a published one.
+if [[ "$RELEASE" -eq 1 && "$LOCAL" -eq 0 ]]; then
+    ANDROID_KEY="${RELEASE_KEYSTORE:-$HOME/.config/platrevamp/platrevamp-release.jks}"
+    for host in "${HOSTS[@]}"; do
+        [[ "$host" == android && ! -f "$ANDROID_KEY" ]] || continue
+        bad "the android release has no release key: no $ANDROID_KEY"
+        bad "Copy the published app's key there, or name it: RELEASE_KEYSTORE=<jks> $0 ..."
+        bad "If no app was ever published: make -f mmo/Makefile.android releasekey"
+        bad "For an APK to test with on your own device: $0 --debug --host android"
+        exit 2
     done
 fi
 

@@ -371,7 +371,7 @@ than by measurement, and this is the list of what was defined (2026-08-24):
 
   Ours are two series. The compiled-in `MMO_CLIENT_REVISION` is the wire
   format's provenance and never moves; the installed revision `package.sh`
-  writes is a commit count, three orders of magnitude below it. So this client
+  writes (`tools/revision.sh`) is a count of its own that says nothing about it. So this client
   keeps retail's value in `clientRevision` and puts the install's own revision
   in `installationRevision` whenever there is one at all, rather than only when
   it is higher: "only when higher" is retail's rule for one series and would

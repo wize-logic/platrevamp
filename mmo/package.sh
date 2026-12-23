@@ -245,10 +245,10 @@ done
 
 # The launcher's feed reads this as the install revision. Absent or unparseable
 # means "unknown", which the feed treats as needing a full update. The number
-# is the commit count on this tree, not git-describe: the reader is strtol.
-revcount="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || true)"
+# is tools/revision.sh's, not git-describe: the reader is strtol.
+revcount="$("$ROOT/tools/revision.sh" 2>/dev/null || true)"
 if [[ ! "$revcount" =~ ^[1-9][0-9]*$ ]]; then
-    printf 'package: cannot count commits for revision.txt\n' >&2
+    printf 'package: no revision number for revision.txt\n' >&2
     exit 1
 fi
 printf '%s\n' "$revcount" > "$STAGE/revision.txt" || exit 1
