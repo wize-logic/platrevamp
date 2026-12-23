@@ -148,6 +148,22 @@ else
     diff "$tmp/sent.pairs" "$tmp/shown.pairs" | head -6 | sed 's/^/       /'
 fi
 
+# And finished, by its own account: one clear (recipient 2) from the same battler
+# for every command it executed. A link battle whose opponent left is taken down
+# only once that balance is zero (platrevamp_link.c), so a command that never
+# reported would leave the player in a battle that cannot close, and one that
+# reported twice would close it under a task still drawing.
+awk '$1 == "present" { print $4 }' "$tmp/local.trace" | sort | uniq -c \
+    > "$tmp/shown.count"
+awk '$1 == "emit" && $3 == 2 { print $4 }' "$tmp/local.trace" | sort | uniq -c \
+    > "$tmp/cleared.count"
+if [ -s "$tmp/shown.count" ] && cmp -s "$tmp/shown.count" "$tmp/cleared.count"; then
+    ok "each one reported itself finished exactly once"
+else
+    bad "each one reported itself finished exactly once"
+    diff "$tmp/shown.count" "$tmp/cleared.count" | head -6 | sed 's/^/       /'
+fi
+
 # 2 — the same fight, with every message to the scene coming from the file.
 rc=$(fight driven "$tmp/local.trace")
 if [ "$rc" -ne 0 ]; then

@@ -602,6 +602,10 @@ status:
 # import door, expecting the same species on the same slots. It SKIPs on the
 # same terms as play_test.sh, plus a fused build and a ROM.
 #
+# duel_leave_test.sh opens duels between two copies of the game and kills one
+# of them at four moments of the fight, expecting the other back in the field
+# each time. It SKIPs on the same terms as offline_test.sh.
+#
 # playthrough_test.sh is the thirty-seventh and is the story without a
 # person. One developer character against the same scratch game: rival,
 # starter, first wild, each gym, each HM wall, the five rooms, the Hall

@@ -122,6 +122,29 @@ static struct {
 static int sPendingHead[PLATREVAMP_BATTLE_BATTLERS];
 static int sPendingCount[PLATREVAMP_BATTLE_BATTLERS];
 
+/* Commands each battler has been told to draw and has not reported finished.
+ * The scene answers every command it executes with exactly one clear, sent when
+ * the animation, message or menu it started is over, so this is zero exactly
+ * when no such task is alive. A link battle whose opponent has left may only be
+ * torn down then (platrevamp_link.c): each of those tasks holds a pointer into
+ * the battle that the teardown frees. */
+static int sDrawing[PLATREVAMP_BATTLE_BATTLERS];
+
+void platrevamp_battle_scene_begin(void)
+{
+    memset(sDrawing, 0, sizeof sDrawing);
+}
+
+int platrevamp_battle_scene_busy(void)
+{
+    int i, busy = 0;
+
+    for (i = 0; i < PLATREVAMP_BATTLE_BATTLERS; i++) {
+        busy += sDrawing[i];
+    }
+    return busy;
+}
+
 /* Loud, and fatal. A scene fed half a stream draws a fight that never happened,
  * and the interesting failures here are all of that shape: a source recorded
  * from a different fight, a source that ran out, a message too wide for the
@@ -279,6 +302,11 @@ int platrevamp_battle_emit(void *battleSys, int recipient, int battler,
 
     (void)battleSys;
 
+    if (recipient == COMM_RECIPIENT_QUEUE && battler >= 0
+        && battler < PLATREVAMP_BATTLE_BATTLERS && sDrawing[battler] > 0) {
+        sDrawing[battler]--;
+    }
+
     if (!sInit) {
         platrevamp_battle_init();
     }
@@ -332,6 +360,10 @@ void platrevamp_battle_present(int battler, const void *data)
 {
     const u8 *bytes = data;
     int slot, size;
+
+    if (battler >= 0 && battler < PLATREVAMP_BATTLE_BATTLERS) {
+        sDrawing[battler]++;
+    }
 
     if (!sInit) {
         platrevamp_battle_init();
