@@ -44,6 +44,8 @@ SRC5="${PLATREVAMP_GEN5_ROM:-$REPO/roms/pokeblack.nds}"
 # The Gen 4 image the porter reads. HeartGold and SoulSilver share these
 # archives byte for byte, so either answers.
 SRC4="${PLATREVAMP_GEN4_ROM:-$REPO/roms/pokesoulsilver.nds}"
+# Either of the pair will do; HeartGold is the one the README asks for.
+[ -f "$SRC4" ] || [ ! -f "$REPO/roms/pokeheartgold.nds" ] || SRC4="$REPO/roms/pokeheartgold.nds"
 PORTER="$ROOT/tools/modport.sh"
 
 DOC="$ROOT/docs/MAPFORMATS.md"
@@ -1056,7 +1058,8 @@ if [ ! -f "$SCRCMD" ]; then
 elif ! command -v python3 >/dev/null 2>&1; then
     ok "SCRCMD left unchecked (no python3 to regenerate it with)"
 elif ! have "$HG/include/constants/std_script.h" \
-            "$PL/include/data/scripts/scrcmd.h"; then
+            "$PL/include/data/scripts/scrcmd.h" \
+            "$PL/build/pc/geninclude/generated/movement_actions.h"; then
     echo "  SKIP (SCRCMD; no $absent to regenerate it from)"
 else
     gen="${TMPDIR:-/tmp}/mapfmt.scrcmd.$$"
@@ -1124,6 +1127,10 @@ elif ! command -v python3 >/dev/null 2>&1; then
     ok "TRAINER_CLASS left unchecked (no python3 to regenerate it with)"
 elif [ ! -d "$HG" ] || [ ! -d "$PL/include" ]; then
     echo "  SKIP (TRAINER_CLASS against its trees; no heartgold or engine checkout)"
+elif ! have "$PL/build/rom/generated/trainer_classes.h" \
+        && ! have "$PL/build/pc/geninclude/generated/trainer_classes.h" \
+        && ! have "$PL/generated/trainer_classes.h"; then
+    echo "  SKIP (TRAINER_CLASS against its trees; the engine has not been built)"
 else
     gen="${TMPDIR:-/tmp}/mapfmt.trclass.$$"
     if python3 "$ROOT/tools/gen_trainer_class.py" "$gen" >/dev/null 2>&1; then

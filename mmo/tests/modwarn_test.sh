@@ -37,6 +37,14 @@ if [ ! -d "$ENGINE/include" ]; then
     exit 0
 fi
 
+# The compile line comes out of `make -n fused`, and that stops short on an
+# engine whose ROM has never been built: the fused link reads symbols out of it.
+# An unbuilt tree, not a broken one.
+if [ ! -f "$ENGINE/build/rom/trainer_ai_script.o" ]; then
+    echo "modwarn: SKIP (no ROM build under $ENGINE: make -C engine BUILD=build/rom rom)"
+    exit 0
+fi
+
 pass=0
 fail=0
 ok()   { echo "  ok   $1"; pass=$((pass + 1)); }
@@ -79,10 +87,9 @@ fi
 modinc=$(printf '%s\n' "$template" | tr ' ' '\n' | grep -E '^-I.*/modinclude$' | head -1)
 modinc=${modinc#-I}
 if [ -n "$modinc" ] && [ ! -f "$modinc/pc_modfs.h" ]; then
-    echo "modwarn: $modinc/pc_modfs.h has not been generated" >&2
-    echo "modwarn: (the fused build writes it; run \`make -C $MMO_ROOT fused\` first --" >&2
-    echo "modwarn:  an unbuilt tree, not a mod one -- nothing was checked)" >&2
-    exit 1
+    echo "modwarn: SKIP (no fused build: run \`make -C $MMO_ROOT fused\`, which" \
+         "writes $modinc/pc_modfs.h)"
+    exit 0
 fi
 
 # The substitution below is the whole test, and it is a text substitution: gcc

@@ -59,7 +59,9 @@ ENGINE=${3:?usage: follower_field_test.sh <mmo-root> <build-dir> <engine-dir>}
 FUSED="$BUILD/fused/pokeplatinum"
 ROM="${PC_ROM:-$ENGINE/build/rom/pokeplatinum.us.nds}"
 SETTLE="$ENGINE/pc/replays/lab-settle.txt"
-SRC4="${PLATREVAMP_GEN4_ROM:-$(CDPATH= cd -- "$ROOT/.." && pwd)/roms/pokesoulsilver.nds}"
+ROMS=$(CDPATH= cd -- "$ROOT/.." && pwd)/roms
+SRC4="${PLATREVAMP_GEN4_ROM:-$ROMS/pokesoulsilver.nds}"
+[ -f "$SRC4" ] || [ ! -f "$ROMS/pokeheartgold.nds" ] || SRC4="$ROMS/pokeheartgold.nds"
 
 # Bulbasaur is the first of the band; Steelix is one of the 31 that are 64x64.
 BULBASAUR=1

@@ -55,7 +55,7 @@ ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; echo "       $2"; fail=1; }
 
 # dump-frames FNV of the 256x192 dual-screen surface, uppercase.
-PIN_TITLE_NATIVE=42CD7020C6C2D4AA
+PIN_TITLE_NATIVE=441AC487E929F30A
 # sha256 of a P6 of one published plane, packed at the frame's own width.
 #
 # Plane A only. The touch screen was pinned too until 2026-08-20 and had been

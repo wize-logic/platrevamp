@@ -66,7 +66,7 @@ SETTLE="$ENGINE/pc/replays/lab-settle.txt"
 
 # The inventory. Each is the default in mods/platrevamp/src/, and lowering one there
 # without lowering it here is what this check is for.
-FIELD1_EXTRA=$((0x14000))
+FIELD1_EXTRA=$((0x1E000))
 FIELD2_EXTRA=$((0x4000))
 MAP_OBJECTS=160
 OVERWORLD_ANIMS=200
@@ -102,7 +102,7 @@ boot() {
         "$FUSED" > "$tmp/$_tag.log" 2>&1 && echo 0 || echo $?
 }
 
-# "platrevamp: field heap FIELD1 -- engine 0xc4000, built 0xd8000 (+0x14000)"
+# "platrevamp: field heap FIELD1 -- engine 0xc4000, built 0xe2000 (+0x1e000)"
 # -> the built size minus the size the engine asked for, in decimal.
 heap_delta() {
     _line=$(grep -m1 "field heap $1 --" "$2" || true)

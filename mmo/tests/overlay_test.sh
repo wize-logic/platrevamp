@@ -218,6 +218,11 @@ else
         rm -rf "$tmp/$pkg/.cooked"
     done
 
+    # The cook builds the model compiler the first time a tree needs it, which
+    # is a tool and not the image. Built here, so that what moves below is the
+    # cook's own doing.
+    ninja -C "$ENGINE/build/rom" tools/nitromdl/nitromdl > "$tmp/nitromdl.log" 2>&1 || true
+
     rom_before=$(stamp "$ROM")
     ninja_before=$(stamp "$ENGINE/build/rom/.ninja_log")
     pcbin_before=$(stamp "$ENGINE/build/pc/pokeplatinum")
