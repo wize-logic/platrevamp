@@ -14,7 +14,8 @@
 #
 #   sudo ./deploy/install.sh                 # build, install, enable
 #   sudo ./deploy/install.sh --no-build      # install what is already built
-#   sudo ./deploy/install.sh --start         # ...and start the target afterwards
+#   sudo ./deploy/install.sh --start         # ...and start the target afterwards,
+#                                            # restarting servers already running
 #
 # Idempotent. Existing /etc/platrevamp/*.env files are kept, never overwritten:
 # edit those in place, they are the configuration of the installed servers, and
@@ -86,11 +87,25 @@ install -d -o root -g root -m 0755 /opt/platrevamp /opt/platrevamp/bin
 # as root before it drops privileges; the key is read by the server itself.
 install -d -o root -g platrevamp -m 0750 /etc/platrevamp
 
+# A server that is up keeps running the build it started from, on jars this is
+# about to take away, until it is restarted. Which ones are is asked before
+# anything moves, and answered at the end.
+running=()
+for module in login game; do
+  if systemctl is-active --quiet "platrevamp-$module.service"; then
+    running+=("platrevamp-$module.service")
+  fi
+done
+
 say "programs -> /opt/platrevamp"
 for module in login game; do
+  # Copied beside the old one and then swapped, so a copy that fails half way
+  # leaves the installed server as it was.
+  rm -rf "/opt/platrevamp/$module.new"
+  cp -a "$repo/server.$module/build/install/server.$module" "/opt/platrevamp/$module.new"
+  chown -R root:root "/opt/platrevamp/$module.new"
   rm -rf "/opt/platrevamp/$module"
-  cp -a "$repo/server.$module/build/install/server.$module" "/opt/platrevamp/$module"
-  chown -R root:root "/opt/platrevamp/$module"
+  mv "/opt/platrevamp/$module.new" "/opt/platrevamp/$module"
 done
 install -o root -g root -m 0755 "$here/wait-for-db.sh" /opt/platrevamp/bin/wait-for-db
 
@@ -160,6 +175,19 @@ done
 if [ "$start" -eq 1 ]; then
   say "starting platrevamp.target"
   systemctl start platrevamp.target
+fi
+
+# Starting a target does nothing for a service that is already up, so those are
+# restarted by name -- or, without --start, said out loud: it drops whoever is
+# playing, and that is not this script's to decide.
+if [ "${#running[@]}" -gt 0 ]; then
+  if [ "$start" -eq 1 ]; then
+    say "restarting onto the new build: ${running[*]}"
+    systemctl restart "${running[@]}"
+  else
+    warn "still running the OLD build: ${running[*]}"
+    warn "restart when players can be dropped: sudo systemctl restart ${running[*]}"
+  fi
 fi
 
 systemctl --no-pager --lines=0 status platrevamp.target | head -3 || true
