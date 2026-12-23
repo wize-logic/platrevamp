@@ -45,6 +45,7 @@
 #include <armrec_rt.h>  /* armrec_mem_init -- the guest map, claimed before we allocate */
 #include <nitro.h>  /* OS_GetInitArena* — the bounds of the emulated DS main RAM */
 
+#include "pc_modfs.h"
 #include "pc_video.h"
 #include "pc_gpu2d.h"
 
@@ -6226,8 +6227,25 @@ static void peer_follower_seat(FieldSystem *fs, int slot, int x, int z,
                                int dir, int gfx, enum MapHeaderID header)
 {
     MapObject *obj;
+    struct pc_modfs_billboard row;
 
     peer_follower_drop(fs, slot);
+
+    /* The picture comes out of a package this player's own cartridge fills, and
+     * the peer having it says nothing about this machine. Asked first, as it is
+     * for our own follower: the engine has no renderer for a gfx nobody carries
+     * and stops the game over it. */
+    if (!pc_modfs_billboard(gfx, &row)) {
+        static int said;
+
+        if (!said) {
+            said = 1;
+            printf("platrevamp: no package here carries gfx %d -- peers walk"
+                   " without the followers this game cannot draw\n", gfx);
+            fflush(stdout);
+        }
+        return;
+    }
 
     if (platrevamp_dev_env("PLATREVAMP_FOLLOWER_NO_CULL") == NULL) {
         if (peer_followers_drawn(fs) >= PLATREVAMP_PEER_FOLLOWERS_DRAWN) {
@@ -7684,6 +7702,7 @@ static void mod_frame_body(void)
             break;
         case PLATREVAMP_EV_ENTITY_SPAWN:
         case PLATREVAMP_EV_ENTITY_STEP:
+        case PLATREVAMP_EV_ENTITY_PLACE:
         case PLATREVAMP_EV_ENTITY_TURN:
         case PLATREVAMP_EV_ENTITY_DESPAWN:
             /* Only touch the field while it is safe to; a render event that

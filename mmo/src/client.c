@@ -65,7 +65,12 @@ typedef enum {
     P_DEAD              /* terminal, torn down */
 } phase;
 
-#define EVQ_CAP 32
+/* One frame's worth, with room to spare: a burst off the wire can be a whole
+ * world's state, and the host drains it all once a frame. */
+#define EVQ_CAP 128
+/* What tick_entities leaves free for everything that is not a crowd. A crowd's
+ * events can wait a frame in the model; a warp or a dialog has nowhere to. */
+#define EVQ_RESERVE 48
 /* The inflate scratch: one whole decoded game frame. Matches the server's
  * inflate ceiling (network/.../CompressionDecoder.kt DEFAULT_MAX_INFLATED). */
 #define PLATREVAMP_GBUF_CAP ((size_t)0xFFFF * 16)
@@ -340,6 +345,7 @@ struct platrevamp_client {
 
     platrevamp_event evq[EVQ_CAP];
     int           evq_head, evq_tail;
+    int           evq_dropped; /* events lost to a full queue, this session */
 
     platrevamp_event chat_log[PLATREVAMP_CHAT_LOG];
     int           chat_head, chat_count;
@@ -362,13 +368,25 @@ struct platrevamp_client {
 static platrevamp_event *evq_push(platrevamp_client *c, platrevamp_event_kind kind)
 {
     int next = (c->evq_tail + 1) % EVQ_CAP;
-    if (next == c->evq_head)
-        return NULL; /* full: drop rather than block (should never happen) */
+    if (next == c->evq_head) {
+        /* Full: drop rather than block. It should never happen, and a host that
+         * missed a warp or a dialog looks like a different bug, so say so. */
+        if (c->evq_dropped++ == 0)
+            fprintf(stderr, "platrevamp: the event queue is full; event %d and"
+                    " any more this session are lost\n", (int)kind);
+        return NULL;
+    }
     platrevamp_event *e = &c->evq[c->evq_tail];
     memset(e, 0, sizeof *e);
     e->kind = kind;
     c->evq_tail = next;
     return e;
+}
+
+/* How many more events the queue takes. */
+static int evq_room(const platrevamp_client *c)
+{
+    return EVQ_CAP - 1 - (c->evq_tail - c->evq_head + EVQ_CAP) % EVQ_CAP;
 }
 
 static void set_status(platrevamp_client *c, platrevamp_status s)
@@ -3837,6 +3855,8 @@ static void handle_select_window(platrevamp_client *c, const u8 *body, size_t bl
 }
 
 static void apply_presence(platrevamp_client *c, u8 opcode, size_t n);
+static void apply_in_world(platrevamp_client *c, u8 opcode, size_t n);
+static void apply_enter_window(platrevamp_client *c, u8 opcode, size_t n);
 
 /* After RequestPlayer the server places the avatar and streams entities, then a
  * RenderScreen(true) — the "you are standing in the map" signal. That is the join
@@ -3846,43 +3866,16 @@ static void handle_enter_window(platrevamp_client *c, const u8 *body, size_t ble
     u8 opcode;
     size_t n = recv_game_frame(c, body, blen, &opcode);
     if (n == (size_t)-1) { fail(c, "join: player-load frame failed to decode"); return; }
+    apply_enter_window(c, opcode, n);
+}
 
-    /* SelectedCharacter follows the world-state LoadMap, so it lands in this
-     * window. Seat it the same way the select window would. The friends
-     * list is sent in this same burst, before RenderScreen, so JOINED
-     * already holds it. */
-    if (opcode == MMO_GAME_OP_SELECT_CHAR
-        || opcode == MMO_GAME_OP_FRIEND_LIST
-        || opcode == MMO_GAME_OP_FRIEND_INSERT
-        || opcode == MMO_GAME_OP_FRIEND_DELETE
-        || opcode == MMO_GAME_OP_FRIEND_ONLINE
-        || opcode == MMO_GAME_OP_GUILD_MEMBERSHIP
-        || opcode == MMO_GAME_OP_GUILD_PROFILE
-        || opcode == MMO_GAME_OP_GUILD_MEMBER_ADD
-        || opcode == MMO_GAME_OP_GUILD_RANK_CHANGE
-        || opcode == MMO_GAME_OP_GUILD_MEMBER_DROP
-        || opcode == MMO_GAME_OP_GUILD_PRESENCE
-        || opcode == MMO_GAME_OP_GUILD_MEMBERS
-        || opcode == MMO_GAME_OP_GUILD_LOG
-        || opcode == MMO_GAME_OP_MAIL_PAGE
-        || opcode == MMO_GAME_OP_MAIL_COUNTS
-        || opcode == MMO_GAME_OP_MAIL_RESULT
-        || opcode == MMO_GAME_OP_MAIL_DETAIL
-        || opcode == MMO_GAME_OP_MENU_VISIBILITY
-        || opcode == MMO_GAME_OP_MENU_PAGE
-        || opcode == MMO_GAME_OP_NAME_CHOICES
-        || opcode == MMO_GAME_OP_OPTION_LIST
-        || opcode == MMO_GAME_OP_LIST_WINDOW
-        || opcode == MMO_GAME_OP_MENU_PROMPT_OPEN
-        || opcode == MMO_GAME_OP_MENU_PROMPT_CLOSE
-        || opcode == MMO_GAME_OP_CONFIRM_PROMPT
-        || opcode == MMO_GAME_OP_VIEW_SCALE
-        || opcode == MMO_GAME_OP_DIGEST
-        || opcode == MMO_GAME_OP_DIGEST_BATCH
-        || opcode == MMO_GAME_OP_TRANSFER_BEGIN
-        || opcode == MMO_GAME_OP_TRANSFER_APPEND
-        || opcode == MMO_GAME_OP_STREAM_CHUNK
-        || opcode == MMO_GAME_OP_IMAGE_CHUNK)
+/* The same, once the frame is in gbuf. */
+static void apply_enter_window(platrevamp_client *c, u8 opcode, size_t n)
+{
+    /* A join is still being told what the world is: SelectedCharacter and the
+     * friends list follow the world-state LoadMap into this window, so it seats
+     * what the select window would have and JOINED already holds it. */
+    if (!c->warping || opcode == MMO_GAME_OP_SELECT_CHAR)
         seat_world_state(c, opcode, n);
 
     /* The player's own LoadEntity arrives first in this burst; remember its id and
@@ -3927,8 +3920,14 @@ static void handle_enter_window(platrevamp_client *c, const u8 *body, size_t ble
      * RenderScreen. Feed those to the model here — apply_presence filters our own
      * id and ignores the NPC and RenderScreen opcodes — so a client that joins an
      * occupied map sees the players who were there before it, not only the ones
-     * who arrive after. The spawns surface as events on the first in-game tick. */
-    apply_presence(c, opcode, n);
+     * who arrive after. The spawns surface as events on the first in-game tick.
+     *
+     * A warp's arrival is this window too, but its player never left the world:
+     * whatever else comes is news, handled as it is in the map. */
+    if (c->warping)
+        apply_in_world(c, opcode, n);
+    else
+        apply_presence(c, opcode, n);
     apply_chat(c, opcode, n);
 
     if (opcode != MMO_GAME_OP_RENDER || n < 1 || c->gbuf[0] == 0)
@@ -4555,21 +4554,12 @@ static void apply_self_presence(platrevamp_client *c, int status)
     evq_push(c, PLATREVAMP_EV_BATTLE_END);
 }
 
-/* In-world presence: decode one frame and feed it to the reconcile model, unless it
- * is a server-driven warp. A warp opens with a MapTransition and then re-sends the
- * map with reloadPlayer set; the client obeys by dropping the old map's entities,
- * re-requesting its player, and re-running the enter window against the arrival
- * burst (which re-seats the self tile and re-streams the new map's entities). The
- * transition/fade/ack frames in between are consumed to keep the inflater in step
- * but carry nothing the client acts on. */
-static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
+/* Everything the server says to a player who is in the world, whichever window
+ * it lands in: a warp is a few round trips long, and a trade answered, a bag
+ * paid into or a group joined during one is no less true. The frame is already
+ * decoded into gbuf. A warp's own frames are its two callers' to handle. */
+static void apply_in_world(platrevamp_client *c, u8 opcode, size_t n)
 {
-    u8 opcode;
-    size_t n = recv_game_frame(c, body, blen, &opcode);
-    if (n == (size_t)-1) { disconnected(c, "in-game frame failed to decode"); return; }
-
-    apply_chat(c, opcode, n);
-
     if (opcode == MMO_GAME_OP_KEEPALIVE) {
         /* Our own ping, echoed. Only the token we are waiting on counts: a late
          * answer to a written-off ping would otherwise be credited to the one
@@ -4584,52 +4574,6 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
             if (rtt >= 0 && rtt <= MMO_PING_TIMEOUT_MS)
                 c->ping_rtt_ms = (int)rtt;
         }
-        return;
-    }
-
-    if (opcode == MMO_GAME_OP_MAP_TRANSITION) {
-        /* The map is changing under us: the server has already left the old map's
-         * presence group, so forget its entities (and any queued events for them)
-         * before the new map's stream arrives. The self tile is re-seated by the
-         * arrival's own LoadEntity, so drop it too. The warp's deleteCache throws
-         * the map neighbourhood away, so reset the registry to match. */
-        c->warping = 1;
-        c->have_self = 0;
-        c->have_self_tile = 0;
-        platrevamp_client_reset_entities(c);
-        map_reg_reset(c);
-        return;
-    }
-
-    if (c->warping && opcode == MMO_GAME_OP_LOAD_MAP) {
-        /* The primary destination map. Seat the placement and scene the server
-         * chose, then re-request the player to end the transition — the arrival
-         * burst (self LoadEntity, NPCs, peers, RenderScreen(true)) follows in the
-         * enter window, exactly as it does on a fresh join. Preloaded neighbour maps
-         * arrive after this in the enter window and are folded into the registry
-         * there. */
-        mmo_load_map lm;
-        if (mmo_game_read_load_map(c->gbuf, n, &lm) == 0) {
-            c->ws.region = lm.region_id;
-            c->ws.bank_id = lm.bank_id;
-            c->ws.map_id = lm.map_id;
-            register_map(c, &lm);
-            seat_current_scene(c, &lm);
-        }
-        if (send_game_packet(c, MMO_GAME_OP_REQ_PLAYER, NULL, 0,
-                             "warp: could not request the player") != 0)
-            return;
-        c->ph = P_GAME_ENTER;
-        arm_deadline(c);
-        return;
-    }
-
-    /* A LoadMap arriving in-world (not during a warp) is a neighbour the server
-     * preloaded after a seamless edge crossing — hold it for the next crossing. */
-    if (opcode == MMO_GAME_OP_LOAD_MAP) {
-        mmo_load_map lm;
-        if (mmo_game_read_load_map(c->gbuf, n, &lm) == 0)
-            register_map(c, &lm);
         return;
     }
 
@@ -5727,6 +5671,70 @@ static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
     apply_presence(c, opcode, n);
 }
 
+/* In-world presence: decode one frame and feed it to the reconcile model, unless it
+ * is a server-driven warp. A warp opens with a MapTransition and then re-sends the
+ * map with reloadPlayer set; the client obeys by dropping the old map's entities,
+ * re-requesting its player, and re-running the enter window against the arrival
+ * burst (which re-seats the self tile and re-streams the new map's entities). The
+ * transition/fade/ack frames in between are consumed to keep the inflater in step
+ * but carry nothing the client acts on. */
+static void handle_in_game(platrevamp_client *c, const u8 *body, size_t blen)
+{
+    u8 opcode;
+    size_t n = recv_game_frame(c, body, blen, &opcode);
+    if (n == (size_t)-1) { disconnected(c, "in-game frame failed to decode"); return; }
+
+    apply_chat(c, opcode, n);
+
+    if (opcode == MMO_GAME_OP_MAP_TRANSITION) {
+        /* The map is changing under us: the server has already left the old map's
+         * presence group, so forget its entities (and any queued events for them)
+         * before the new map's stream arrives. The self tile is re-seated by the
+         * arrival's own LoadEntity, so drop it too. The warp's deleteCache throws
+         * the map neighbourhood away, so reset the registry to match. */
+        c->warping = 1;
+        c->have_self = 0;
+        c->have_self_tile = 0;
+        platrevamp_client_reset_entities(c);
+        map_reg_reset(c);
+        return;
+    }
+
+    if (c->warping && opcode == MMO_GAME_OP_LOAD_MAP) {
+        /* The primary destination map. Seat the placement and scene the server
+         * chose, then re-request the player to end the transition — the arrival
+         * burst (self LoadEntity, NPCs, peers, RenderScreen(true)) follows in the
+         * enter window, exactly as it does on a fresh join. Preloaded neighbour maps
+         * arrive after this in the enter window and are folded into the registry
+         * there. */
+        mmo_load_map lm;
+        if (mmo_game_read_load_map(c->gbuf, n, &lm) == 0) {
+            c->ws.region = lm.region_id;
+            c->ws.bank_id = lm.bank_id;
+            c->ws.map_id = lm.map_id;
+            register_map(c, &lm);
+            seat_current_scene(c, &lm);
+        }
+        if (send_game_packet(c, MMO_GAME_OP_REQ_PLAYER, NULL, 0,
+                             "warp: could not request the player") != 0)
+            return;
+        c->ph = P_GAME_ENTER;
+        arm_deadline(c);
+        return;
+    }
+
+    /* A LoadMap arriving in-world (not during a warp) is a neighbour the server
+     * preloaded after a seamless edge crossing — hold it for the next crossing. */
+    if (opcode == MMO_GAME_OP_LOAD_MAP) {
+        mmo_load_map lm;
+        if (mmo_game_read_load_map(c->gbuf, n, &lm) == 0)
+            register_map(c, &lm);
+        return;
+    }
+
+    apply_in_world(c, opcode, n);
+}
+
 /* A ChatMessage the server delivered — a player line, a join notice, a
  * command reply. Seat it in the ring and surface it; a window draws from
  * the event and the ring. */
@@ -5768,12 +5776,20 @@ static void apply_chat(platrevamp_client *c, u8 opcode, size_t n)
 static void tick_entities(platrevamp_client *c)
 {
     platrevamp_entity_event evs[PLATREVAMP_ENTITY_NETID_CEIL];
-    int m;
+    int m, room = evq_room(c) - EVQ_RESERVE;
+
+    /* The model hands an event out once and then takes it as delivered, so it
+     * is only asked for what there is room to pass on. The rest of a crowd that
+     * arrived at once keeps, and comes out over the next frames. */
+    if (room > PLATREVAMP_ENTITY_NETID_CEIL)
+        room = PLATREVAMP_ENTITY_NETID_CEIL;
+    if (room <= 0)
+        return;
 
     /* The nearest are the ones drawn, nearest to where we stand. */
     if (c->have_self_tile)
         platrevamp_entity_set_viewer(&c->ent, c->self_x, c->self_z);
-    m = platrevamp_entity_tick(&c->ent, evs, PLATREVAMP_ENTITY_NETID_CEIL);
+    m = platrevamp_entity_tick(&c->ent, evs, room);
     for (int i = 0; i < m; i++) {
         platrevamp_entity_event *me = &evs[i];
         platrevamp_event_kind k;
@@ -5787,7 +5803,7 @@ static void tick_entities(platrevamp_client *c)
         }
         platrevamp_event *e = evq_push(c, k);
         if (!e)
-            break; /* queue full: the host is not draining; drop rather than block */
+            break;
         e->entity.slot = me->slot;
         e->entity.localid = me->localid;
         e->entity.x = me->x;
@@ -5931,6 +5947,20 @@ static void adopt_config(platrevamp_client *c, const platrevamp_config *cfg)
         }
         platrevamp_entity_mgr_init(&c->ent, visible);
     }
+    c->evq_dropped = 0;
+    /* A link that dropped in the middle of something is not in it any more: the
+     * server took this player out of the battle, the group and the contest when
+     * the session went, and says nothing about them on the next one. */
+    c->battle = PLATREVAMP_BATTLE_NONE;
+    memset(&c->field, 0, sizeof c->field);
+    memset(&c->anims, 0, sizeof c->anims);
+    memset(&c->link, 0, sizeof c->link);
+    memset(&c->contest, 0, sizeof c->contest);
+    c->contest_head = 0;
+    c->contest_count = 0;
+    c->contest_dropped = 0;
+    memset(&c->gm, 0, sizeof c->gm);
+    memset(&c->script_state, 0, sizeof c->script_state);
     c->have_self = 0;
     c->self_entity_id = 0;
     c->have_self_tile = 0;
@@ -8279,7 +8309,8 @@ void platrevamp_client_reset_entities(platrevamp_client *c)
     while (r != c->evq_tail) {
         platrevamp_event_kind k = c->evq[r].kind;
         if (k != PLATREVAMP_EV_ENTITY_SPAWN && k != PLATREVAMP_EV_ENTITY_STEP &&
-            k != PLATREVAMP_EV_ENTITY_TURN && k != PLATREVAMP_EV_ENTITY_DESPAWN) {
+            k != PLATREVAMP_EV_ENTITY_TURN && k != PLATREVAMP_EV_ENTITY_PLACE &&
+            k != PLATREVAMP_EV_ENTITY_DESPAWN) {
             if (w != r)
                 c->evq[w] = c->evq[r];
             w = (w + 1) % EVQ_CAP;
