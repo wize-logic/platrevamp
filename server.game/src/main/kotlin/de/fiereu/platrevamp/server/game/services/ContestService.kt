@@ -342,6 +342,10 @@ constructor(
       }
       return
     }
+    if (!contestCommIsSound(msg)) {
+      log.warn { "char=$charId sent a command no contest registers, dropped" }
+      return
+    }
     val out = msg.copy(seat = seat)
     for ((other, otherId) in contest.seats.withIndex()) {
       if (other == seat || other in contest.gone) continue

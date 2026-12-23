@@ -1,0 +1,21 @@
+--- a/src/unk_02032798.c
++++ b/src/unk_02032798.c
+@@ -108,6 +108,18 @@
+     }
+ }
+ 
++/* platrevamp: whether the table that is up has a handler for `cmd`. A trade or a
++ * contest is relayed from another player's program, which picks the number, and
++ * CommCmd_Callback indexes the table with it: a negative one reads before the
++ * table, and its own test lets through the one just past the end. The commands
++ * below 22 are the DS session's own -- one of them takes the table away -- and
++ * no scene sends them across this wire. */
++int platrevamp_comm_cmd_known(int cmd)
++{
++    return sCommCmdManager != NULL && sCommCmdManager->cmdTable != NULL
++        && cmd >= 22 && cmd < 22 + sCommCmdManager->unk_04;
++}
++
+ int CommCmd_PacketSizeOf(int cmd)
+ {
+     int v0 = 0;

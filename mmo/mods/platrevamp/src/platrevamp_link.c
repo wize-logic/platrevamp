@@ -28,7 +28,9 @@
  * into these answers. Everything above the pipe is untouched engine: the
  * message layout, the ring, the enqueue/dequeue bookkeeping, who computes and
  * who presents, and the fact that a message is broadcast and each side filters
- * it. We do not read a byte of what crosses.
+ * it. What crosses is not interpreted here, but what the PEER sent is held to
+ * the shape the engine assumes (linkmsg.h) before it is queued: the engine
+ * takes its array indexes and its copy length straight off these bytes.
  *
  * LOOPBACK IS PART OF THE PIPE. On a DS, a system receives its own broadcast:
  * that is how the computing half's messages reach its own scene at all. So a
@@ -78,6 +80,7 @@
 #include "../../../include/species_port.h"
 #include "../../../include/client.h"
 #include "../../../include/idmap.h"
+#include "../../../include/linkmsg.h"
 
 /* platrevamp_moves.c: a move past Shadow Force is one only a fill serves. */
 extern int platrevamp_move_served(unsigned move);
@@ -650,7 +653,11 @@ void platrevamp_link_battle_poll(FieldSystem *fs, platrevamp_client *c)
                     s_sync_state = s_sync_peer;
             }
         } else if (blob.kind == MMO_LINK_KIND_MESSAGE) {
-            link_push(blob.data, blob.len);
+            if (mmo_link_message_ok(blob.data, blob.len, s_net_id ^ 1))
+                link_push(blob.data, blob.len);
+            else
+                printf("platrevamp: link battle refused a malformed %d-byte"
+                       " message from the peer\n", blob.len);
         } else if (blob.kind == MMO_LINK_KIND_ENDWAIT) {
             /* The other engine's fight ended; end this scene's wait the same
              * way its own cmd-22 handler would have. The pointer is dropped

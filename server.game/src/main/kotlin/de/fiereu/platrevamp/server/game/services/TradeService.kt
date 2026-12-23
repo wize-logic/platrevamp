@@ -218,6 +218,10 @@ constructor(
       }
       return
     }
+    if (!tradeCommIsSound(event.packet)) {
+      log.warn { "char=$charId sent trade command ${event.packet.command}, not a scene's, dropped" }
+      return
+    }
     table.touch()
     sessions.getByCharacterId(peerId)?.send(event.packet)
   }

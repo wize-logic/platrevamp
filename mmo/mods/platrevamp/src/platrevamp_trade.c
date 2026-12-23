@@ -49,6 +49,10 @@ extern int platrevamp_comm_heap_take(u32 size);
 extern int platrevamp_hud_windowed(void);
 extern FieldSystem *pc_lab_field_system(void);
 extern void CommCmd_Callback(int netId, int cmd, int size, void *data);
+/* unk_02032798.c, via mods/platrevamp/patches: whether the command table that is
+ * up has a handler for `cmd`. A peer picks the number, and the table does not
+ * check it. */
+extern int platrevamp_comm_cmd_known(int cmd);
 extern BOOL sub_0203DBF0(FieldTask *taskMan);
 extern void sub_0203DDDC(FieldTask *taskMan);
 
@@ -221,6 +225,8 @@ static void trade_queue(int from, int cmd, const void *data, int size)
     m->from = (u8)from;
     m->cmd = (s16)cmd;
     m->len = (u16)size;
+    /* A handler reads as many bytes as its command has, whatever came. */
+    memset(m->data, 0, sizeof m->data);
     if (size > 0)
         memcpy(m->data, data, (size_t)size);
     s_q_count++;
@@ -568,6 +574,11 @@ static void pump_deliver(void)
 
         s_q_head = (s_q_head + 1) % TRADE_Q;
         s_q_count--;
+        if (m->from != s_net_id && !platrevamp_comm_cmd_known(m->cmd)) {
+            printf("platrevamp: trade scene refused command %d from the peer\n",
+                   m->cmd);
+            continue;
+        }
         CommCmd_Callback(m->from, m->cmd, m->len, m->data);
     }
 }

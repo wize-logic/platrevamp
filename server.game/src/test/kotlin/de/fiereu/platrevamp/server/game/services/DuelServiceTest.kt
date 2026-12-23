@@ -191,4 +191,32 @@ class DuelServiceTest :
           }
         }
       }
+
+      test("a battle message no engine sends does not reach the opponent") {
+        runTest {
+          val fx = DuelFixture(backgroundScope)
+          val ash = fx.seated("Ash", 1)
+          val misty = fx.seated("Misty", 2)
+          fx.duels.seat(ash.session, ash.id, misty.session, misty.id) shouldBe true
+          val battleId = ash.session.opened().single().battleId
+          fun say(player: Player, vararg bytes: Int) =
+              fx.duels.onLinkData(
+                  PacketEvent(
+                      LinkBattleDataPacket(
+                          battleId,
+                          LinkBattleDataPacket.KIND_MESSAGE,
+                          bytes.map { it.toByte() }.toByteArray()),
+                      player.session))
+          fun FakeSession.heard() = sent.filterIsInstance<LinkBattleDataPacket>()
+
+          say(ash, 1, 0, 2, 0, 20, 0)
+          misty.session.heard().shouldHaveSize(1)
+          // A battler that is not there, and a size that is not what came.
+          say(ash, 1, 200, 2, 0, 20, 0)
+          say(misty, 0, 1, 0xFF, 0xFF, 1, 0)
+          misty.session.heard().shouldHaveSize(1)
+          ash.session.heard().shouldHaveSize(0)
+          fx.duels.inLinkBattle(ash.id) shouldBe true
+        }
+      }
     })
