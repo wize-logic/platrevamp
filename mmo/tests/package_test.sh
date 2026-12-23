@@ -108,16 +108,23 @@ else
     ok "and nothing in the release is a cartridge, a NARC, a cooked overlay or a package"
 fi
 
-# revision.txt is the commit count, a positive integer the front door can parse.
+# revision.txt is tools/revision.sh's number, a positive integer the front door can parse.
 if [ -f "$STAGE/revision.txt" ]; then
     got=$(tr -d '\n' < "$STAGE/revision.txt")
-    want=$(git -C "$ROOT" rev-list --count HEAD)
+    want=$("$ROOT/tools/revision.sh")
     case "$got" in
         ''|*[!0-9]*) bad "revision.txt is not an integer: $got" ;;
         0) bad "revision.txt is 0, which the feed treats as unknown" ;;
-        "$want") ok "revision.txt is the commit count ($got)" ;;
-        *) bad "revision.txt is $got, git rev-list --count HEAD is $want" ;;
+        "$want") ok "revision.txt is this release's number ($got)" ;;
+        *) bad "revision.txt is $got, tools/revision.sh says $want" ;;
     esac
+    # r1181 was published before the history was rewritten and the count began
+    # again. A release numbered below it cannot be installed over it on Android.
+    if [ "$want" -gt 1181 ]; then
+        ok "and it is above every revision published before the history was rewritten"
+    else
+        bad "this release would be r$want, below r1181, which is already published"
+    fi
 else
     bad "revision.txt is missing"
 fi

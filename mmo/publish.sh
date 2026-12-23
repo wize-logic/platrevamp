@@ -203,9 +203,9 @@ say "building and packaging through dist.sh"
 # Resolved here and passed down, because the staged folder is plain `platrevamp`
 # now (a folder that names a revision lies as soon as the install updates) and
 # so no longer carries the version to read back. Same rule dist.sh applies: a
-# release is r<commit count>, -dirty when the tree is.
+# release is r<tools/revision.sh>, -dirty when the tree is.
 if [[ -z "$VERSION" ]]; then
-    VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+    VERSION="$("$ROOT/tools/revision.sh" 2>/dev/null)"
     VERSION="${VERSION:+r$VERSION}"
     VERSION="${VERSION:-dev}"
     if [[ -n "$(git -C "$ROOT" status --porcelain --ignore-submodules=all 2>/dev/null)" ]]; then
@@ -295,12 +295,12 @@ for host in "${HOSTS[@]}"; do
         # THE REVISION, which feedgen requires and package.sh writes for the
         # hosts that go through it. This host does not -- an APK is already
         # the package -- so the same line is written here, from the same
-        # commit count the release is named by. Without it feedgen refuses,
+        # number the release is named by (tools/revision.sh). Without it feedgen refuses,
         # and it is right to: a channel with no revision asks every client
         # for a full update on every check.
-        revcount="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null)"
+        revcount="$("$ROOT/tools/revision.sh" 2>/dev/null)"
         if [[ -z "$revcount" ]]; then
-            bad "cannot count commits for the android channel's revision.txt"
+            bad "no revision number for the android channel's revision.txt"
             exit 1
         fi
         printf '%s\n' "$revcount" > "$WORK/inst-android/revision.txt" || exit 1
