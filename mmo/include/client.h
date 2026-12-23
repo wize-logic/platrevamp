@@ -2029,7 +2029,7 @@ int platrevamp_client_link_dropped(const platrevamp_client *c);
 /* Blobs held for the engine to drain. Deeper than the link battle's, because a
  * contest broadcasts from up to four senders at once and the engine takes them
  * a frame at a time. */
-#define PLATREVAMP_CONTEST_QUEUE 64
+#define PLATREVAMP_CONTEST_QUEUE 256
 
 typedef struct {
     int valid;            /* 1 while seated in a contest */

@@ -1,0 +1,32 @@
+--- a/src/overlay017/ov17_0223DAD0.c
++++ b/src/overlay017/ov17_0223DAD0.c
+@@ -333,6 +333,14 @@
+     UnkStruct_ov17_0224DF54 *v0 = ApplicationManager_Data(appMan);
+     int v1;
+ 
++    /* platrevamp: this round is running and this is its mailbox. A link contest's
++     * messages wait for both (mods/platrevamp/src/platrevamp_contest_link.c). */
++    {
++        extern void platrevamp_contest_round(const void *contest, const u8 *mailbox);
++
++        platrevamp_contest_round(v0->unk_00, v0->unk_109C.unk_A11);
++    }
++
+     Contest_GetRNGNext(v0->unk_00);
+ 
+     switch (*param1) {
+@@ -466,7 +474,13 @@
+         v0->unk_1090 = v2;
+         v2 += 1;
+ 
+-        if (v2 != v0->unk_107C) {
++        /* platrevamp: a song that has run out no longer says what time it is, and
++         * the beat goes on without it (mods/platrevamp/src/platrevamp_contest.c). */
++        extern int platrevamp_contest_song_over(u32 tick);
++
++        if (platrevamp_contest_song_over(v1)) {
++            v0->unk_108C = 0;
++        } else if (v2 != v0->unk_107C) {
+             if ((v0->unk_108C > 18) || ((v2 - v0->unk_107C) > 1)) {
+                 v0->unk_107C = v2;
+                 v0->unk_108C = 0;

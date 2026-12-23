@@ -536,6 +536,21 @@ loop is local, at the queue, so the server still does not echo.
 `mods/platrevamp/src/platrevamp_contest_link.c`, four engine patches, and
 `server.game/.../ContestService.kt`.
 
+**A link contest hung for good whenever two messages landed in one frame**
+(fixed 2026-12-23; a clean local link was enough to do it). The DS delivered at
+most one packet per console per frame and the contest keeps its place by that
+spacing: the comm task's broadcast loops (`contest.c`, states 19, 27, 35 and 43)
+step once on "one or more arrived" and zero the count, the rounds hold one message per seat
+(`UnkStruct_ov17_0224F30C.unk_A11`, emptied one a frame), and no barrier stands
+between scoring, dance, acting and final scoring, so a quick seat's first
+message could reach a slow one still leaving the last round. Commands now wait
+for room (`src/contestq.c`), and each seat announces the round it enters as
+barrier 33-36, which the engine does not use and an older client ignores. The
+dance never waits for a tap: it keeps time by the song. That was a second hang,
+since the last turn ends on a beat, and with a second or so of delay between the
+players the song was over before it (`ov17_0223DAD0.c`, the vblank callback); the
+beat now goes on by itself once the song has stopped.
+
 **A link contest needs `HEAP_ID_COMMUNICATION`, which no radio makes here**
 (found the same day, and it killed every seat before the paragraph above could
 be reached). `Contest_SetUpLinkContest` registers the contest's command table

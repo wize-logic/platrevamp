@@ -112,25 +112,12 @@ static const struct { unsigned x, y; } PEN_POINT[] = {
 
 /* One tap and the A behind it, in frames from the top of a cycle.
  *
- * Short, and far shorter than the drive that first worked, for a reason worth
- * writing down: the dance round is not a menu, it is a rhythm, and a press has
- * to arrive while it is being asked for. Twelve points at the old 45 frames is
- * a full sweep every nine seconds of played time, and a seat that is COPYING a
- * routine rather than setting one then sits with its four buttons drawn and
- * never answers -- which stops every other seat, because a barrier waits for
- * everyone. Measured deterministically: seat 3 of a four-player contest,
- * 4182/2326/2326/2325 commands, twice, the last seat one short.
- *
- * TWO WAYS OF TAPPING MORE OFTEN WERE MEASURED AND BOTH WERE WORSE, which is
- * why this is the shape it is. Halving the cycle to 8 frames stopped a
- * four-seat contest that settles at these gaps; interleaving the dance buttons
- * with the rest (a sweep of 16 points instead of 12) stopped it too. The round
- * is a rhythm rather than a menu and it is answered by a pen at a human's pace,
- * so the numbers below are the ones an official contest was first driven with,
- * left alone. What they do NOT do is make a copying seat certain -- roughly one
- * run in four stops with a seat that never answered its dance -- and what would
- * is reading the step the round is asking for, which is in overlay 17's state,
- * and pressing that instead of sweeping. */
+ * Short, because the dance round is not a menu, it is a rhythm, and a press has
+ * to arrive while it is being asked for. Twelve points at 45 frames each is a
+ * full sweep every nine seconds of played time, which scores nothing. It cannot
+ * stop a contest: the round runs on its own clock whether or not it is answered.
+ * The seats that used to stop here "one command short" had lost a message
+ * (src/contestq.c), and no cadence of this pen would have helped. */
 #define PEN_TOUCH   0
 #define PEN_RELEASE 7
 #define PEN_PRESS   10

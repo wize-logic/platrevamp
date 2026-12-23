@@ -110,9 +110,37 @@ static int contest_claim_mask(const char *path, unsigned index)
     return 0;
 }
 
+/* ---- the dance's clock once the song is over -------------------------------
+ *
+ * The dance round keeps time by the song: its frame counter is set back to the
+ * song's position whenever the two part. A turn that starts on a beat after the
+ * last one has therefore no beat to start on, and every contestant waits for it
+ * for ever. The cartridge's own radio was never late enough to get there; players
+ * a second behind each other are. So when the song has stopped moving, the
+ * counter is left to run on by itself, one a frame, as it does between
+ * corrections. */
+#define DANCE_SONG_STILL 10     /* frames; a playing song moves on every one */
+
+static u32 s_song_furthest;
+static int s_song_still;
+
+/* Asked once a frame while the song is up, with its position. */
+int platrevamp_contest_song_over(u32 tick)
+{
+    if (tick > s_song_furthest) {
+        s_song_furthest = tick;
+        s_song_still = 0;
+    } else if (s_song_furthest > 0 && s_song_still <= DANCE_SONG_STILL) {
+        s_song_still++;
+    }
+    return s_song_still > DANCE_SONG_STILL;
+}
+
 /* Called from Contest_Init (1) and Contest_Free (0). */
 void platrevamp_contest_scene(int up)
 {
+    s_song_furthest = 0;
+    s_song_still = 0;
     s_scene_up = up ? 1 : 0;
     pc_modfs_set_claim_mask(s_scene_up ? contest_claim_mask : NULL);
 }

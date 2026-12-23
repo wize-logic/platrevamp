@@ -1,0 +1,17 @@
+--- a/src/overlay017/ov17_0223B140.c
++++ b/src/overlay017/ov17_0223B140.c
+@@ -261,6 +261,14 @@
+     UnkStruct_ov17_02246F24 *v0 = ApplicationManager_Data(appMan);
+     int v1;
+ 
++    /* platrevamp: this round is running and this is its mailbox. A link contest's
++     * messages wait for both (mods/platrevamp/src/platrevamp_contest_link.c). */
++    {
++        extern void platrevamp_contest_round(const void *contest, const u8 *mailbox);
++
++        platrevamp_contest_round(v0->unk_00, v0->unk_BF8.unk_A11);
++    }
++
+     Contest_GetRNGNext(v0->unk_00);
+ 
+     switch (*param1) {
