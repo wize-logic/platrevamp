@@ -21,7 +21,7 @@
 # plus every operand width agreeing: GetItemPocket, GiveOrTakeSeal, GiveEgg, BufferItemName, BufferPocketName, BufferTMHMMoveName, BufferMoveName, BufferTrainerClassName ...
 #
 # And 22 pair(s) read in both bodies (tools/gen_scripts.py
-# HAND_ROWS), with every operand width agreeing: SubMoneyImmediate -> RemoveMoney, HasEnoughMoneyImmediate -> CheckMoney, ShowMoneyBox -> ShowMoney, HideMoneyBox -> HideMoney, UpdateMoneyBox -> UpdateMoneyDisplay, GiveItem -> AddItem, TakeItem -> RemoveItem, HasItem -> CheckItem, ItemIsTMOrHM -> IsItemTMHM, RestoreOverworld -> ReturnToField, BufferPartyMonNick -> BufferPartyMonNickname, WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, CheckBadge -> CheckBadgeAcquired, MovePersonFacing -> SetPosition, PartySelectUI -> SelectMoveTutorPokemon, GetPartySelection -> GetSelectedPartySlot, PartyMonIsMine -> CheckIsPartyMonOutsider, SubMoneyVar -> RemoveMoney2, MakeObjectInvisible -> HideObject, MakeObjectVisible -> ShowObject, Random -> GetRandom
+# HAND_ROWS), with every operand width agreeing: SubMoneyImmediate -> RemoveMoney, HasEnoughMoneyImmediate -> CheckMoney, ShowMoneyBox -> ShowMoney, HideMoneyBox -> HideMoney, UpdateMoneyBox -> UpdateMoneyDisplay, GiveItem -> AddItem, TakeItem -> RemoveItem, HasItem -> CheckItem, ItemIsTMOrHM -> IsItemTMHM, RestoreOverworld -> ReturnToField, BufferPartyMonNick -> BufferPartyMonNickname, WhiteOut -> BlackOutFromBattle, CheckBattleWon -> CheckWonBattle, CheckBadge -> CheckBadgeAcquired, MovePersonFacing -> SetPosition, PartySelectUI -> SelectMoveTutorPokemon, GetPartySelection -> GetSelectedPartySlot, PartyMonIsMine -> CheckIsPartyMonOutsider, SubMoneyVar -> RemoveMoney2, MakeObjectVisible -> ShowObject, MakeObjectInvisible -> HideObject, Random -> GetRandom
 #
 # And 19 of the source's follower commands, carried on
 # opcodes this game never used (tools/gen_scripts.py
@@ -202,8 +202,8 @@ hg   351  403  2         story                  GetPartySelection               
 hg   354  408  2,2       value,story            GetPartyMonSpecies                 GetPartyMonSpecies
 hg   355  409  2,2       story,story            PartyMonIsMine                     CheckIsPartyMonOutsider
 hg   360  419  2         story                  SubMoneyVar                        RemoveMoney2
-hg   374  434  2         local                  MakeObjectInvisible                HideObject
-hg   375  433  2         local                  MakeObjectVisible                  ShowObject
+hg   374  433  2         local                  MakeObjectVisible                  ShowObject
+hg   375  434  2         local                  MakeObjectInvisible                HideObject
 hg   380  439  2,2       story,story            Random                             GetRandom
 hg   448  515  2,2,2,2,2 foreign                WarpToColosseum                    WarpToColosseum
 hg   482  562  1,2       foreign                BufferRibbonName                   BufferRibbonName

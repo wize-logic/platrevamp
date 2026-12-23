@@ -74,11 +74,12 @@ MIN_CONFIRMATIONS = 2
 HAND_PAIRS = {"BufferPlayersName": "BufferPlayerName"}
 
 # Pairs that neither a shared name nor a run's position can make, read in
-# both scrcmd sources the same way. HeartGold's MakeObjectInvisible and
-# MakeObjectVisible clear and set a map object's visibility by local id
-# (MapObject_SetVisible FALSE / TRUE); this game's HideObject and ShowObject
-# set the same flag the other way up (MapObject_SetHidden TRUE / FALSE). One
-# var operand each, and it is the object's local id in both. Written into
+# both scrcmd sources the same way. HeartGold's MakeObjectVisible and
+# MakeObjectInvisible clear and set a map object's hide flag by local id
+# (MapObject_SetInvisible FALSE / TRUE), which is what this game's ShowObject
+# and HideObject do (MapObject_SetHidden FALSE / TRUE). The fork had the two
+# names the other way round until cb614ad23, and this table followed them, so
+# a ported scene hid whoever it meant to show. One var operand each, and it is the object's local id in both. Written into
 # the table outside the runs, with the widths checked the way a singleton's
 # are.
 HAND_ROWS = {"MakeObjectInvisible": "HideObject", "MakeObjectVisible": "ShowObject",

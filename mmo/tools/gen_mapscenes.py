@@ -138,7 +138,7 @@ NOOPS = {
     "LotoIDSet",    # std_init rolling the lottery number
     "SetSpecialSpawnWarp",   # a special spawn point
     "SetPokegearMapUnlockLevel",   # Pokegear_SetMapUnlockLevel
-    "SetObjectMovementType", "SetObjectFacing", "MakeObjectVisible",
+    "SetObjectMovementType", "SetObjectFacing", "MakeObjectInvisible",
     # MoveWarp is Field_SetWarpXYPos: it moves a WARP EVENT's coordinates,
     # not the player and not a person (HeartGold's own ScrCmd_MoveWarp, and
     # the opcode sits between SetObjectFacing and MoveBGEvent, which is the
