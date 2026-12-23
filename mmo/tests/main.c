@@ -28,6 +28,7 @@ int entity_tests_run(void);
 int idmap_tests_run(void);
 int story_tests_run(void);
 int script_tests_run(void);
+int linkmsg_tests_run(void);
 int selftest_tests_run(void);
 int mockserver_tests_run(void);
 int trace_tests_run(void);
@@ -125,6 +126,7 @@ int main(void)
     failures += device_tests_run();
     failures += story_tests_run();
     failures += script_tests_run();
+    failures += linkmsg_tests_run();
     failures += selftest_tests_run();
     failures += mockserver_tests_run();
     failures += trace_tests_run();

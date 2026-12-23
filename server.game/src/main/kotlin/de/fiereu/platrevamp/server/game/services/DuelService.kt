@@ -201,8 +201,9 @@ constructor(
 
   /**
    * One blob of a running link battle. The payload is the engine's own -- a BattleMessageInfo and
-   * its body, or a sync tag -- and is relayed byte for byte to the peer without being read. A
-   * result is the one kind this side does read, because it is what ends the session.
+   * its body, or a sync tag -- and is relayed byte for byte to the peer once its shape is one the
+   * peer's engine can take ([linkBattleDataIsSound]). A result is the one kind this side does read,
+   * because it is what ends the session.
    */
   fun onLinkData(event: PacketEvent<LinkBattleDataPacket>) {
     val session = event.session
@@ -224,7 +225,13 @@ constructor(
         }
         close(battle)
       }
-      else -> sessions.getByCharacterId(peerId)?.send(packet)
+      else -> {
+        if (!linkBattleDataIsSound(packet, from = if (charId == battle.hostId) 0 else 1)) {
+          log.warn { "char=$charId sent a link battle message no engine sends, dropped" }
+          return
+        }
+        sessions.getByCharacterId(peerId)?.send(packet)
+      }
     }
   }
 

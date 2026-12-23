@@ -78,6 +78,9 @@
  * registered for whatever scene is up. */
 extern void CommCmd_Callback(int netId, int cmd, int size, void *data);
 extern int CommCmd_PacketSizeOf(int cmd);
+/* unk_02032798.c, via mods/platrevamp/patches: whether the table that is up has
+ * a handler for `cmd`, which is a byte another player's client chose. */
+extern int platrevamp_comm_cmd_known(int cmd);
 
 /* pc/src/pc_lab.c: the running field, for the one thing this file needs off the
  * save -- this player's own TrainerInfo, which the engine asks for by net id
@@ -537,6 +540,8 @@ static void contest_queue(int from, const u8 *frame, int len)
     m->cmd = frame[0];
     m->from = from;
     m->len = len - 1;
+    /* A handler reads as many bytes as its command has, whatever came. */
+    memset(m->data, 0, sizeof m->data);
     if (m->len > 0)
         memcpy(m->data, frame + 1, (size_t)m->len);
     s_q_count++;
@@ -593,6 +598,11 @@ void platrevamp_contest_link_pump(void)
         if (trace_on())
             printf("platrevamp: contest trace — in cmd %d from seat %d, %d"
                    " byte(s)\n", m.cmd, m.from, m.len);
+        if (!platrevamp_comm_cmd_known(m.cmd)) {
+            printf("platrevamp: contest refused command %d from seat %d\n",
+                   m.cmd, m.from);
+            continue;
+        }
         CommCmd_Callback(m.from, m.cmd, m.len, m.data);
         if (!s_pipe)
             return; /* a handler tore the contest down under us */
