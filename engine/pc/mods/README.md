@@ -39,7 +39,7 @@ pc/mods/<dirname>/
         maps/hub/
             terrain.json               # 32x32 attributes + BDHC plates
             model.gltf                 # or a prebuilt land_data.bin
-            events.json                # same schema as res/field/events
+            events.json                # tools/jsoncnv/event.py's schema
             scripts.s
             text.json
         pokemon/sprigatito/            # same layout as res/pokemon/piplup

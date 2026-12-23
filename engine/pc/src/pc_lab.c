@@ -94,12 +94,12 @@
 #include "savedata.h"
 #include "constants/contests.h"
 #include "constants/flavor.h"
-#include "contest.h"
+#include "contest/manager.h"
 #include "poffin.h"
 #include "applications/poffin_case/main.h"
 #include "chatot_cry.h"
 #include "string_gf.h"
-#include "unk_020298BC.h"
+#include "image_clips.h"
 #include "struct_defs/contest_player_mon_dto.h"
 #include "generated/goods.h"
 #include "generated/sphere_types.h"
@@ -483,7 +483,7 @@ static void lab_dump_layout(SaveData *saveData, const char *path)
  * WHY THIS EXISTS. A field-move station has to put the player on a specific
  * tile facing a specific thing -- the tree it will cut, the water it will surf
  * onto, the wall it will climb -- and only half of that is answerable from the
- * tree. Obstacles are object events, so res/field/events/ gives their exact
+ * tree. Obstacles are object events, so res/field/maps/<map>/events.json gives their exact
  * coordinates; water, waterfalls and rock-climb walls are TILE BEHAVIOURS
  * inside the compiled map, and nothing outside the running game knows where
  * they are. Guessing a tile produces a station that boots, draws an overworld,

@@ -2,7 +2,7 @@
 +++ b/src/map_header.c
 @@ -5,8 +5,49 @@
  
- #include "data/map_headers.h"
+ #include "res/field/maps/headers.h"
  
 +#include "pc_modfs.h"
 +

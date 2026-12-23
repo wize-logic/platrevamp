@@ -310,7 +310,7 @@ SCRIPT_TABLE_END = 0xFD13     # what the engine's own readers test for
 # half of a header. A ported CITY gets the fields Jubilife City has -- the city
 # name window, clear weather, the default camera, the city battle background,
 # bike and run and fly allowed and escape rope not -- because the alternative is
-# a number with nothing behind it. `include/data/map_headers.h` is the source of
+# a number with nothing behind it. `build/rom/res/field/maps/headers.h` is the source of
 # every one; a map that is not a city says so on the command line.
 HEADER_FIELDS = (
     "id area preloaded matrix scripts init msg day night wild events "
@@ -339,7 +339,7 @@ BACKGROUND_CAVE_1 = 9
 ENCOUNTERS_NONE = 0xFFFF
 
 # How a ported map PRESENTS itself. Every one of these is read off a Sinnoh map
-# of the same kind in `include/data/map_headers.h` rather than invented:
+# of the same kind in `build/rom/res/field/maps/headers.h` rather than invented:
 # Jubilife City for a city, Sandgem Town's Pokemon Center for an interior. The
 # source header's own presentation fields are not carried as BYTES because
 # HeartGold packs a different set into the same bytes (mmo/docs/MAPFORMATS.md), so
@@ -1656,7 +1656,7 @@ def item_banks(dest_rom: Path, engine: Path, table: dict, hg_member: bytes,
     Potion, which is the stub shape every entry of it has; and that every
     HeartGold ball entry is that same stub, jumping to the one tail.
     """
-    vis_i, hid_i = _pl_defines(engine, "build/rom/res/field/scripts/scr_seq.naix",
+    vis_i, hid_i = _pl_defines(engine, "build/rom/res/field/maps/scr_seq.naix",
                                PL_ITEM_BANKS)
     vis_t, hid_t = _pl_defines(engine, "build/pc/geninclude/generated/text_banks.h",
                                PL_ITEM_TEXT)

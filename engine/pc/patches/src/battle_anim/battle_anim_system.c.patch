@@ -1,19 +1,22 @@
 --- a/src/battle_anim/battle_anim_system.c
 +++ b/src/battle_anim/battle_anim_system.c
-@@ -49,6 +49,12 @@
+@@ -49,9 +49,15 @@
  #include "sys_task_manager.h"
  #include "system.h"
  #include "vram_transfer.h"
 +#include "pc_sprite_mirror.h"
-+
+ 
+ #include "res/graphics/battle/background/background.naix"
+ 
 +/* pc port: which battler sprite each script copy mirrors, and the character
 + * VRAM it was loaded to, so the mirror can let go of it when the copy goes. */
 +static PokemonSprite *sCopyMirrorSource[BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES];
 +static u32 sCopyMirrorAddr[BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES];
- 
++
  #define BATTLE_ANIM_SCRIPT_RES_ID(MEMBER_IDX)  (MEMBER_IDX + 5000)
  #define BATTLE_ANIM_SCRIPT_MAX_SFX_WAIT_FRAMES 90 // 3s
-@@ -1919,6 +1925,16 @@
+ 
+@@ -1921,6 +1927,16 @@
              10 * 10 * ((8 / 2) * 8));
      }
  
@@ -30,7 +33,7 @@
      if (BattleAnimSystem_GetBattlerSprite(system, battler) != NULL) {
          NNSG2dImagePaletteProxy *proxy = Sprite_GetPaletteProxy(sprite->sprite);
          int offset = PlttTransfer_GetPlttOffset(proxy, NNS_G2D_VRAM_TYPE_2DMAIN);
-@@ -1956,6 +1972,13 @@
+@@ -1958,6 +1974,13 @@
  {
      BattleAnimScript_Next(system);
  
@@ -44,7 +47,7 @@
      if (system->pokemonSpriteManager != NULL) {
          SpriteSystem_FreeResourcesAndManager(system->context->spriteSystem, system->pokemonSpriteManager);
      }
-@@ -1970,6 +1993,11 @@
+@@ -1972,6 +1995,11 @@
      int spriteID = BattleAnimScript_ReadWord(system->scriptPtr);
      BattleAnimScript_Next(system);
  
@@ -56,7 +59,7 @@
      if (system->pokemonSprites[spriteID] != NULL) {
          Sprite_DeleteAndFreeResources(system->pokemonSprites[spriteID]);
      }
-@@ -3943,6 +3971,22 @@
+@@ -4293,6 +4321,22 @@
                      }
                  }
  

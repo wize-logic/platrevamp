@@ -1,7 +1,7 @@
 # Cut, on the row of trees outside Eterna City's Pokemon Center.
 #
 # The tree's coordinates are its object event's own, out of
-# res/field/events/events_eterna_city.json; the player stands on the tile south
+# res/field/maps/eterna_city/events.json; the player stands on the tile south
 # of it, so the shared north-walking script faces it, cuts it and walks through
 # where it was.
 

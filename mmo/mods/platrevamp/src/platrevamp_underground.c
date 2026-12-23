@@ -108,7 +108,7 @@
 #include "field_task.h"
 #include "field_transition.h"
 #include "game_overlay.h"
-#include "generated/map_headers.h"
+#include "constants/fieldmap.h"
 #include "heap.h"
 #include "item_use_functions.h"
 #include "location.h"

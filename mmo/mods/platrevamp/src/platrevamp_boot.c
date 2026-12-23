@@ -68,7 +68,7 @@
 #include "map_tile_behavior.h"  /* TileBehavior_IsDoor / IsWarpEntrance* */
 #include "terrain_collision_manager.h"
 #include "unk_020655F4.h"       /* MovementAction_GetDirFromAction */
-#include "generated/map_headers.h"      /* MAP_HEADER_UNDERGROUND */
+#include "constants/fieldmap.h"      /* MAP_HEADER_UNDERGROUND */
 #include "generated/movement_actions.h" /* enum MovementAction */
 #include "generated/movement_types.h"   /* MOVEMENT_TYPE_NONE */
 #include "constants/field/map.h"        /* MAP_OBJECT_TILE_SIZE */

@@ -2208,9 +2208,10 @@ def test_mods(tmp):
         png_indexed4_write(os.path.join(person, "content", "people",
                                         "magenta_person.png"),
                            w, h, bytes(plte), indices)
-        ev = json.loads(open(os.path.join(
-            ROOT, "res", "field", "events",
-            "events_jubilife_city.json")).read())
+        # Nobody else in town: the decomp's own events.json names scripts and
+        # directions, and a package's (tools/jsoncnv/event.py) numbers them.
+        ev = {"bg_events": [], "object_events": [], "warp_events": [],
+              "coord_events": []}
         ev["object_events"].append({
             "id": "LOCALID_MAGENTA_PERSON",
             "graphics_id": "OBJ_EVENT_GFX_MAGENTA_PERSON",

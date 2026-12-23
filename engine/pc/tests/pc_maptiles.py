@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Where in the world a tile behaviour occurs, read out of res/ offline.
 
-WHY THIS EXISTS. Obstacles are object events, so res/field/events/ hands their
+WHY THIS EXISTS. Obstacles are object events, so res/field/maps/<map>/ hands their
 coordinates over for free -- but water, waterfalls and rock-climb walls are
 tile behaviours inside the compiled map, and the port's own --map-scan only
 sees the 32x32 chunks loaded around the player. Scanning the window at two
 dozen warps found no waterfall at all; this finds all 55 of them in a second,
 because the data is right there in the tree.
 
-THE FORMAT, which is the whole trick. A land-data member (res/field/maps/data/
+THE FORMAT, which is the whole trick. A land-data member (res/field/mapmodels/data/
 map_data_NNN.bin, in the order map_data.order gives) opens with four sizes and
 then TERRAIN_ATTRIBUTES_SIZE bytes of terrain attributes at offset 0x10: one
 u16 per tile, 32 by 32, whose low byte is the behaviour the field engine
-branches on. A map matrix (res/field/matrices/) says which member sits at which
+branches on. A map matrix (res/field/maps/groups.json) says which member sits at which
 32x32 cell of a world, so member plus cell plus tile index is a world
 coordinate. LandDataHeader_Load and TerrainAttributes_Load in the game are the
 two functions this mirrors.

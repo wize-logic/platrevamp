@@ -6,7 +6,7 @@
     $ python3 pc/tests/pc_sweep.py --report   # the triage table so far
 
 WHERE THE COORDINATES COME FROM, because guessing them is why a sweep like
-this is usually not worth running. `res/field/events/*.json` holds every warp
+this is usually not worth running. `res/field/maps/*/events.json` holds every warp
 in the game as `(x, z) here -> (dest map, dest warp id)`. Inverting that gives,
 for each destination map, the warp indices something arrives through -- and the
 lab's `warp` verb takes an index rather than a tile, so the game's own warp

@@ -17,8 +17,8 @@
  * exactly a frame that does not draw.
  *
  * WHY THE WRAPPER IS HERE AND NOT ON THE SDK ACCESSORS. G2_GetOBJCharPtr()
- * and its family are also used as integers -- ov19_021DA270.c adds one to a
- * VRAM base -- so converting all eighteen of them would fix the dereferences
+ * and its family are also used as integers -- the PC box screens add one
+ * to a VRAM base -- so converting all eighteen of them would fix the dereferences
  * and break the arithmetic. Bg_GetCharPtr() has five callers and every one
  * either dereferences the result or hands it to MI_CpuFill8 / MI_CpuClear32,
  * and those are already wrapped: 3ds_mi_host.c asks mi_host_is_guest(), every

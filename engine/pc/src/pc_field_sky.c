@@ -9,7 +9,7 @@
 #include "pc_field_sky.h"
 
 /* enum MapType's MAP_TYPE_UNDERGROUND. The enum lives in
- * include/data/map_headers.h, which is the header table itself and cannot be
+ * build/rom/res/field/maps/headers.h, which is the header table itself and cannot be
  * included twice into one program; the Underground's battle background is
  * FOREST, so the type is the only thing that says it is under the ground. */
 #define SKY_MAP_TYPE_UNDERGROUND 6

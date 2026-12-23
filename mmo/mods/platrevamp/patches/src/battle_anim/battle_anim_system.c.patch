@@ -1,8 +1,8 @@
 --- a/src/battle_anim/battle_anim_system.c
 +++ b/src/battle_anim/battle_anim_system.c
-@@ -51,6 +51,17 @@
- #include "vram_transfer.h"
- #include "pc_sprite_mirror.h"
+@@ -53,6 +53,17 @@
+ 
+ #include "res/graphics/battle/background/background.naix"
  
 +/* platrevamp: the frame a mon sprite is drawn through follows the battle's page
 + * layout (mods/platrevamp/src/platrevamp_spriteframe.c): the cartridge's 80x80, or
@@ -18,7 +18,7 @@
  /* pc port: which battler sprite each script copy mirrors, and the character
   * VRAM it was loaded to, so the mirror can let go of it when the copy goes. */
  static PokemonSprite *sCopyMirrorSource[BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES];
-@@ -494,8 +505,15 @@
+@@ -496,8 +507,15 @@
          }
      }
  
@@ -36,7 +36,7 @@
      }
  
      system->moveArcID = battlerContext->moveArcID;
-@@ -1720,6 +1738,16 @@
+@@ -1722,6 +1740,16 @@
      MI_CpuFill8(bgTiles, 0, 10 * 10 * 2 * TILE_SIZE_4BPP);
  
      Bg_ToggleLayer(BATTLE_BG_BASE, FALSE);
@@ -53,7 +53,7 @@
      Bg_LoadTiles(system->bgConfig, BATTLE_BG_BASE, charData, 10 * 10 * ((8 / 2) * 8), 0);
      PaletteData_LoadBufferFromFileStart(
          system->paletteData,
-@@ -1770,6 +1798,11 @@
+@@ -1772,6 +1800,11 @@
      MI_CpuFill8(bgTiles, 0, 10 * 10 * 2 * TILE_SIZE_4BPP);
  
      BattleAnimSystem_CancelTrackingTask(system, BATTLE_ANIM_TRACKING_TASK_BG);
@@ -65,7 +65,7 @@
  }
  
  static void BattleAnimScriptCmd_InitPokemonSpriteManager(BattleAnimSystem *system)
-@@ -1935,6 +1968,22 @@
+@@ -1937,6 +1970,22 @@
          pc_sprite_mirror_attach(battlerSprite, sCopyMirrorAddr[spriteID]);
      }
  
@@ -88,7 +88,7 @@
      if (BattleAnimSystem_GetBattlerSprite(system, battler) != NULL) {
          NNSG2dImagePaletteProxy *proxy = Sprite_GetPaletteProxy(sprite->sprite);
          int offset = PlttTransfer_GetPlttOffset(proxy, NNS_G2D_VRAM_TYPE_2DMAIN);
-@@ -1973,6 +2022,9 @@
+@@ -1975,6 +2024,9 @@
      BattleAnimScript_Next(system);
  
      for (int i = 0; i < BATTLE_ANIM_SCRIPT_MAX_POKEMON_SPRITES; i++) {
@@ -98,7 +98,7 @@
          if (sCopyMirrorSource[i] != NULL) {
              pc_sprite_mirror_detach(sCopyMirrorSource[i], sCopyMirrorAddr[i]);
              sCopyMirrorSource[i] = NULL;
-@@ -1998,6 +2050,12 @@
+@@ -2000,6 +2052,12 @@
          sCopyMirrorSource[spriteID] = NULL;
      }
  

@@ -64,7 +64,7 @@
 +                    }
 +                }
                  Pokemon *wildFish = Party_GetPokemonBySlotIndex(fishingContext->fishEncounterDTO->parties[1], 0);
-                 FieldSystem_SaveTVSegment_WhatsFishing(fieldSystem, TRUE, fishingContext->fishingRodItemID, wildFish);
+                 TVSegment_Save_WhatsFishing(fieldSystem, TRUE, fishingContext->fishingRodItemID, wildFish);
  
 @@ -147,6 +194,12 @@
                  return FALSE;
@@ -94,7 +94,7 @@
 +        }
 +        if (got > 0) {
 +            Pokemon *wildFish = Party_GetPokemonBySlotIndex(fishingContext->fishEncounterDTO->parties[1], 0);
-+            FieldSystem_SaveTVSegment_WhatsFishing(fieldSystem, TRUE, fishingContext->fishingRodItemID, wildFish);
++            TVSegment_Save_WhatsFishing(fieldSystem, TRUE, fishingContext->fishingRodItemID, wildFish);
 +
 +            GameRecords_IncrementRecordValue(SaveData_GetGameRecords(fieldSystem->saveData), RECORD_CAUGHT_FISH);
 +

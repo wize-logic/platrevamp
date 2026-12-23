@@ -65,9 +65,9 @@ Recipes:
         the youngster billboard row without a rebuild.
 
     content/events/<map>.json
-        -> tools/jsoncnv/event.py (decomp res/field/events schema)
+        -> tools/jsoncnv/event.py (decomp res/field/maps/<map>/events.json schema)
         -> .cooked/narc/fielddata/eventdata/zone_event.narc/<idx>
-        <map> is a zone_event.order stem (events_jubilife_city
+        <map> is a zone_event.naix name (events_jubilife_city
         or jubilife_city -> member 2). A graphics_id of
         OBJ_EVENT_GFX_<NAME> that records/gfx allocated is
         rewritten to that integer before event.py runs; a
@@ -295,9 +295,9 @@ DEFAULT_INIT_SCRIPT = (
 MAX_MAP_PROP_MODEL_FILES = 768
 
 # MAP_HEADER_NOTHING's numeric fields, with mapMatrixID swapped
-# for the cooked 1x1. scripts_empty=401, scripts_init_empty=897
+# for the cooked 1x1. scripts_everywhere=401, scripts_init_everywhere=897
 # (scr_seq.naix), TEXT_BANK_JUBILIFE_CITY=23, SEQ_DUMMY=1000,
-# events_empty=0, LocationNames_Text_MysteryZone=0,
+# events_everywhere=0, LocationNames_Text_MysteryZone=0,
 # MAP_LABEL_WINDOW_WATER=6, BACKGROUND_FOREST=3.
 NEW_MAP_HEADER_FIELDS = (
     0, 0, 0, 401, 897, 23, 1000, 1000, 65535, 0, 0, 6, 0, 0, 0, 3,
@@ -742,28 +742,34 @@ def mmodel_vanilla_count() -> int:
     return n
 
 
-def zone_event_ids() -> dict[str, int]:
-    path = ROOT / "res" / "field" / "events" / "zone_event.order"
+def map_archive_ids(archive: str) -> dict[str, int]:
+    """Member name -> index of an archive the ROM build packs from the map
+    folders (res/field/maps/<map>/). No file in the tree lists the order any
+    more, mapproc derives it; the .naix it writes beside the archive is that
+    order, so it is read from there."""
+    rel = "res/field/maps/%s.naix" % archive
+    path = rom_build(None) / rel
     if not path.is_file():
-        die("res/field/events/zone_event.order not found")
-    ids: dict[str, int] = {}
-    n = 0
-    for raw in path.read_text().splitlines():
-        name = raw.strip()
-        if not name:
-            continue
-        ids[name] = n
-        if name.startswith("events_"):
-            ids[name[len("events_"):]] = n
-        n += 1
+        die("%s not found -- the ROM build writes it" % path)
+    ids = {m[1]: int(m[2]) for m in re.finditer(
+        r"^#define\s+([a-z]\w*)\s+(\d+)\s*$", path.read_text(), re.M)}
+    if not ids or sorted(set(ids.values())) != list(range(max(ids.values()) + 1)):
+        die("%s does not number its members 0..n" % rel)
+    return ids
+
+
+def zone_event_ids() -> dict[str, int]:
+    ids = map_archive_ids("zone_event")
+    ids.update({k[len("events_"):]: v for k, v in list(ids.items())
+                if k.startswith("events_")})
     return ids
 
 
 def land_data_vanilla_count() -> int:
     """map_data.order line count = vanilla land_data.narc FAT."""
-    path = ROOT / "res" / "field" / "maps" / "data" / "map_data.order"
+    path = ROOT / "res" / "field" / "mapmodels" / "data" / "map_data.order"
     if not path.is_file():
-        die("res/field/maps/data/map_data.order not found "
+        die("res/field/mapmodels/data/map_data.order not found "
             "(needed to measure the vanilla land_data ceiling)")
     n = 0
     for raw in path.read_text().splitlines():
@@ -775,40 +781,27 @@ def land_data_vanilla_count() -> int:
 
 
 def map_matrix_vanilla_count() -> int:
-    """map_matrix.order line count = vanilla map_matrix.narc FAT."""
-    path = ROOT / "res" / "field" / "matrices" / "map_matrices.order"
+    """Members of the vanilla map_matrix.narc, one per map group."""
+    path = ROOT / "res" / "field" / "maps" / "groups.json"
     if not path.is_file():
-        die("res/field/matrices/map_matrices.order not found "
+        die("res/field/maps/groups.json not found "
             "(needed to measure the vanilla map_matrix ceiling)")
-    n = 0
-    for raw in path.read_text().splitlines():
-        if raw.strip():
-            n += 1
+    n = len(json.loads(path.read_text()))
     if n < 1:
-        die("map_matrix.order is empty")
+        die("groups.json is empty")
     return n
 
 
 def zone_event_vanilla_count() -> int:
-    """zone_event.order line count = vanilla zone_event.narc FAT."""
-    path = ROOT / "res" / "field" / "events" / "zone_event.order"
-    if not path.is_file():
-        die("res/field/events/zone_event.order not found "
-            "(needed to measure the vanilla zone_event ceiling)")
-    n = 0
-    for raw in path.read_text().splitlines():
-        if raw.strip():
-            n += 1
-    if n < 1:
-        die("zone_event.order is empty")
-    return n
+    """Members of the vanilla zone_event.narc."""
+    return max(map_archive_ids("zone_event").values()) + 1
 
 
 def scr_seq_vanilla_count() -> int:
     """scripts.order line count = vanilla scr_seq.narc FAT."""
-    path = ROOT / "res" / "field" / "scripts" / "scripts.order"
+    path = ROOT / "res" / "field" / "scripts.order"
     if not path.is_file():
-        die("res/field/scripts/scripts.order not found "
+        die("res/field/scripts.order not found "
             "(needed to measure the vanilla scr_seq ceiling)")
     n = 0
     for raw in path.read_text().splitlines():
@@ -1589,7 +1582,7 @@ def cook_events_json(src: Path, rel: str, dest_root: Path, rom: Path) -> Path:
     ids = zone_event_ids()
     if stem not in ids:
         die("unknown events map '%s' (needed for %s); look in %s"
-            % (stem, rel, ROOT / "res" / "field" / "events" / "zone_event.order"))
+            % (stem, rel, rom_build(None) / "res/field/maps/zone_event.naix"))
     idx = ids[stem]
     try:
         data = json.loads(src.read_text())

@@ -1,0 +1,20 @@
+--- a/src/contest/logic.c
++++ b/src/contest/logic.c
+@@ -27,6 +27,7 @@
+ 
+ #include "res/text/bank/contest_effects.h"
+ #include "res/text/bank/contest_text.h"
++#include "pc_sprite_mirror.h"
+ 
+ static const ContestEffectData sContestEffects[CONTEST_EFFECT_MAX] = {
+     [CONTEST_EFFECT_NONE] = {
+@@ -597,6 +598,9 @@
+     }
+ 
+     PokemonSprite *sprite = PokemonSpriteManager_CreateSprite(monSpriteMan, &template, x, y + yOffset, z, polygonID, NULL, NULL);
++    if (pokemonSpriteData != NULL) {
++        pc_sprite_mirror_set(sprite, pokemonSpriteData->tiles);
++    }
+     return sprite;
+ }
+ 

@@ -44,4 +44,4 @@
 +    (void)mode;
  }
  
- int Options_Frame(const Options *options)
+ enum OptionsFrame Options_Frame(const Options *options)

@@ -16,10 +16,10 @@ import kotlinx.serialization.json.jsonPrimitive
  * Reads Sinnoh out of the pokeplatinum decomp.
  *
  * It has nothing in common with the pret GBA layout beyond being a decomp. A map is a row of
- * `include/data/map_headers.h` naming four archives; its geometry is a *matrix* of fixed size land
- * data chunks that several map headers share; and every event coordinate is global to that matrix
- * rather than to the map. So there are no connections to stitch and no per map block data, and the
- * plane is emitted once per matrix with the maps pointing at it.
+ * `res/field/maps/<map>/header.json` naming four archives; its geometry is a *matrix* of fixed size
+ * land data chunks that several map headers share; and every event coordinate is global to that
+ * matrix rather than to the map. So there are no connections to stitch and no per map block data,
+ * and the plane is emitted once per matrix with the maps pointing at it.
  *
  * Nothing about the terrain layout is hardcoded. The offset, size, collision bit and behaviour mask
  * come out of the engine's own `include/constants/field/map.h`, and a rename stops the build rather
@@ -33,6 +33,15 @@ class PlatinumNdsParser(
   private val json = Json { ignoreUnknownKeys = true }
 
   private val fieldDir = File(rootDir, "res/field")
+
+  private val eventFiles = PlatinumEvents(rootDir)
+
+  // The matrices, by the archive name a header's group resolves to.
+  private val matrixGroups: Map<String, JsonObject> by lazy {
+    PlatinumHeaders.matrixGroups(rootDir).withIndex().associate { (index, group) ->
+      PlatinumHeaders.matrixName(index) to group
+    }
+  }
 
   // Encounter archives by id: several map headers share one, and the ones with no fixed tables
   // should say so once rather than once per header.
@@ -300,7 +309,7 @@ class PlatinumNdsParser(
   }
 
   private fun readTerrainChunks(offset: Int, size: Int): Map<String, ParsedTerrainChunk> {
-    val dir = File(fieldDir, "maps/data")
+    val dir = File(fieldDir, "mapmodels/data")
     val files = dir.listFiles { f: File -> f.name.matches(Regex("""map_data_\d+\.bin""")) }
     require(!files.isNullOrEmpty()) { "no land data under ${dir.path}" }
     return files
@@ -325,7 +334,7 @@ class PlatinumNdsParser(
       chunks: Map<String, ParsedTerrainChunk>,
       headerIds: Map<String, Int>,
   ): ParsedTerrainMatrix {
-    val obj = json.parseToJsonElement(File(fieldDir, "matrices/$name.json").readText()).jsonObject
+    val obj = matrixGroups[name] ?: error("$name is not a map group's matrix")
     val grid = obj.getValue("maps").jsonArray.map { it.jsonArray }
     val altitudes = obj["altitudes"]?.jsonArray?.map { it.jsonArray }
     val headers = obj["headers"]?.jsonArray?.map { it.jsonArray }
@@ -361,9 +370,7 @@ class PlatinumNdsParser(
 
   private fun readEvents(fields: Map<String, String>): JsonObject? {
     val archive = fields["eventsArchiveID"] ?: return null
-    val file = File(fieldDir, "events/$archive.json")
-    if (!file.exists()) return null
-    return json.parseToJsonElement(file.readText()).jsonObject
+    return eventFiles.read(archive)
   }
 
   /** What a map runs on arrival: the ON_TRANSITION script and the ON_FRAME table. */
@@ -375,15 +382,15 @@ class PlatinumNdsParser(
 
   /**
    * A map's arrival scripts, out of the archive its header names. There is no index to join
-   * through: the header carries the archive as the source file's own stem, so `initScriptsArchiveID
-   * = scripts_init_twinleaf_town_player_house_2f` is
-   * `res/field/scripts/scripts_init_twinleaf_town_player_house_2f.s`. Cached by archive because 113
-   * headers share the empty one.
+   * through: the archive is the map's own name, so `initScriptsArchiveID =
+   * scripts_init_twinleaf_town_player_house_2f` is
+   * `res/field/maps/twinleaf_town_player_house_2f/init.s`. Cached by archive because 113 headers
+   * share the empty one.
    */
   private fun readInitScripts(fields: Map<String, String>): InitScripts {
     val archive = fields["initScriptsArchiveID"] ?: return InitScripts.NONE
     return initScripts.getOrPut(archive) {
-      val file = File(fieldDir, "scripts/$archive.s")
+      val file = PlatinumHeaders.source(rootDir, archive)
       if (!file.exists()) return@getOrPut InitScripts.NONE
       val text = file.readText()
       val transition =
@@ -446,7 +453,7 @@ class PlatinumNdsParser(
   ): Map<Int, Pair<Int, Int>> {
     val archive = fields["scriptsArchiveID"] ?: return emptyMap()
     return staticSites.getOrPut(archive) {
-      val file = File(fieldDir, "scripts/$archive.s")
+      val file = PlatinumHeaders.source(rootDir, archive)
       if (!file.exists()) return@getOrPut emptyMap()
       val text = file.readText()
       if (!STATIC_BATTLE.containsMatchIn(text)) return@getOrPut emptyMap()
@@ -806,7 +813,7 @@ class PlatinumNdsParser(
   private fun readEncounterArchive(fields: Map<String, String>): JsonObject? {
     val archive = fields["wildEncountersArchiveID"] ?: return null
     return archives.getOrPut(archive) {
-      val file = File(fieldDir, "encounters/$archive.json")
+      val file = PlatinumHeaders.source(rootDir, archive)
       if (!file.exists()) return@getOrPut null
       val obj = json.parseToJsonElement(file.readText()).jsonObject
       if (obj.containsKey("land_encounters")) {
@@ -833,7 +840,7 @@ class PlatinumNdsParser(
       speciesIds: Map<String, Int>,
   ): ParsedDailyEncounters {
     fun archive(name: String): Pair<File, JsonObject> {
-      val file = File(fieldDir, "encounters/$name.json")
+      val file = PlatinumHeaders.source(rootDir, name)
       require(file.exists()) { "${file.path} is missing; the daily pairs come out of it" }
       return file to json.parseToJsonElement(file.readText()).jsonObject
     }

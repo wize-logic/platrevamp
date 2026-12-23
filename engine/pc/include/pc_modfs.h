@@ -75,7 +75,7 @@ int pc_modfs_extra_prop(int index);
  * filled; 0 if the compiled table should answer. Written by cook
  * as .cooked/generated/cooked_maps.txt. map_header.c copies these
  * fields onto a MapHeader so a content package can be addressed
- * without rebuilding generated/map_headers.h.
+ * without rebuilding constants/fieldmap.h.
  */
 struct pc_modfs_map_header {
     unsigned area;

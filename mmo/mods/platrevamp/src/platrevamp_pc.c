@@ -34,7 +34,7 @@
  * A RELEASE is never guessed from a disappearance — the first acting version
  * did that and let go of a Shinx its player still had. It is reported only on
  * the box screen's own word: the engine's release action ledgers the PID it
- * removes (platrevamp_pc_note_release, called from the box_app_manager patch),
+ * removes (platrevamp_pc_note_release, called from the application_manager patch),
  * and a lost monster whose PID is in that ledger is sent as a
  * PokemonReleasePacket. A monster lost with no entry there is still a belief
  * with nothing behind it: the pass says so, sends nothing, and puts the
@@ -132,7 +132,7 @@ static int s_granted_n;
 
 /* Releases the box screen itself performed, by PID: the positive signal that
  * a disappearance was chosen. Filled from the engine's release action (the
- * box_app_manager patch) the moment the removal happens, consulted when the
+ * application_manager patch) the moment the removal happens, consulted when the
  * reconcile finds a tracked monster gone, and cleared with the grants by the
  * seats that rebuild the table. */
 static u32 s_released_pid[PLATREVAMP_PARTY_MAX + 8];

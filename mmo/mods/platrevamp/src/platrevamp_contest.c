@@ -54,7 +54,7 @@
 
 #include "field/field_system.h"
 #include "chatot_cry.h"
-#include "contest.h"
+#include "contest/manager.h"
 #include "field_system.h"
 #include "field_task.h"
 #include "heap.h"
@@ -67,7 +67,7 @@
 #include "string_gf.h"
 #include "system_flags.h"
 #include "trainer_info.h"
-#include "unk_020298BC.h"
+#include "image_clips.h"
 #include "vars_flags.h"
 
 #include "pc_modfs.h"

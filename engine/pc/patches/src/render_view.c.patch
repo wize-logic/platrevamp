@@ -1,7 +1,6 @@
 --- a/src/render_view.c
 +++ b/src/render_view.c
-@@ -20,6 +20,10 @@
- 
+@@ -21,6 +21,10 @@
      if (renderer) {
          NNS_G2dAddRendererTargetSurface(renderer, surface);
      }

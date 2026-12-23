@@ -28,11 +28,11 @@ platinum decomp. Nothing has to be reversed and nothing has to be drawn.
 
 | | |
 |---|---|
-| Map headers | **593** rows of a plain C initializer, `include/data/map_headers.h`, each naming its matrix, events, scripts, encounters, text bank, music, weather and map type. (The enum has 596 entries; three are the `COUNT`, `INVALID` and `DYNAMIC` sentinels, not maps.) |
-| Geometry | **666** land-data chunks of **32x32** tiles, `res/field/maps/data/map_data_*.bin` |
+| Map headers | **593** rows, one a folder: `res/field/maps/<map>/`, each with a `header.json` naming its map group, text bank, music, weather and map type beside its own events, scripts and encounters; a map without a file of its own takes `everywhere`'s. (The enum has 596 entries; three are the `COUNT`, `INVALID` and `DYNAMIC` sentinels, not maps.) |
+| Geometry | **666** land-data chunks of **32x32** tiles, `res/field/mapmodels/data/map_data_*.bin` |
 | Collision | **2048** bytes per chunk at offset **16**, one `u16` a tile: collision at **bit 15**, tile behaviour in the low **0xFF**. **346819** walkable tiles, **335165** blocked, **94** distinct behaviours |
 | Events | **1213** warps, **3555** object events, **682** background events, **186** coordinate triggers, across 534 JSON files |
-| Encounters | **185** tables; **1124** script files |
+| Encounters | **160** tables; **1124** script files |
 
 The layout of a land-data chunk is not guessed at. `TERRAIN_ATTRIBUTES_OFFSET`,
 `TERRAIN_ATTRIBUTES_SIZE`, `TERRAIN_ATTRIBUTES_COLLISION_SHIFT` and

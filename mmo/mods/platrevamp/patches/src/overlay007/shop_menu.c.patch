@@ -36,7 +36,7 @@
 +
      if (shopMenu->martType == MART_TYPE_NORMAL) {
          Bag_TryAddItem(shopMenu->destInventory, shopMenu->itemId, shopMenu->itemAmount, HEAP_ID_FIELD2);
-         FieldSystem_SaveTVSegment_SinnohShoppingChampCorner(shopMenu->saveData, shopMenu->itemId, shopMenu->itemAmount);
+         TVSegment_Save_SinnohShoppingChampCorner(shopMenu->saveData, shopMenu->itemId, shopMenu->itemAmount);
 @@ -1324,6 +1345,13 @@
  
  static u32 Shop_GetItemPrice(ShopMenu *shopMenu, u16 itemId)

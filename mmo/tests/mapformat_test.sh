@@ -65,7 +65,7 @@ HG=${HG:-no-pokeheartgold-checkout}
 
 PL_SCRCMD="$PL/include/data/scripts/scrcmd.h"
 HG_SCRCMD="$HG/src/data/fieldmap/script_cmd_table.h"
-PL_HEADERS="$PL/include/data/map_headers.h"
+PL_HEADERS="$PL/generated/map_headers.txt"
 HG_HEADERS="$HG/src/data/map_headers.h"
 PL_ATTRS="$PL/include/constants/field/map.h"
 HG_ATTRS="$HG/include/terrain_attributes.h"
@@ -409,7 +409,7 @@ pairs = [("BgEvent", 20), ("ObjectEvent", 32), ("WarpEvent", 12),
 same = 0
 for name, want in pairs:
     a = fields(hg + "/include/map_events_internal.h", name)
-    b = fields(pl + "/include/map_header_data.h", name)
+    b = fields(pl + "/include/struct_defs/events.h", name)
     if a is None or b is None:
         continue
     wa = sum(W.get(t, 0) * n for t, n in a)
@@ -639,7 +639,7 @@ fi
 
 # --- map headers: the counts the table publishes ---
 if have "$PL_HEADERS" "$HG_HEADERS"; then
-    pl_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$PL_HEADERS")
+    pl_maps=$(grep -v -e '=' -e '^MAP_HEADER_COUNT$' "$PL_HEADERS" | grep -c '^MAP_HEADER_')
     hg_maps=$(grep -c '^ *\[MAP_[A-Z0-9_]*\] *= *{' "$HG_HEADERS")
     same "Platinum's map header count" "$pl_maps" "593"
     same "HeartGold's map header count" "$hg_maps" "540"
@@ -1177,19 +1177,19 @@ same "classes the table pairs or stands in for" \
 # 3000 and `_std_npc_trainer_2` 5000 there, SCRIPT_ID_OFFSET_SINGLE_BATTLES and
 # _DOUBLE_BATTLES here. A tree that moved one would silently send every ported
 # trainer to somebody else's fight.
-if ! have "$HG/include/constants/std_script.h" "$PL/include/script_manager.h"
+if ! have "$HG/include/constants/std_script.h" "$PL/include/constants/field/script_ranges.h"
 then
     echo "  SKIP (the two script-id bases; no $absent)"
 fi
 for pair in "SINGLE _std_npc_trainer SCRIPT_ID_OFFSET_SINGLE_BATTLES" \
             "DOUBLE _std_npc_trainer_2 SCRIPT_ID_OFFSET_DOUBLE_BATTLES"; do
-    have "$HG/include/constants/std_script.h" "$PL/include/script_manager.h" \
+    have "$HG/include/constants/std_script.h" "$PL/include/constants/field/script_ranges.h" \
         || continue
     set -- $pair
     hgv=$(sed -n "s/^#define $2  *\([0-9][0-9]*\).*/\1/p" \
           "$HG/include/constants/std_script.h" 2>/dev/null | head -1)
     plv=$(sed -n "s/^#define $3  *\([0-9][0-9]*\).*/\1/p" \
-          "$PL/include/script_manager.h" 2>/dev/null | head -1)
+          "$PL/include/constants/field/script_ranges.h" 2>/dev/null | head -1)
     ours=$(sed -n "s/^SCRIPT_ID_$1 = \([0-9]*\).*/\1/p" \
            "$ROOT/tools/porttrainers.py")
     same "the $1-battle script base heartgold says" "${hgv:-?}" "${ours:-?}"

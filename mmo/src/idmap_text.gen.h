@@ -370,7 +370,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
       123, /* unk_0353 */
        51, /* trade_room */
         1, /* dummy_0355 */
-       15, /* unk_0356 */
+       15, /* wifi_earth */
         4, /* egg_hatch */
        59, /* unk_0358 */
         1, /* unk_0359 */
@@ -699,7 +699,7 @@ static const u16 MMO_TEXT_BANK_SIZE[MMO_TEXT_BANK_COUNT] = {
        18, /* country_region_names_spain */
         7, /* country_region_names_finland */
        23, /* country_region_names_france */
-       13, /* country_region_names_england */
+       13, /* country_region_names_united_kingdom */
        36, /* country_region_names_india */
        21, /* country_region_names_italy */
        51, /* country_region_names_japan */

@@ -65,7 +65,7 @@ pool that actually binds.
 
 | pool | engine's number | where | what a crowd costs it |
 |---|---|---|---|
-| map object table | 64 | `MapObjectMan_New(fieldSystem, 64, 5)` — **two sites**, `src/field_map_change.c:343` and `:364`, a fresh map and a reloaded one | one slot per body, shared with the map's own NPCs — the busiest map authors **51** (`res/field/events/events_union_room.json`, of 534 event files) |
+| map object table | 64 | `MapObjectMan_New(fieldSystem, 64, 5)` — **two sites**, `src/field_map_change.c:345` and `:366`, a fresh map and a reloaded one | one slot per body, shared with the map's own NPCs — the busiest map authors **51** (`res/field/events/events_union_room.json`, of 534 event files) |
 | overworld animation managers | 80 | `int v0 = 80`, `src/overlay005/fieldmap.c:806`, passed to `FieldEffectManager_InitAnimManagerList` at `:812` | one per *animating* object, shared with field effects |
 | texture pool | 32 | `ov5_021ECC20(…, 32, preload + 3, …)`, `src/overlay005/fieldmap.c:844`; its id table is `int unk_60[32]` in `struct_ov5_021ED0A4.h`, cleared to a literal 32 in `ov5_021ED7D0` | one per distinct appearance: two trainer models if nobody picked a look, one more for each of the six looks on the map |
 | billboard queues | follow the object table | `ov5_021EDDAC`/`ov5_021EE320`, `src/overlay005/ov5_021ECE40.c` | 236 bytes of `HEAP_ID_FIELD1` per object-table slot |
@@ -504,7 +504,7 @@ cavern's own scripts stay refused (its on-frame table reaches
 ## 7c. A Super Contest needs no radio; a *link* contest does — **both built**
 
 The contest system is the opposite case, and pleasantly so. `Contest_Init` plus
-`FieldTask_InitRunContestTask` (`src/contest.c:147`) run the whole thing out of
+`FieldTask_InitRunContestTask` (`src/contest/manager.c:148`) run the whole thing out of
 overlays 17 and 22 — the visual round, the dance round, the acting round and the
 final scoring — and for an OFFICIAL or PRACTICE contest **no part of it touches
 the comm layer**: `Contest_StartCommSync` and `Contest_IsSyncState` both return
@@ -564,7 +564,7 @@ a live id being an assertion. It is one counted owner now
 manager before the heap goes, which the Underground never did.
 
 **The surface, measured 2026-08-26 rather than guessed from the mode name.**
-`src/unk_02095AF0.c:47` registers the contest's own sixteen-entry command table
+`src/contest/comm.c:49` registers the contest's own sixteen-entry command table
 through `CommCmd_Init`, based at command 22; fourteen are live (22–37, of which
 24 and 25 come from the round overlays, `ov17_0224F18C.c:146` and
 `ov17_0224CFB8.c:546`). The barriers are `CommTiming` sync numbers 0, 2, 3, 4,
@@ -626,7 +626,7 @@ One measured trap, since it cost a run: `NewContest` accepts only four
 competition types (`CONTEST_COMPETITION_LINK_OR_OFFICIAL` and the three
 `PRACTICE_` ones). The bare `_VISUAL` / `_DANCE` / `_ACTING` values are the
 running contest's own internal states; handing one to `Contest_Init` picks the
-other branch of the rival filter (`src/unk_02094EDC.c:412`), which then cannot
+other branch of the rival filter (`src/contest/logic.c:338`), which then cannot
 find four eligible rivals for the rank and asserts before a frame is drawn.
 
 ## 7d. The GTS is an HTTP client; the trade table is a radio screen — **measured and decided**

@@ -69,7 +69,7 @@
 #include "field_task.h"
 #include "font.h"
 #include "game_options.h"
-#include "generated/map_headers.h"
+#include "constants/fieldmap.h"
 #include "generated/pokemon_contest_ranks.h"
 #include "generated/pokemon_contest_types.h"
 #include "heap.h"
@@ -197,7 +197,7 @@ static const DebugGroup GROUPS[] = {
 /* What a contest may be started AS.
  *
  * Only four values ever reach `NewContest` in retail, and this list is those
- * four (res/field/scripts/scripts_contests.s, the receptionists). The whole
+ * four (res/field/scripts/contests.s, the receptionists). The whole
  * Super Contest is CONTEST_COMPETITION_LINK_OR_OFFICIAL -- the one value
  * FieldTask_InitRunContestTask routes to FieldTask_RunContest, which runs
  * visual, then dance, then acting, then the final scoring (contest.c:154).
@@ -208,7 +208,7 @@ static const DebugGroup GROUPS[] = {
  * The bare CONTEST_COMPETITION_ACTING / _DANCE / _VISUAL are deliberately NOT
  * offered. They are the running contest's own internal states, and handing
  * one to Contest_Init picks the wrong branch of the rival filter
- * (unk_02094EDC.c:412) -- it then cannot find four eligible rivals for the
+ * (contest/logic.c:338) -- it then cannot find four eligible rivals for the
  * rank and asserts before a single frame is drawn. Measured, not guessed.
  *
  * `rank` and `type` are fixed where the retail script fixes them: a practice

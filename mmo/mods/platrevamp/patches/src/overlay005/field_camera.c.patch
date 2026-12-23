@@ -44,7 +44,7 @@
 +    [PLATREVAMP_PORTED_CAMERA_FIRST + 16] = { 2731713, { 0xD602, 0x0000, 0x0000 }, CAMERA_PROJECTION_PERSPECTIVE, 0x05C1, 614400, 3686400 },
  };
  
- void FieldCamera_Create(const VecFx32 *_target, FieldSystem *fieldSystem, const enum CameraType configID, const BOOL withHistory)
+ void FieldCamera_Create(const VecFx32 *_target, FieldSystem *fieldSystem, enum CameraType configID, BOOL withHistory)
  {
      const VecFx32 *target = _target;
      const CameraSettings *config = &sCameraTypes[configID];

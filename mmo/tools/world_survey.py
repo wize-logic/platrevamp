@@ -75,15 +75,28 @@ def read_defines(path):
     return out
 
 
-def read_headers(path):
-    """The map-header table as {name: {field: value}}, from its own initializer."""
-    text = open(path, encoding="utf-8").read()
-    rows = re.findall(r"\[(MAP_HEADER_\w+)\]\s*=\s*\{(.*?)\n    \}", text, re.S)
-    if not rows:
-        raise Failure("%s parsed to no map headers — its shape has changed" % path)
-    return {
-        name: dict(re.findall(r"\.(\w+)\s*=\s*([\w\-]+)", body)) for name, body in rows
-    }
+def read_headers(engine):
+    """Every map header as {name: {field: value}}, from its folder's header.json.
+
+    A map with no file of its own takes `everywhere`'s, which is how the
+    decompilation's mapproc.c fills the table in.
+    """
+    root = os.path.join(engine, "res", "field", "maps")
+    out = {}
+    for line in open(os.path.join(engine, "generated", "map_headers.txt"), encoding="utf-8"):
+        name = line.strip()
+        if not name or "=" in name or name == "MAP_HEADER_COUNT":
+            continue
+        stem = name[len("MAP_HEADER_"):].lower()
+        path = os.path.join(root, stem, "header.json")
+        if not os.path.exists(path):
+            raise Failure("%s has no %s — the map folders have changed shape" % (name, path))
+        row = json.load(open(path, encoding="utf-8"))
+        own = os.path.exists(os.path.join(root, stem, "events.json"))
+        out[name] = {"mapGroup": row["mapGroup"], "events": stem if own else "everywhere"}
+    if not out:
+        raise Failure("%s lists no map headers" % engine)
+    return out
 
 
 def matrix_dims(matrix):
@@ -95,7 +108,11 @@ def matrix_dims(matrix):
 def survey_platinum(engine, problems):
     root = os.path.join(engine, "res", "field")
     defines = read_defines(os.path.join(engine, "include", "constants", "field", "map.h"))
-    headers = read_headers(os.path.join(engine, "include", "data", "map_headers.h"))
+    headers = read_headers(engine)
+    groups = json.load(open(os.path.join(root, "maps", "groups.json"), encoding="utf-8"))
+    by_group = {
+        group["id"]: ("map_matrix_%03d" % i, group) for i, group in enumerate(groups)
+    }
 
     terrain_off = defines["TERRAIN_ATTRIBUTES_OFFSET"]
     terrain_size = defines["TERRAIN_ATTRIBUTES_SIZE"]
@@ -108,9 +125,9 @@ def survey_platinum(engine, problems):
         )
 
     # --- land data: the collision and behaviour planes, and what else is in there.
-    chunks = sorted(glob.glob(os.path.join(root, "maps", "data", "map_data_*.bin")))
+    chunks = sorted(glob.glob(os.path.join(root, "mapmodels", "data", "map_data_*.bin")))
     if not chunks:
-        raise Failure("no land data under %s/maps/data" % root)
+        raise Failure("no land data under %s/mapmodels/data" % root)
     totals = dict.fromkeys(LAND_FIELDS, 0)
     models = 0
     blocked = walkable = 0
@@ -161,17 +178,16 @@ def survey_platinum(engine, problems):
     matrices = {}
     shared = {}
     for name, fields in headers.items():
-        ev = os.path.join(root, "events", "%s.json" % fields.get("eventsArchiveID", ""))
-        mx = os.path.join(root, "matrices", "%s.json" % fields.get("mapMatrixID", ""))
+        ev = os.path.join(root, "maps", fields["events"], "events.json")
         if not os.path.exists(ev):
             problems.append("%s names an events archive that is not on disk" % name)
             continue
-        if not os.path.exists(mx):
-            problems.append("%s names a map matrix that is not on disk" % name)
+        if fields["mapGroup"] not in by_group:
+            problems.append("%s names a map group that groups.json does not hold" % name)
             continue
         events[name] = json.load(open(ev, encoding="utf-8"))
-        matrices[name] = json.load(open(mx, encoding="utf-8"))
-        shared.setdefault(fields["mapMatrixID"], []).append(name)
+        matrix, matrices[name] = by_group[fields["mapGroup"]]
+        shared.setdefault(matrix, []).append(name)
 
     # --- warps resolve by (destination header, index into its warp list), which is
     # the same shape the GBA reader already resolves, so no new model is needed.
@@ -184,12 +200,12 @@ def survey_platinum(engine, problems):
                 dynamic += 1
             elif dest not in events:
                 problems.append("%s warps to %s, which has no events archive" % (name, dest))
-            elif warp["dest_warp_id"] < len(events[dest].get("warp_events", [])):
+            elif any(w["id"] == warp["dest_warp_id"] for w in events[dest].get("warp_events", [])):
                 resolved += 1
             else:
                 problems.append(
-                    "%s warps to %s slot %d, past its %d warps"
-                    % (name, dest, warp["dest_warp_id"], len(events[dest].get("warp_events", [])))
+                    "%s warps to %s of %s, which has no such warp"
+                    % (name, warp["dest_warp_id"], dest)
                 )
 
     # --- and every event's coordinates are in its MATRIX, not in a per-map grid.
@@ -222,8 +238,14 @@ def survey_platinum(engine, problems):
         "walkable": walkable,
         "behaviours": len(behaviours),
         "matrices": len(shared),
-        "encounters": len(glob.glob(os.path.join(root, "encounters", "*.json"))),
-        "scripts": len(glob.glob(os.path.join(root, "scripts", "*.s"))),
+        "encounters": len(
+            glob.glob(os.path.join(root, "maps", "*", "encounters.json"))
+            + glob.glob(os.path.join(root, "maps", "encounters_*.json"))
+        ),
+        "scripts": len(
+            glob.glob(os.path.join(root, "scripts", "*.s"))
+            + glob.glob(os.path.join(root, "maps", "*", "*.s"))
+        ),
         "warps": warps,
         "resolved": resolved,
         "dynamic": dynamic,

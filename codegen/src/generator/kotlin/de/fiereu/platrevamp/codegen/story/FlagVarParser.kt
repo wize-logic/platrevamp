@@ -52,7 +52,7 @@ object FlagVarParser {
    * still needed to give the entry after it its value, so nothing is dropped before the count is
    * done.
    */
-  private fun ndsConstants(decompDir: File): List<StoryConstant> {
+  fun ndsConstants(decompDir: File): List<StoryConstant> {
     val file = File(decompDir, NDS_VARS_FLAGS)
     require(file.exists()) { "Missing ${file.path}" }
     val byName = mutableMapOf<String, Int>()
@@ -372,5 +372,5 @@ object FlagVarParser {
   private val SCRIPT_EXTENSIONS = setOf("inc", "s")
 
   private const val NDS_VARS_FLAGS = "generated/vars_flags.txt"
-  private const val NDS_NEW_GAME = "res/field/scripts/scripts_init_new_game.s"
+  private const val NDS_NEW_GAME = "res/field/scripts/init_new_game.s"
 }

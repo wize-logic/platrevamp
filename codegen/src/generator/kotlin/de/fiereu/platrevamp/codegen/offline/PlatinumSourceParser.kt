@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.codegen.offline
 
 import de.fiereu.platrevamp.codegen.generatedEnumTable
+import de.fiereu.platrevamp.codegen.maps.PlatinumHeaders
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -32,12 +33,7 @@ class PlatinumSourceParser(private val rootDir: File) {
 
   private val json = Json { ignoreUnknownKeys = true }
   private val speciesIds = generatedEnumTable(File(rootDir, "generated/species.txt"))
-  private val scripts =
-      File(rootDir, "res/field/scripts")
-          .listFiles { file -> file.name.endsWith(".s") }
-          .orEmpty()
-          .sortedBy { it.name }
-          .map { it.readText() }
+  private val scripts = PlatinumHeaders.scriptFiles(rootDir).map { it.readText() }
 
   /** Species named by a table, before evolution and breeding are followed. */
   fun directSpecies(): Set<Int> =
@@ -132,10 +128,10 @@ class PlatinumSourceParser(private val rootDir: File) {
 
   /** Everything the wild encounter archives can roll, minus the five dual-slot lists. */
   private fun encounterSpecies(): Set<Int> {
-    val dir = File(rootDir, "res/field/encounters")
-    require(dir.isDirectory) { "Missing encounter archives at ${dir.path}" }
+    val files = PlatinumHeaders.encounterFiles(rootDir)
+    require(files.isNotEmpty()) { "Missing encounter archives under ${rootDir.path}" }
     val found = mutableSetOf<Int>()
-    for (file in dir.listFiles { f -> f.name.endsWith(".json") }.orEmpty()) {
+    for (file in files) {
       val obj = json.parseToJsonElement(file.readText()).jsonObject
       for ((key, value) in obj) {
         if (key in DUAL_SLOT_LISTS || value !is JsonArray) continue
@@ -146,12 +142,12 @@ class PlatinumSourceParser(private val rootDir: File) {
                 else -> entry.jsonPrimitive.content
               }
           if (name != null && name.startsWith("SPECIES_") && name != "SPECIES_NONE") {
-            found += speciesId(name, file.name)
+            found += speciesId(name, file.path)
           }
         }
       }
     }
-    require(found.isNotEmpty()) { "No encounter species in ${dir.path}; its shape changed" }
+    require(found.isNotEmpty()) { "No encounter species under ${rootDir.path}; its shape changed" }
     return found
   }
 
@@ -170,7 +166,7 @@ class PlatinumSourceParser(private val rootDir: File) {
                       .getValue("species")
                       .jsonPrimitive
                       .content
-              speciesId(name, file.name)
+              speciesId(name, file.path)
             }
             .toSet()
     require(found.isNotEmpty()) { "No in-game trades in ${dir.path}; its shape changed" }

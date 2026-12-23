@@ -132,7 +132,7 @@ class FlagVarParserTest :
         val decomp = kotlin.io.path.createTempDirectory("story-nds-new-game").toFile()
         decomp.resolve("res/field/scripts").mkdirs()
         decomp
-            .resolve("res/field/scripts/scripts_init_new_game.s")
+            .resolve("res/field/scripts/init_new_game.s")
             .writeText(
                 """
             InitNewGame:

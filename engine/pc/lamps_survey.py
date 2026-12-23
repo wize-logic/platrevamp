@@ -9,7 +9,7 @@ and looks.
 
   catalog   every material name in every map chunk and prop model, with the
             chunks that carry it and the map headers and matrix cells that
-            place those chunks (res/field/matrices, include/data/map_headers.h)
+            place those chunks (res/field/maps: groups.json, <map>/header.json)
   stations  one lab recipe per outdoor header the catalog names, at a cell
             holding a candidate material, so the headless port can be stood
             there (pc/tests/pc_lab.py)
@@ -53,32 +53,26 @@ def model_names(path):
 
 
 def headers_table():
-    """header name -> (index, matrix id, mapType, name) from include/data/map_headers.h."""
-    src = open(os.path.join(ROOT, "include", "data", "map_headers.h")).read()
+    """header name -> (index, matrix id, mapType, name) from each map's header.json."""
+    maps = os.path.join(ROOT, "res", "field", "maps")
+    group = {g["id"]: i for i, g in enumerate(matrices())}
     out = {}
-    order = []
-    for m in re.finditer(r"\[(MAP_HEADER_\w+)\] = \{(.*?)\}", src, re.S):
-        name, body = m.group(1), m.group(2)
-        mat = re.search(r"\.mapMatrixID = map_matrix_(\d+)", body)
-        typ = re.search(r"\.mapType = (\w+)", body)
-        out[name] = {"index": len(order), "matrix": int(mat.group(1)) if mat else -1,
-                     "type": typ.group(1) if typ else "?"}
-        order.append(name)
+    for line in open(os.path.join(ROOT, "generated", "map_headers.txt")):
+        name = line.strip()
+        if not name or "=" in name or name == "MAP_HEADER_COUNT":
+            continue
+        row = json.load(open(os.path.join(maps, name[len("MAP_HEADER_"):].lower(), "header.json")))
+        out[name] = {"index": len(out), "matrix": group.get(row["mapGroup"], -1),
+                     "type": row["mapType"]}
     return out
 
 
 def matrices():
-    d = os.path.join(ROOT, "res", "field", "matrices")
-    order = [l.strip() for l in open(os.path.join(d, "map_matrices.order")) if l.strip()]
-    out = []
-    for i, name in enumerate(order):
-        m = json.load(open(os.path.join(d, name + ".json")))
-        out.append(m)
-    return out
+    return json.load(open(os.path.join(ROOT, "res", "field", "maps", "groups.json")))
 
 
 def cmd_catalog(args):
-    chunks_dir = os.path.join(ROOT, "res", "field", "maps", "data")
+    chunks_dir = os.path.join(ROOT, "res", "field", "mapmodels", "data")
     props_dir = os.path.join(ROOT, "res", "field", "props", "models")
     chunk_names = {}
     for f in sorted(os.listdir(chunks_dir)):

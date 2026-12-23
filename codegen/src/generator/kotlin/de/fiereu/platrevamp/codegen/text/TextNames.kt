@@ -27,6 +27,10 @@ object TextNames {
           label.startsWith("${bare}_") -> label.removePrefix("${bare}_")
           else -> label
         }
-    return RenderUtil.identifier(stripped.ifEmpty { label })
+    // The decomp has let a space into a label (`Yorkshire and_the_Humber`), and a label is a name
+    // in Kotlin before it is anything else.
+    return RenderUtil.identifier(stripped.ifEmpty { label }.replace(NOT_A_NAME, "_"))
   }
+
+  private val NOT_A_NAME = Regex("""\W""")
 }

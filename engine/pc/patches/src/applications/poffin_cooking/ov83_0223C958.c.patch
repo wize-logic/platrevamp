@@ -1,6 +1,6 @@
---- a/src/overlay083/ov83_0223C958.c
-+++ b/src/overlay083/ov83_0223C958.c
-@@ -257,6 +257,20 @@
+--- a/src/applications/poffin_cooking/ov83_0223C958.c
++++ b/src/applications/poffin_cooking/ov83_0223C958.c
+@@ -259,6 +259,20 @@
      Bg_FreeTilemapBuffer(*param0, 2);
      Bg_FreeTilemapBuffer(*param0, 1);
      Heap_Free(*param0);
@@ -20,4 +20,4 @@
 +    *param0 = NULL;
  }
  
- static void ov83_0223CCF8(UnkStruct_ov83_0223B784 *param0)
+ static void ov83_0223CCF8(PoffinCookingApp *app)

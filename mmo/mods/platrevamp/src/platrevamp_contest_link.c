@@ -7,13 +7,13 @@
  * 22 without a wire. `CONTEST_MODE_LINK` is the one mode that wants a group,
  * and this is the group: two to four players, with this server between them.
  *
- * WHAT THE MODE ACTUALLY WANTS, MEASURED RATHER THAN GUESSED. `unk_02095AF0.c`
+ * WHAT THE MODE ACTUALLY WANTS, MEASURED RATHER THAN GUESSED. `contest/comm.c`
  * registers the contest's own sixteen-entry command table through
  * `CommCmd_Init`, based at command 22; fourteen are live, and the round
  * overlays add two of those themselves. The barriers are `CommTiming` sync
  * numbers 0, 2, 3, 4, 5-18 (the comm task) and 19-26 (the lobby's own
- * bytecode). One command is capped at 1024 bytes -- `sub_02095B04` asserts it
- * and reassembles into `Contest.unk_969[4][1024]` -- and the widest real one is
+ * bytecode). One command is capped at 1024 bytes -- `Contest_GetCommRecvBuffer` asserts it
+ * and reassembles into `Contest.commRecvBuffers[4][1024]` -- and the widest real one is
  * the recorded Chatot cry at 1,005. Nothing above that pipe changes here.
  *
  * THE SAME SHAPE AS THE UNDERGROUND AND THE TRADE TABLE, WITH ONE DIFFERENCE.
@@ -28,14 +28,14 @@
  * AND FOR ONCE THE HANDLERS SAY SO OUTRIGHT. On a DS a system receives its own
  * broadcast, and the contest's fourteen handlers are written around that in two
  * ways that cannot be worked around from outside them. Every one of them
- * increments `Contest.unk_568`, and the comm task's own state machine steps only
- * when `unk_568 >= connectionCount` (contest.c, states 3, 7, 11, 15 and 19) --
+ * increments `Contest.numMessagesReceived`, and the comm task's own state machine steps only
+ * when `numMessagesReceived >= connectionCount` (contest/manager.c, states 3, 7, 11, 15 and 19) --
  * so a client that never hears itself counts one short for ever. And four of
  * them fill a per-seat slot indexed by the NET ID rather than by anything in the
- * payload -- `ov6_022489E4` (the seed and leader exchange, which then reads all
+ * payload -- `Contest_RecvHostElectionData` (the seed and leader exchange, which then reads all
  * `connectionCount` entries to pick the leader), `ov17_02252CEC`, `sub_02095C98`
  * -- and nothing anywhere fills this client's own. The engine does not
- * pre-fill: `ov6_02248A64`, `ov6_02248AF0` and `sub_02095B5C` send and do
+ * pre-fill: `Contest_SendHostElectionData`, `Contest_SendMon` and `Contest_SendPhoto` send and do
  * nothing else.
  *
  * This was measured rather than reasoned about, twice on 2026-09-10: with the
@@ -75,7 +75,7 @@
 #include <string.h>
 
 #include "constants/heap.h"
-#include "contest.h"
+#include "contest/manager.h"
 #include "field/field_system.h"
 #include "field_script_context.h"
 #include "field_system.h"
@@ -139,14 +139,14 @@ static int s_asked;                 /* the queue request is out, seat not yet in
  * rather than be dropped -- and the seat is what every client acts on at the
  * same moment, so that window is a race between machines rather than a
  * theoretical one. There is no way to ask the engine whether the table is up,
- * but there is a sound local answer: `sub_02095AF0` registers it inside
+ * but there is a sound local answer: `Contest_InitCommCommands` registers it inside
  * `Contest_SetUpLinkContest`, before the comm task that does any sending or any
  * barrier. So the first time this client sends or announces a barrier, the
  * table is up. Until then a delivery waits in the queue. */
 static int s_table_up;
 
 /* A seat entering a round says so as barrier CONTEST_ROUND_SYNC plus the round's
- * number, which is the engine's own Contest.unk_154 plus one. The engine's
+ * number, which is the engine's own Contest.activeAppID plus one. The engine's
  * barriers stop at 26. */
 #define CONTEST_ROUND_SYNC 32
 
@@ -506,7 +506,7 @@ void platrevamp_contest_link_close(void)
  * session.
  *
  * A contestant index is a seat: Contest_SetUpLinkContest sets
- * playerContestantID to the net id, so unk_118 is in seat order. */
+ * playerContestantID to the net id, so results is in seat order. */
 void platrevamp_contest_link_ended(void *contestVoid)
 {
     const Contest *contest = contestVoid;
@@ -522,7 +522,7 @@ void platrevamp_contest_link_ended(void *contestVoid)
         return;
     }
     for (i = 0; i < s_humans && i < MMO_CONTEST_SEATS; i++)
-        placement[i] = contest->unk_00.unk_118[i].contestPlacement;
+        placement[i] = contest->data.results[i].contestPlacement;
     if (s_humans >= 2) {
         printf("platrevamp: link contest ended — this seat placed %d\n",
                placement[s_seat] + 1);
@@ -549,7 +549,7 @@ static void contest_queue(int from, const u8 *frame, int len)
 void platrevamp_contest_round(const void *contestVoid, const u8 *mailbox)
 {
     const Contest *contest = contestVoid;
-    int round = contest->unk_154 + 1;
+    int round = contest->activeAppID + 1;
     u8 tag = (u8)(CONTEST_ROUND_SYNC + round);
 
     if (!s_pipe || !contest->isLinkContest)
@@ -625,7 +625,7 @@ void platrevamp_contest_link_pump(void)
     contest = platrevamp_comm_cmd_param();
     gate.round = s_round;
     gate.mailbox = s_mailbox;
-    gate.count = contest != NULL ? &contest->unk_568 : NULL;
+    gate.count = contest != NULL ? &contest->numMessagesReceived : NULL;
 
     /* One frame's delivery. What a handler sends waits for the next frame, which
      * is where the DS would have put it. */

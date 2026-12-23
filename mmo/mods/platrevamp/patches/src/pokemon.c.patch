@@ -190,7 +190,7 @@
 +    NARC_ReadWholeMemberByIndexPair(monLevelUpMoves, NARC_INDEX_POKETOOL__PERSONAL__WOTBL, platrevamp_species_member_index(monSpecies));
  }
  
- void PlayCryWithParams(ChatotCry *chatotCry, enum PokemonCryMod cryMod, u16 species, int form, int pan, int volume, int forceDefaultChatot, enum HeapID heapID)
+ void PlayCryWithParams(ChatotCry *chatotCry, enum PokemonCryMod cryMod, u16 species, int form, int pan, int volume, BOOL forceDefaultChatot, enum HeapID heapID)
 @@ -4800,18 +4919,18 @@
  
  static void SpeciesData_LoadSpecies(int monSpecies, SpeciesData *speciesData)

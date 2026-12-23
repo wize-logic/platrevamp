@@ -1,8 +1,8 @@
---- a/src/applications/pc_boxes/box_app_manager.c
-+++ b/src/applications/pc_boxes/box_app_manager.c
-@@ -2234,6 +2234,14 @@
+--- a/src/applications/pc_boxes/application_manager.c
++++ b/src/applications/pc_boxes/application_manager.c
+@@ -2046,6 +2046,14 @@
      case RELEASE_MON_TRY_RELEASE:
-         if (BoxGraphics_CheckAllTasksDone(boxAppMan->unk_114)) {
+         if (BoxGraphics_CheckAllTasksDone(boxAppMan->boxGraphics)) {
              if (BoxAppMan_CanReleaseMon(boxAppMan)) {
 +                /* The session's containers are displays of a server's, so a
 +                 * release only the screen performed is a monster the next

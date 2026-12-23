@@ -809,7 +809,7 @@ and HeartGold's decomp leaves them as integers. That is the shape of the script
 problem, so it was measured rather than assumed.
 
 The test is that a movement type PREDICTS a facing. Counting every object event
-in both games — 3,555 in Sinnoh's `res/field/events/*.json`, 2,667 in Johto's
+in both games — 3,555 in Sinnoh's `res/field/maps/*/events.json`, 2,667 in Johto's
 `files/fielddata/eventdata/zone_event/*.json`:
 
 | value | Platinum's name for it | Johto's facings |
@@ -1275,7 +1275,7 @@ reports the outcome and the prize over the local-play block, which is a path
 with no trainer id in it at all.
 
 What that leaves is data and an address. This game's own `Battles_Trainer`
-(`res/field/scripts/scripts_battles.s`) does the whole encounter off the script
+(`res/field/scripts/battles.s`) does the whole encounter off the script
 id — the approach, the intro line, the battle, the defeated flag, the line
 afterwards, the rematch — so `TrainerBattle` never needs a pairing in
 `mmo/data/SCRCMD` for an ordinary route trainer. `tools/porttrainers.py` appends the

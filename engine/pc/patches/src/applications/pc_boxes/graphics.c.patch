@@ -1,0 +1,53 @@
+--- a/src/applications/pc_boxes/graphics.c
++++ b/src/applications/pc_boxes/graphics.c
+@@ -1776,7 +1776,9 @@
+     return boxGraphics->boxAppMan;
+ }
+ 
+-static u32 sDeferredFreeCount = 0;
++/* pc port: renamed. cutscenes/trade_sequence/main.c has a static of this name in
++ * another overlay, and pc/gen_overlay_statics.py resets an overlay's by name. */
++static u32 sBoxDeferredFreeCount = 0;
+ 
+ static struct {
+     BoxGraphicsDeferredFreeCallback callback;
+@@ -1786,13 +1788,13 @@
+ 
+ static void BoxGraphics_ResetDeferredFrees(void)
+ {
+-    sDeferredFreeCount = 0;
++    sBoxDeferredFreeCount = 0;
+ }
+ 
+ static void BoxGraphics_ProcessDeferredFrees(void)
+ {
+-    if (sDeferredFreeCount) {
+-        for (u32 i = 0; i < sDeferredFreeCount; i++) {
++    if (sBoxDeferredFreeCount) {
++        for (u32 i = 0; i < sBoxDeferredFreeCount; i++) {
+             Heap_Free(sDeferredFrees[i].heapPtr);
+ 
+             if (sDeferredFrees[i].callback) {
+@@ -1800,16 +1802,16 @@
+             }
+         }
+ 
+-        sDeferredFreeCount = 0;
++        sBoxDeferredFreeCount = 0;
+     }
+ }
+ 
+ void BoxGraphics_DeferFree(void *heapPtr, BoxGraphicsDeferredFreeCallback callback, void *callbackParam)
+ {
+-    GF_ASSERT(sDeferredFreeCount < 32);
++    GF_ASSERT(sBoxDeferredFreeCount < 32);
+ 
+-    sDeferredFrees[sDeferredFreeCount].heapPtr = heapPtr;
+-    sDeferredFrees[sDeferredFreeCount].callback = callback;
+-    sDeferredFrees[sDeferredFreeCount].callbackParam = callbackParam;
+-    sDeferredFreeCount++;
++    sDeferredFrees[sBoxDeferredFreeCount].heapPtr = heapPtr;
++    sDeferredFrees[sBoxDeferredFreeCount].callback = callback;
++    sDeferredFrees[sBoxDeferredFreeCount].callbackParam = callbackParam;
++    sBoxDeferredFreeCount++;
+ }

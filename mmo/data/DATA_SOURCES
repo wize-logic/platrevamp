@@ -28,6 +28,16 @@
 # operands; the cooked hgss package (7,070 files) and the codegen maps and
 # trainer sources were byte-identical across the move.
 #
+# Measured 2026-12-23 on two moves at once: decomp/pokeplatinum from c248fb3f8
+# to 35ab7ed26 and decomp/pokeheartgold from 8cbb4a19 to 6d294730 (Linux, this
+# tree). Platinum now keeps a folder per map (res/field/maps/<map>/) and names
+# in its events what used to be numbers, which codegen's PlatinumHeaders and
+# PlatinumEvents turn back by mapproc.c's rules: every generated file came out
+# byte-identical except 26 text banks, where only names moved and no id did.
+# HeartGold's two show/hide commands were named the wrong way round at 8cbb4a19;
+# SCRCMD paired 374 with HideObject and 375 with ShowObject because of it, and
+# has them the right way round now. The other mmo/data tables are unchanged.
+#
 # tools/data_surface.sh still runs, and there are two things it guards:
 #
 #   * when the engine tree and the codegen tree are two checkouts -- a machine

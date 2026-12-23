@@ -5,10 +5,9 @@ import io.kotest.matchers.shouldBe
 
 /**
  * What a Sinnoh map runs when a player arrives on it lives in a second archive the header names,
- * `res/field/scripts/scripts_init_*.s`, and the generator used to emit "" and no frame table for
- * all 593 of them. There is no index to join the two through: the header carries the archive as the
- * source file's own stem, which is why these claims are about particular maps rather than about a
- * count.
+ * `res/field/maps/<map>/init.s`, and the generator used to emit "" and no frame table for all 593
+ * of them. There is no index to join the two through: the header carries the archive as the source
+ * file's own stem, which is why these claims are about particular maps rather than about a count.
  */
 class SinnohMapEntryScriptTest :
     FunSpec({

@@ -9,7 +9,7 @@
 #include "constants/field/dynamic_map_features.h"
 #include "field/field_system.h"
 #include "field_system.h"
-#include "generated/map_headers.h"
+#include "constants/fieldmap.h"
 #include "persisted_map_features_init.h"
 #include "platform_lift.h"
 
