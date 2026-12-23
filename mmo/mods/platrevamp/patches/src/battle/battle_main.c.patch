@@ -1,6 +1,30 @@
 --- a/src/battle/battle_main.c
 +++ b/src/battle/battle_main.c
-@@ -187,10 +187,21 @@
+@@ -31,6 +31,7 @@
+ #include "battle/stop_recording_task_data.h"
+ #include "battle/terrain.h"
+ #include "battle_anim/battle_anim_system.h"
++#include "battle_anim/ov12_02235E94.h"
+ #include "overlay010/ov10_0221F800.h"
+ #include "overlay011/particle_helper.h"
+ 
+@@ -179,6 +180,15 @@
+     BATTLE_STATE_FINISH,
+ };
+ 
++/* platrevamp: `opened` is the last thing the opening does, baking the backdrop. */
++static BOOL BattleMain_LinkMayClose(ApplicationManager *appMan)
++{
++    extern int platrevamp_link_battle_may_close(int opened);
++    BattleSystem *battleSys = ApplicationManager_Data(appMan);
++
++    return platrevamp_link_battle_may_close(battleSys->bgTileSnapshot != NULL);
++}
++
+ BOOL Battle_Main(ApplicationManager *appMan, int *state)
+ {
+     FieldBattleDTO *dto = ApplicationManager_Args(appMan);
+@@ -187,10 +197,21 @@
      case BATTLE_STATE_CREATE_HEAP:
          Heap_Create(HEAP_ID_APPLICATION, HEAP_ID_BATTLE, 0xB0000);
  
@@ -26,7 +50,20 @@
          }
          break;
      case BATTLE_STATE_INIT_LINK_COMM:
-@@ -585,9 +596,25 @@
+@@ -248,7 +269,11 @@
+         *state = BATTLE_STATE_MAIN;
+         break;
+     case BATTLE_STATE_MAIN:
+-        if (BattleMain_ExecuteBattlerCommands(appMan) == TRUE) {
++        /* platrevamp: a link battle can be told to end from outside -- the
++         * opponent left -- with a menu open or an animation under way, and is
++         * taken down only once nothing is drawing into it any more
++         * (mods/platrevamp/src/platrevamp_link.c). */
++        if (BattleMain_ExecuteBattlerCommands(appMan) == TRUE && BattleMain_LinkMayClose(appMan)) {
+             BattleMain_CopyBattleSysToDTOAndFree(appMan);
+             *state = BATTLE_STATE_HANDLE_BATTLE_RESULT;
+         }
+@@ -585,9 +610,25 @@
  
      battleSys->monSpriteMan = PokemonSpriteManager_New(HEAP_ID_BATTLE);
      PokemonSpriteManager_SetPlttBaseAddrAndSize(battleSys->monSpriteMan, 0, PALETTE_SIZE_BYTES * 6);
@@ -52,7 +89,34 @@
  
      battleSys->battleAnimSys = BattleAnimSystem_New(HEAP_ID_BATTLE);
  
-@@ -767,6 +794,13 @@
+@@ -747,6 +788,14 @@
+     BattleContext_Free(battleSys->battleCtx);
+ 
+     for (battlerId = 0; battlerId < battleSys->maxBattlers; battlerId++) {
++        /* platrevamp: the ball a trainer is about to throw is made with the
++         * trainer and freed once thrown. An opening cut short leaves it, with
++         * sprites and a task of its own. */
++        if (battleSys->battlers[battlerId]->ballRotation != NULL) {
++            ov12_0223783C(battleSys->battlers[battlerId]->ballRotation);
++            battleSys->battlers[battlerId]->ballRotation = NULL;
++        }
++
+         BattlerData_Delete(battleSys, battleSys->battlers[battlerId], battleSys->renderMode);
+     }
+ 
+@@ -761,12 +810,23 @@
+     RenderControlFlags_SetSpeedUpOnTouch(FALSE);
+     Windows_Delete(battleSys->windows, 3);
+     Heap_Free(battleSys->bgConfig);
+-    Heap_Free(battleSys->bgTileSnapshot);
+-    Heap_Free(battleSys->bgPaletteSnapshot);
++    /* platrevamp: taken at the end of the opening, so a fight that ended inside
++     * it has neither. */
++    if (battleSys->bgTileSnapshot != NULL) {
++        Heap_Free(battleSys->bgTileSnapshot);
++        Heap_Free(battleSys->bgPaletteSnapshot);
++    }
+     FontSpecialChars_Free(battleSys->specialCharsHP);
      Font_Free(FONT_SUBSCREEN);
      SysTask_Done(battleSys->taskDrawSprites);
      SysTask_Done(battleSys->taskUpdateRedHPSound);
@@ -66,7 +130,7 @@
      DisableTouchPad();
  
      FreeG3DPipelineBuffers(battleSys->pipelineBuffers);
-@@ -1515,7 +1549,15 @@
+@@ -1515,7 +1575,15 @@
              ParticleHelper_DrawParticleSystems();
          }
  
@@ -83,7 +147,7 @@
          SpriteSystem_DrawSprites(battleSys->spriteMan);
          SpriteSystem_UpdateTransfer();
          G3_RequestSwapBuffers(GX_SORTMODE_MANUAL, GX_BUFFERMODE_Z);
-@@ -1531,17 +1573,15 @@
+@@ -1531,17 +1599,15 @@
      int maxBattlers = BattleSystem_GetMaxBattlers(battleSys);
      int flags = 0;
      int redHPSoundFlag = BattleSystem_GetRedHPSoundFlag(battleSys);
@@ -108,7 +172,7 @@
          return;
      }
  
-@@ -1560,6 +1600,19 @@
+@@ -1560,6 +1626,19 @@
          }
      }
  

@@ -74,6 +74,7 @@ SUITE = [
     ("play",               ["{root}/tests/play_test.sh", "{root}", "{build}"]),
     ("offline",            ["{root}/tests/offline_test.sh", "{root}", "{build}", "{engine}"]),
     ("contest",            ["{root}/tests/contest_test.sh", "{root}", "{build}"]),
+    ("duel_leave",         ["{root}/tests/duel_leave_test.sh", "{root}", "{build}", "{engine}"]),
     ("playthrough",        ["{root}/tests/playthrough_test.sh", "{root}", "{build}"]),
     ("datacheck",          ["{root}/tests/datacheck_test.sh", "{root}", "{engine}"]),
     ("tablediff",          ["{root}/tests/tablediff_test.sh", "{root}", "{engine}"]),
@@ -106,10 +107,11 @@ SUITE = [
     ("arm",                ["{root}/tests/arm_test.sh", "{root}", "{engine}"]),
 ]
 
-# Run alone, never beside another test. The four log in with the shared dev
+# Run alone, never beside another test. The five log in with the shared dev
 # accounts (one session per account) or drive the live servers; the timing
 # tests measure wall-clock pacing and would measure their neighbours instead.
-SERIAL = {"play", "offline", "contest", "playthrough", "pace", "crowd_perf"}
+SERIAL = {"play", "offline", "contest", "duel_leave", "playthrough", "pace",
+          "crowd_perf"}
 
 # Traced once, then watched by folder. A compile probes every -I directory for
 # every #include, so modwarn's 79 compiles make 1.6 million failed opens and run

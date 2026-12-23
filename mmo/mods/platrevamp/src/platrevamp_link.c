@@ -99,10 +99,21 @@ extern void platrevamp_link_battle_deliver(void *battleSys, const void *data, in
  * scene waiting for messages that are not coming. */
 extern void platrevamp_link_battle_abort(void *battleSys);
 
+/* platrevamp_battle.c: how much of what the scene was told to draw is still
+ * being drawn. */
+extern void platrevamp_battle_scene_begin(void);
+extern int platrevamp_battle_scene_busy(void);
+
 /* One queued blob. The width is the engine's own ceiling: a BattleMessageInfo
  * (4 bytes) plus a body whose size rides in a u8. */
 #define LINK_MSG_MAX  (4 + 255)
 #define LINK_QUEUE    32
+
+/* Frames the scene has to have been still for before a fight cut short is taken
+ * down. The first command reports itself finished while the flash it starts is
+ * still running, and the panel slides and palette fades report to nobody; the
+ * flash is the longest of them at a little over a second. */
+#define LINK_SETTLE_FRAMES 120
 
 static struct {
     int len;
@@ -130,6 +141,7 @@ static int s_sync_mine = -1;
 static int s_sync_peer = -1;
 static int s_sync_state = -1;
 static int s_peer_gone;
+static int s_still;         /* frames the scene has been still since */
 
 /* ------------------------------------------------------------------ *
  * What the engine asks
@@ -156,6 +168,43 @@ int platrevamp_link_battle_connected(void)
 void platrevamp_link_battle_attach(void *battleSys)
 {
     s_battle_sys = battleSys;
+    s_still = 0;
+    platrevamp_battle_scene_begin();
+}
+
+/* Ends the wait of the attached battle, once. The transport's two tasks free
+ * their state as they stop, and the battle keeps its pointers to it, so telling
+ * the same battle twice would write into freed memory. */
+static void link_end_scene(void)
+{
+    void *battleSys = s_battle_sys;
+
+    s_battle_sys = NULL;
+    if (battleSys != NULL)
+        platrevamp_link_battle_abort(battleSys);
+}
+
+/* Asked by the battle's own loop on every frame after its wait has ended: may
+ * the scene be taken down yet?
+ *
+ * On a DS a dropped link resets the console, so the engine never had to take a
+ * battle down from the middle. Here the player goes back to the field, and
+ * whatever was on screen when the opponent left -- an animation, a line of text,
+ * the command menu -- is a task still drawing into that battle. Nothing new can
+ * start, because the transport is already stopped, so it is a matter of letting
+ * the last one finish; an open menu finishes when the player picks from it. */
+int platrevamp_link_battle_may_close(int opened)
+{
+    if (!s_active)
+        return 1;
+    if (platrevamp_battle_scene_busy() > 0) {
+        s_still = 0;
+        return 0;
+    }
+    /* A fight that ran to its end has nothing left moving. */
+    if (opened && !s_peer_gone)
+        return 1;
+    return ++s_still > LINK_SETTLE_FRAMES;
 }
 
 static void link_push(const void *data, int size)
@@ -226,13 +275,13 @@ int platrevamp_link_battle_end_fight(void *battleSys)
         return 0;
     if (!s_peer_gone && s_client != NULL)
         platrevamp_client_link_send(s_client, MMO_LINK_KIND_ENDWAIT, NULL, 0);
-    platrevamp_link_battle_abort(battleSys);
     /* The fight is over, so the transport is: nothing sends or delivers past
      * this point, and the BattleSystem dies with the application while the
      * result screen is still up. Holding the pointer across that window let a
      * peer-left notice abort a freed battle -- measured as a crash on the
      * first fought duel. */
-    s_battle_sys = NULL;
+    (void)battleSys;
+    link_end_scene();
     return 1;
 }
 
@@ -507,6 +556,7 @@ static void link_reset(void)
     s_sync_peer = -1;
     s_sync_state = -1;
     s_peer_gone = 0;
+    s_still = 0;
 }
 
 /* The encounter task is up: the guest owns both screens (the battle draws
@@ -660,14 +710,15 @@ void platrevamp_link_battle_poll(FieldSystem *fs, platrevamp_client *c)
                        " message from the peer\n", blob.len);
         } else if (blob.kind == MMO_LINK_KIND_ENDWAIT) {
             /* The other engine's fight ended; end this scene's wait the same
-             * way its own cmd-22 handler would have. The pointer is dropped
-             * for the same reason end_fight drops it: the transport is done,
-             * and the BattleSystem does not outlive its application. */
-            if (s_battle_sys != NULL)
-                platrevamp_link_battle_abort(s_battle_sys);
-            s_battle_sys = NULL;
+             * way its own cmd-22 handler would have. */
+            link_end_scene();
         }
     }
+
+    /* The notice that the other side left can beat the battle it is about: the
+     * field takes a second or two to fade out before there is one to end. */
+    if (s_peer_gone)
+        link_end_scene();
 
     /* A seat that has not opened a scene yet, because the field was mid-warp
      * or mid-dialog when it landed. */
@@ -731,8 +782,7 @@ void platrevamp_link_battle_closed(platrevamp_client *c)
     s_sync_state = s_sync_mine;
     s_in_head = 0;
     s_in_count = 0;
-    if (s_battle_sys != NULL)
-        platrevamp_link_battle_abort(s_battle_sys);
+    link_end_scene();
     if (!s_scene)
         link_reset();
 }
