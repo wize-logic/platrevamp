@@ -1,6 +1,6 @@
 --- a/src/unk_02032798.c
 +++ b/src/unk_02032798.c
-@@ -108,6 +108,18 @@
+@@ -108,6 +108,24 @@
      }
  }
  
@@ -14,6 +14,12 @@
 +{
 +    return sCommCmdManager != NULL && sCommCmdManager->cmdTable != NULL
 +        && cmd >= 22 && cmd < 22 + sCommCmdManager->unk_04;
++}
++
++/* platrevamp: what the table's handlers are given, NULL with no table up. */
++void *platrevamp_comm_cmd_param(void)
++{
++    return sCommCmdManager != NULL ? sCommCmdManager->unk_08 : NULL;
 +}
 +
  int CommCmd_PacketSizeOf(int cmd)

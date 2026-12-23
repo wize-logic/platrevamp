@@ -48,6 +48,22 @@
  * so the earlier worry about overwriting our own contestant does not arise --
  * the bytes are the ones we just sent.
  *
+ * AND DELIVERY WAITS FOR ROOM, BECAUSE A RADIO SPACED ITSELF AND A SOCKET DOES
+ * NOT. The DS handed over at most one packet per console per frame, and every
+ * step kept its place in line by that alone. Over the internet several arrive in
+ * one frame, or none for ten, and one message lost is a contest that never ends:
+ * nobody asks for it again. Three places counted on the spacing.
+ *   - The opening's four-in-a-row broadcasts. A follower steps on "one or more
+ *     arrived" and zeroes the count, so two in a frame are one step short.
+ *   - The rounds' mailbox, one message per seat, emptied one per frame. A second
+ *     message from the same seat was copied over the first.
+ *   - The rounds themselves. Nothing makes the seats start one together, so a
+ *     quick seat's first message reached a slow one still leaving the last.
+ * So a command is held until what it goes into is free (src/contestq.c), and each
+ * seat says which round it has entered, on the barrier channel under numbers the
+ * engine does not use, so what it sends can be kept for that round. A seat whose
+ * client is too old to say so is taken at its word as before.
+ *
  * TWO OR THREE PLAYERS ARE AS GOOD AS FOUR. `Contest_SetUpLinkContest` sets
  * `npcCount = CONTEST_NUM_PARTICIPANTS - connectionCount`, so the engine fills
  * the empty places with its own rivals and a lobby never has to hold anyone
@@ -72,6 +88,7 @@
 
 #include "../../../include/charcode.h"
 #include "../../../include/client.h"
+#include "../../../include/contestq.h"
 #include "../../../include/endpoint.h"
 
 /* communication_system.c: the engine's own delivery into the command table
@@ -81,6 +98,8 @@ extern int CommCmd_PacketSizeOf(int cmd);
 /* unk_02032798.c, via mods/platrevamp/patches: whether the table that is up has
  * a handler for `cmd`, which is a byte another player's client chose. */
 extern int platrevamp_comm_cmd_known(int cmd);
+/* The same patch: what the table's handlers are handed, a Contest here. */
+extern void *platrevamp_comm_cmd_param(void);
 
 /* pc/src/pc_lab.c: the running field, for the one thing this file needs off the
  * save -- this player's own TrainerInfo, which the engine asks for by net id
@@ -101,27 +120,16 @@ extern void platrevamp_comm_heap_put(void);
 
 #define PACKET_SIZE_VARIABLE (-1)
 
-/* One queued command, copied. The engine hands a pointer into its own stack or
- * into a static it is about to reuse, so nothing may be kept by reference. */
-#define CONTEST_Q 48
-
-typedef struct {
-    int cmd;
-    int from;                       /* the sender's seat, as the server stamped it */
-    int len;
-    u8  data[MMO_CONTEST_DATA_MAX];
-} ContestMsg;
-
 static platrevamp_client *s_client;
 static int s_pipe;                  /* a contest is seated and the pipe is up */
 static int s_seat;                  /* this client's own net id */
 static int s_humans;
 static int s_gone[MMO_CONTEST_SEATS];
 
-static ContestMsg s_q[CONTEST_Q];
-static int s_q_head;
-static int s_q_count;
-static int s_q_dropped;
+/* What has arrived and is waiting for the engine to have room for it, our own
+ * sends included (contestq.h). Copies: the engine hands a pointer into its own
+ * stack or into a static it is about to reuse. */
+static mmo_contestq s_q;
 static int s_asked;                 /* the queue request is out, seat not yet in */
 
 /* Whether the contest's own command table is registered yet.
@@ -136,6 +144,15 @@ static int s_asked;                 /* the queue request is out, seat not yet in
  * barrier. So the first time this client sends or announces a barrier, the
  * table is up. Until then a delivery waits in the queue. */
 static int s_table_up;
+
+/* A seat entering a round says so as barrier CONTEST_ROUND_SYNC plus the round's
+ * number, which is the engine's own Contest.unk_154 plus one. The engine's
+ * barriers stop at 26. */
+#define CONTEST_ROUND_SYNC 32
+
+static int s_round;                 /* the round this client is in or last was */
+static int s_round_idle;            /* frames since that round's loop last ran */
+static const u8 *s_mailbox;         /* that round's four "full" flags */
 static int s_asked_frames;          /* frames the lobby's script has been waiting */
 
 /* PLATREVAMP_CONTEST_TRACE=1: one line per command out, per command in and per
@@ -229,14 +246,7 @@ int platrevamp_contest_connected(void)
 
 int platrevamp_contest_queued(int cmd)
 {
-    int i;
-
-    if (!s_pipe)
-        return 0;
-    for (i = 0; i < s_q_count; i++)
-        if (s_q[(s_q_head + i) % CONTEST_Q].cmd == cmd)
-            return 1;
-    return 0;
+    return s_pipe && mmo_contestq_has(&s_q, cmd);
 }
 
 /* ---- sending ------------------------------------------------------------- */
@@ -263,6 +273,9 @@ int platrevamp_contest_send(int cmd, const void *data, int size)
     if (!s_pipe || s_client == NULL)
         return 0;
     size = contest_body_size(cmd, data, size);
+    /* The engine tries again next frame, which is what a full radio told it to. */
+    if (mmo_contestq_full(&s_q))
+        return 0;
     if (size < 0 || size + 1 > (int)sizeof frame) {
         printf("platrevamp: contest — command %d is %d bytes, past this pipe's"
                " %d\n", cmd, size, (int)sizeof frame - 1);
@@ -417,14 +430,14 @@ static void peer_seat(int seat, const platrevamp_contest *ct)
 void platrevamp_contest_link_reset(void)
 {
     peers_free();
-    memset(s_q, 0, sizeof s_q);
-    s_q_head = 0;
-    s_q_count = 0;
-    s_q_dropped = 0;
+    mmo_contestq_reset(&s_q);
     s_pipe = 0;
     s_asked = 0;
     s_asked_frames = 0;
     s_table_up = 0;
+    s_round = 0;
+    s_round_idle = 0;
+    s_mailbox = NULL;
     s_seat = 0;
     s_humans = 0;
     memset(s_gone, 0, sizeof s_gone);
@@ -467,7 +480,7 @@ void platrevamp_contest_link_close(void)
 {
     if (!s_pipe)
         return;
-    printf("platrevamp: link contest down (%d command(s) dropped)\n", s_q_dropped);
+    printf("platrevamp: link contest down (%d command(s) dropped)\n", s_q.dropped);
     /* Say so, rather than letting the session carry the seat. Nothing else
      * does: the connection outlives the contest, so a server told nothing holds
      * this seat until the player logs out -- and the seats that did report are
@@ -522,29 +535,35 @@ void platrevamp_contest_link_ended(void *contestVoid)
 
 static void contest_queue(int from, const u8 *frame, int len)
 {
-    ContestMsg *m;
-    int slot;
+    int was = s_q.dropped;
 
-    if (len < 1)
+    mmo_contestq_push(&s_q, from, frame, len);
+    if (was == 0 && s_q.dropped > 0)
+        printf("platrevamp: contest — the command queue is full; this client"
+               " is no longer running the same contest\n");
+}
+
+/* Called by each round's own loop, every frame it runs, with its mailbox flags.
+ * The first call of a round is this seat entering it, which the others are told
+ * so that what follows can be told from what came before. */
+void platrevamp_contest_round(const void *contestVoid, const u8 *mailbox)
+{
+    const Contest *contest = contestVoid;
+    int round = contest->unk_154 + 1;
+    u8 tag = (u8)(CONTEST_ROUND_SYNC + round);
+
+    if (!s_pipe || !contest->isLinkContest)
         return;
-    if (len - 1 > MMO_CONTEST_DATA_MAX)
+    s_mailbox = mailbox;
+    s_round_idle = 0;
+    if (round == s_round)
         return;
-    if (s_q_count >= CONTEST_Q) {
-        if (s_q_dropped++ == 0)
-            printf("platrevamp: contest — the command queue is full; this client"
-                   " is no longer running the same contest\n");
-        return;
-    }
-    slot = (s_q_head + s_q_count) % CONTEST_Q;
-    m = &s_q[slot];
-    m->cmd = frame[0];
-    m->from = from;
-    m->len = len - 1;
-    /* A handler reads as many bytes as its command has, whatever came. */
-    memset(m->data, 0, sizeof m->data);
-    if (m->len > 0)
-        memcpy(m->data, frame + 1, (size_t)m->len);
-    s_q_count++;
+    s_round = round;
+    mmo_contestq_enter(&s_q, s_seat, round);
+    if (s_client != NULL)
+        platrevamp_client_contest_send(s_client, MMO_CONTEST_KIND_SYNC, &tag, 1);
+    if (trace_on())
+        printf("platrevamp: contest trace — round %d entered\n", round);
 }
 
 /* One frame of the contest, taken off the wire. Called every frame a contest is
@@ -553,21 +572,32 @@ static void contest_queue(int from, const u8 *frame, int len)
 void platrevamp_contest_link_pump(void)
 {
     mmo_contest_comm msg;
-    int n;
+    mmo_contestq_msg m;
+    mmo_contestq_gate gate;
+    const Contest *contest;
 
     if (!s_pipe || s_client == NULL)
         return;
 
-    while (platrevamp_client_contest_recv(s_client, &msg)) {
+    /* Left in the client's own queue once this one is nearly full, rather than
+     * taken out and dropped. */
+    while (!mmo_contestq_near_full(&s_q)
+           && platrevamp_client_contest_recv(s_client, &msg)) {
         switch (msg.kind) {
         case MMO_CONTEST_KIND_DATA:
             contest_queue(msg.seat, msg.data, msg.len);
             break;
         case MMO_CONTEST_KIND_SYNC:
-            if (msg.len >= 1) {
-                sync_mark(msg.seat, msg.data[0]);
-                sync_release(msg.data[0]);
+            if (msg.len < 1)
+                break;
+            if (msg.data[0] > CONTEST_ROUND_SYNC
+                && msg.data[0] <= CONTEST_ROUND_SYNC + MMO_CONTESTQ_ROUND_LAST) {
+                mmo_contestq_enter(&s_q, msg.seat,
+                                   msg.data[0] - CONTEST_ROUND_SYNC);
+                break;
             }
+            sync_mark(msg.seat, msg.data[0]);
+            sync_release(msg.data[0]);
             break;
         case MMO_CONTEST_KIND_LEAVE:
             if (msg.seat >= 0 && msg.seat < MMO_CONTEST_SEATS) {
@@ -587,14 +617,20 @@ void platrevamp_contest_link_pump(void)
     if (!s_table_up)
         return;
 
-    /* One frame's delivery. The count is taken first so that what a handler
-     * sends waits for the next frame, which is where the DS would have put it. */
-    n = s_q_count;
-    while (n-- > 0 && s_q_count > 0) {
-        ContestMsg m = s_q[s_q_head];
+    /* The round's loop runs once a frame after this. When it has stopped, its
+     * mailbox is about to be freed or already has been. */
+    if (s_mailbox != NULL && ++s_round_idle > 1)
+        s_mailbox = NULL;
 
-        s_q_head = (s_q_head + 1) % CONTEST_Q;
-        s_q_count--;
+    contest = platrevamp_comm_cmd_param();
+    gate.round = s_round;
+    gate.mailbox = s_mailbox;
+    gate.count = contest != NULL ? &contest->unk_568 : NULL;
+
+    /* One frame's delivery. What a handler sends waits for the next frame, which
+     * is where the DS would have put it. */
+    mmo_contestq_begin(&s_q);
+    while (mmo_contestq_next(&s_q, &gate, &m)) {
         if (trace_on())
             printf("platrevamp: contest trace — in cmd %d from seat %d, %d"
                    " byte(s)\n", m.cmd, m.from, m.len);
