@@ -13,6 +13,7 @@ import de.fiereu.platrevamp.net.game.packets.TradeListEntryPacket
 import de.fiereu.platrevamp.net.game.packets.TradeSelectMonPacket
 import de.fiereu.platrevamp.net.game.packets.TradeStatePacket
 import de.fiereu.platrevamp.server.game.session.PLAYER_STATE
+import de.fiereu.platrevamp.server.game.session.SCRIPT_SNAPSHOT
 import de.fiereu.platrevamp.server.game.session.SessionRegistry
 import de.fiereu.platrevamp.server.game.storage.CharacterStore
 import de.fiereu.platrevamp.server.game.storage.ImportRepository
@@ -393,7 +394,9 @@ constructor(
   private suspend fun settle(table: TradeTable) {
     if (!table.settling.compareAndSet(false, true)) return
     try {
-      settleOnce(table)
+      // Both held until it is over. A chair that leaves between the two writes is otherwise
+      // evicted, and the half meant for it -- or the undo of the other half -- is dropped.
+      store.withLoaded(table.aId) { store.withLoaded(table.bId) { settleOnce(table) } }
     } finally {
       table.settling.set(false)
     }
@@ -441,6 +444,13 @@ constructor(
       log.warn {
         "Trade char=$aId<->$bId cancelled: monster=${marked.id} came from an offline save"
       }
+      return
+    }
+    // A script that does not finish puts a whole party back as it was before it began, and a trade
+    // made inside one would leave the other chair holding a monster that is also here.
+    if (listOfNotNull(aSession, bSession).any { it.attributes.contains(SCRIPT_SNAPSHOT) }) {
+      close(table)
+      refuse(aSession, aId, bSession, bId)
       return
     }
     val fromA = store.swapPartyMonster(aId, aMon.id, bMon)

@@ -33,7 +33,8 @@ private const val CLERK_ENTITY = 4711L
 
 private class ShopFixture(scope: CoroutineScope) {
   val items = ItemRegistry()
-  val store = CharacterStore(FakeCharacterRepository(), EntityIdService(), scope)
+  val repo = FakeCharacterRepository()
+  val store = CharacterStore(repo, EntityIdService(), scope)
   val offlineItems = InMemoryOfflineItemRepository()
   val service = ShopService(store, items, offlineItems)
 
@@ -287,6 +288,37 @@ class ShopServiceTest :
           fx.held(charId, townMap) shouldBe 1
           fx.money(charId) shouldBe 30000
           session.sent.shouldBeEmpty()
+        }
+      }
+
+      test("a purchase and a sale are one write each, so neither can be left half made") {
+        runTest {
+          val fx = ShopFixture(backgroundScope)
+          val (session, charId) = fx.shopper()
+
+          val before = fx.repo.saveCount.get()
+          fx.buy(session, 5017, 3)
+          fx.repo.saveCount.get() shouldBe before + 1
+          fx.repo.saved[charId]!!.items[5017] shouldBe 3
+          fx.repo.saved[charId]!!.info.money shouldBe 30000 - 900
+
+          fx.sell(session, 5017, 1)
+          fx.repo.saveCount.get() shouldBe before + 2
+          fx.repo.saved[charId]!!.items[5017] shouldBe 2
+          fx.repo.saved[charId]!!.info.money shouldBe 30000 - 900 + 150
+        }
+      }
+
+      test("a purchase that cannot be written costs nothing and gives nothing") {
+        runTest {
+          val fx = ShopFixture(backgroundScope)
+          val (session, charId) = fx.shopper()
+
+          fx.repo.failNextSave = true
+          fx.buy(session, 5017, 3)
+
+          fx.held(charId, 5017) shouldBe 0
+          fx.money(charId) shouldBe 30000
         }
       }
     })
