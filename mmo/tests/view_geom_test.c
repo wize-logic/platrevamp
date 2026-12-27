@@ -639,6 +639,31 @@ static void test_auto_wh(void)
           "90 % of a 1080p usable rect (taskbar) still picks 1600x900");
 }
 
+/* A handheld's two panels with a window each (geom.apart): both screens are the
+ * whole of their own window, and a pen maps through the touch one's. */
+static void test_apart(void)
+{
+    struct platrevamp_view_geom g = { PLATREVAMP_LAYOUT_STACKED,
+                                      PLATREVAMP_ASPECT_NATIVE, 0, 0 };
+    struct platrevamp_rect d[2];
+    int tx = -1, ty = -1;
+
+    g.apart = 1;
+    platrevamp_view_screen_rects(&g, 256, 192, 50, 1024, 768, d);
+    CHECK(d[0].x == 0 && d[0].y == 0 && d[0].w == 1024 && d[0].h == 768,
+          "apart: the world is the whole of a 1024x768 panel");
+    CHECK(d[1].x == 0 && d[1].y == 0 && d[1].w == 1024 && d[1].h == 768,
+          "apart: and the touch screen of the other");
+    CHECK(platrevamp_view_window_to_touch(&g, 256, 192, 50, 1024, 768,
+                                          1023, 767, &tx, &ty) == 0
+              && tx == 255 && ty == 191,
+          "apart: the panel's last pixel is the pen's");
+    g.hide_second = 1;
+    CHECK(platrevamp_view_window_to_touch(&g, 256, 192, 50, 1024, 768,
+                                          512, 384, &tx, &ty) != 0,
+          "apart: and no pen where the second screen is not drawn");
+}
+
 int view_geom_tests_run(void)
 {
     failures = 0;
@@ -650,6 +675,7 @@ int view_geom_tests_run(void)
     test_window_to_touch_wide();
     test_panel_scale();
     test_fill();
+    test_apart();
     test_auto_wh();
     test_scalers();
     test_pace();

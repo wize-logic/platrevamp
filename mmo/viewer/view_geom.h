@@ -106,6 +106,13 @@ struct platrevamp_view_geom {
      * refusing there took every tap in the Underground with it.
      */
     int hide_second;
+    /*
+     * The two screens have a window each, one on each of a handheld's panels.
+     * Both rects are then the whole of their own window, which is the same
+     * rect because the panels are the same size, and a pen is aimed at the
+     * touch screen's window by being an event at all.
+     */
+    int apart;
 };
 
 /* Whether this geometry hands the large rect to the touch screen. */

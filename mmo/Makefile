@@ -7,7 +7,7 @@
 
 ROOT   := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 ENGINE ?= $(abspath $(ROOT)/../engine)
-# engine/ is the port (pc/, 3ds/, the tools it adds); the pokeplatinum
+# engine/ is the port (pc/, own/, the tools it adds); the pokeplatinum
 # decompilation it builds against is an unmodified pret checkout, linked into
 # engine/ by tools/engine_overlay.py on every make so the port finds it as its
 # own parent folder. ENGINE_GIT is that checkout -- where the engine's commit,
@@ -792,14 +792,7 @@ viewcheck:
 	@if [ ! -f $(ENGINE)/pc/include/pc_view.h ]; then \
 	   echo "viewcheck: SKIP (no engine headers at $(ENGINE))"; \
 	 else \
-	   mkdir -p $(BUILD)/viewcheck-inc; \
-	   cp $(ENGINE)/pc/include/pc_view.h $(BUILD)/viewcheck-inc/pc_view.h; \
-	   if [ -f $(ROOT)/mods/platrevamp/patches/pc/include/pc_view.h.patch ]; then \
-	     patch --silent --forward --fuzz=0 $(BUILD)/viewcheck-inc/pc_view.h \
-	         $(ROOT)/mods/platrevamp/patches/pc/include/pc_view.h.patch || exit 1; \
-	   fi; \
-	   $(CC) -O1 -Wall -Wextra -I$(ROOT)/include -I$(BUILD)/viewcheck-inc \
-	       -I$(ENGINE)/pc/include \
+	   $(CC) -O1 -Wall -Wextra -I$(ROOT)/include -I$(ENGINE)/pc/include \
 	       -o $(VIEWCHECK) $(ROOT)/viewer/channel_drift.c && $(VIEWCHECK); \
 	 fi
 
@@ -847,7 +840,8 @@ VIEWSRC := $(ROOT)/viewer/viewer.c $(ROOT)/viewer/view_geom.c \
            $(ROOT)/src/platform.c \
            $(NOTOSRC)
 VIEWHDR := $(ROOT)/viewer/view_geom.h $(ROOT)/viewer/view_font.h \
-           $(ROOT)/viewer/view_input.h $(ROOT)/viewer/view_status.h \
+           $(ROOT)/viewer/view_input.h $(ROOT)/viewer/handheld.h \
+           $(ROOT)/viewer/view_status.h \
            $(ROOT)/viewer/view_hud.h \
            $(ROOT)/viewer/view_ui.h $(ROOT)/viewer/view_ui_draw.h \
            $(ROOT)/viewer/view_ui_chat.h $(ROOT)/viewer/view_ui_game.h \
@@ -957,7 +951,7 @@ LAUNCHSRC := $(ROOT)/launcher/launcher.c $(ROOT)/launcher/launch_gui.c \
              $(ROOT)/src/offline_import.c $(ROOT)/src/offline_chain.c \
              $(ROOT)/src/save_bundle.c \
              $(ROOT)/src/codec.c \
-             $(ROOT)/viewer/view_font.c
+             $(ROOT)/viewer/view_font.c $(LAUNCHEXTRA)
 LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/launcher/host_rules.h \
              $(ROOT)/android/src/mmo_device_rules.h \
@@ -976,7 +970,7 @@ LAUNCHHDR := $(ROOT)/launcher/launch_plan.h $(ROOT)/launcher/launch_menu.h \
              $(ROOT)/src/follower_index.gen.h \
              $(ROOT)/include/cartridge.h $(ROOT)/include/imports.h \
              $(ROOT)/include/charcode.h $(ROOT)/src/charcode_glyphs.gen.h \
-             $(ROOT)/launcher/launch_gui.h \
+             $(ROOT)/launcher/launch_gui.h $(ROOT)/launcher/launch_hand.h \
              $(ROOT)/launcher/feed.h \
              $(ROOT)/launcher/fetch.h $(ROOT)/launcher/update.h \
              $(ROOT)/launcher/tls.h $(ROOT)/launcher/mmo_mbedtls_config.h \
@@ -1632,6 +1626,15 @@ PORT_TESTS ?= determinism mi_selftest png_decode widescreen hd3d view_channel \
 porttest: portroot
 	@set -e; $(call port_guard,$(FUSED),porttest,fused); \
 	 cd $(PORTROOT) && $(PYTHON) pc/tests/run_tests.py $(PORT_TESTS)
+
+# Does the game still draw what it drew? `refrecord` keeps what $(FUSED) draws
+# today, `refcheck` compares a later build with it. REF_STATIONS names fewer.
+# The pictures are the cartridge's art, so mmo/refframes is never committed.
+.PHONY: refrecord refcheck
+refrecord refcheck:
+	@$(call port_guard,$(FUSED),$@,fused); \
+	 $(PYTHON) $(ROOT)/tools/ref_frames.py $(patsubst ref%,%,$@) --engine $(ENGINE) \
+	     --binary $(FUSED)/$(FUSED_NAME) $(REF_STATIONS)
 
 # Where a frame's time goes. BENCH_FRAMES and BENCH_SCRIPT are the engine
 # rule's own knobs and are forwarded rather than copied, so this file never

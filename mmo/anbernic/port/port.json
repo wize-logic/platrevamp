@@ -1,0 +1,28 @@
+{
+    "version": 2,
+    "name": "platrevamp.zip",
+    "items": [
+        "Platinum Revamped.sh",
+        "platrevamp"
+    ],
+    "items_opt": null,
+    "attr": {
+        "title": "Platinum Revamped",
+        "desc": "Platinum Revamped, on both screens, offline or online. It is not an emulator and brings no game data.",
+        "inst": "Copy your own backups of the Platinum, Heart Gold and Black cartridges into your DS games folder (Roms/NDS or roms/nds), under any names. For online play, put your account in ports/platrevamp/settings.txt.",
+        "genres": [
+            "rpg"
+        ],
+        "porter": [
+            "wize-logic"
+        ],
+        "image": {},
+        "rtr": false,
+        "exp": true,
+        "runtime": [],
+        "reqs": [],
+        "arch": [
+            "aarch64"
+        ]
+    }
+}

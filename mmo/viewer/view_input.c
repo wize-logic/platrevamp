@@ -4,8 +4,10 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "handheld.h"
 #include "platform.h"
 
 /* ------------------------------------------------------------------ */
@@ -92,6 +94,134 @@ void view_input_init(struct view_input *in)
     in->text_page.fd = -1;
 }
 
+#if defined(__ANDROID__)
+/* The shim there makes a mouse of a finger by itself (android/sdlshim). */
+void view_pointer(int *x, int *y)
+{
+    SDL_GetMouseState(x, y);
+}
+#else
+static int touch_seen, touch_x, touch_y;
+static SDL_FingerID touch_finger;
+static int touch_down;
+#if defined(__linux__)
+/* The panel's own touches, posted as SDL's under a number of their own. */
+#define PANEL_TOUCH ((SDL_TouchID)0x70616e65)
+static struct hand_touch panel = { .fd = -1 };
+#endif
+
+void view_pointer(int *x, int *y)
+{
+    if (!touch_seen) {
+        SDL_GetMouseState(x, y);
+        return;
+    }
+    *x = touch_x;
+    *y = touch_y;
+}
+
+int view_pointer_touch(SDL_Event *ev, Uint32 other, int win_w, int win_h)
+{
+    SDL_TouchFingerEvent t = ev->tfinger;
+    Uint32 type = ev->type;
+
+#if defined(__linux__)
+    if (panel.fd >= 0 && t.touchId != PANEL_TOUCH)
+        return 0;
+#endif
+    if (other != 0 && t.windowID == other)
+        return 0;
+    /* One finger is the pen; a second one is not another. */
+    if (type == SDL_FINGERDOWN ? touch_down
+                               : !touch_down || t.fingerId != touch_finger)
+        return 0;
+    if (!touch_seen)
+        fprintf(stderr, "platrevamp-view: touch: the first is at %.2f, %.2f\n",
+                t.x, t.y);
+    touch_seen = 1;
+    touch_finger = t.fingerId;
+    touch_down = type != SDL_FINGERUP;
+    touch_x = (int)(t.x * (float)win_w);
+    touch_y = (int)(t.y * (float)win_h);
+    if (touch_x >= win_w) touch_x = win_w - 1;
+    if (touch_y >= win_h) touch_y = win_h - 1;
+
+    memset(ev, 0, sizeof *ev);
+    if (type == SDL_FINGERMOTION) {
+        ev->type = SDL_MOUSEMOTION;
+        ev->motion.timestamp = t.timestamp;
+        ev->motion.state = SDL_BUTTON_LMASK;
+        ev->motion.x = touch_x;
+        ev->motion.y = touch_y;
+    } else {
+        ev->type = touch_down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+        ev->button.timestamp = t.timestamp;
+        ev->button.button = SDL_BUTTON_LEFT;
+        ev->button.state = touch_down ? SDL_PRESSED : SDL_RELEASED;
+        ev->button.clicks = 1;
+        ev->button.x = touch_x;
+        ev->button.y = touch_y;
+    }
+    return 1;
+}
+
+void view_input_panel(Uint32 window)
+{
+#if defined(__linux__)
+    static int tried;
+    SDL_Event ev;
+    float x = 0, y = 0;
+    int what;
+
+    if (!tried) {
+        tried = 1;
+        hand_touch_open(&panel);
+    }
+    what = hand_touch_next(&panel, &x, &y);
+    if (what == HAND_NONE)
+        return;
+    memset(&ev, 0, sizeof ev);
+    ev.type = what == HAND_DOWN ? SDL_FINGERDOWN
+              : what == HAND_UP ? SDL_FINGERUP : SDL_FINGERMOTION;
+    ev.tfinger.timestamp = SDL_GetTicks();
+    ev.tfinger.touchId = PANEL_TOUCH;
+    ev.tfinger.windowID = window;
+    ev.tfinger.x = x;
+    ev.tfinger.y = y;
+    SDL_PushEvent(&ev);
+#else
+    (void)window;
+#endif
+}
+
+void view_input_pads(void)
+{
+#if defined(__linux__)
+    hand_pads("platrevamp-view");
+#endif
+}
+
+/* Each button once, by the number and by what it was taken for: what the next
+ * handheld's buttons are, in a log a player can send. */
+static void pad_note(const SDL_Event *ev)
+{
+    static Uint32 joy, pad;
+    int b = ev->type == SDL_JOYBUTTONDOWN ? ev->jbutton.button
+                                          : ev->cbutton.button;
+    Uint32 *seen = ev->type == SDL_JOYBUTTONDOWN ? &joy : &pad;
+
+    if (b > 31 || (*seen & (1u << b)) != 0)
+        return;
+    *seen |= 1u << b;
+    if (seen == &joy)
+        fprintf(stderr, "platrevamp-view: button %d\n", b);
+    else
+        fprintf(stderr, "platrevamp-view:   is %s\n",
+                SDL_GameControllerGetStringForButton(
+                    (SDL_GameControllerButton)b));
+}
+#endif
+
 void view_input_attach_present(struct view_input *in)
 {
     int i, n;
@@ -104,8 +234,17 @@ void view_input_attach_present(struct view_input *in)
             continue;
         in->gc = SDL_GameControllerOpen(i);
         if (in->gc != NULL) {
+#if defined(__ANDROID__)
+            /* The SDL stand-in there reads the app's own buttons, unmapped. */
             fprintf(stderr, "platrevamp-view: gamepad: %s\n",
                     SDL_GameControllerName(in->gc));
+#else
+            char *map = SDL_GameControllerMapping(in->gc);
+
+            fprintf(stderr, "platrevamp-view: gamepad: %s (%s)\n",
+                    SDL_GameControllerName(in->gc), map != NULL ? map : "?");
+            SDL_free(map);
+#endif
             return;
         }
     }
@@ -259,6 +398,13 @@ int view_input_event(struct view_input *in, const SDL_Event *ev)
     case SDL_MOUSEBUTTONUP:
         if (ev->button.button == SDL_BUTTON_LEFT) in->mouse_down = 0;
         return 0;
+#if !defined(__ANDROID__)
+    case SDL_JOYBUTTONDOWN:
+    case SDL_CONTROLLERBUTTONDOWN:
+        if (getenv("PLATREVAMP_PAD_MAP") != NULL)
+            pad_note(ev);
+        return 0;
+#endif
     case SDL_CONTROLLERDEVICEADDED:
         if (in->gc == NULL) {
             in->gc = SDL_GameControllerOpen(ev->cdevice.which);
@@ -498,7 +644,7 @@ void view_input_publish(struct view_input *in, struct platrevamp_view_shm *shm,
     if (in->mouse_down) {
         int mx = 0, my = 0;
 
-        SDL_GetMouseState(&mx, &my);
+        view_pointer(&mx, &my);
         if (platrevamp_view_window_to_touch(g, src_w, src_h, sec, win_w, win_h,
                                          mx, my, &tx, &ty) == 0)
             touch_on = 1;

@@ -3,6 +3,7 @@
  * to the page and the renderer. */
 
 #include "view_ui_party.h"
+#include "view_input.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -109,7 +110,7 @@ static void party_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
     if (L.n == 0 || !view_ui_font_ready(g, ren, L.text_px))
         return;
 
-    SDL_GetMouseState(&mx, &my);
+    view_pointer(&mx, &my);
     want = view_ui_hit(&L.box, mx, my) ? 240 : 176;
     /* All the way out, not a wash: during a trade or a battle the guest's
      * second screen is the interaction surface, and the strip sits on it. */

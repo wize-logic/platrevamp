@@ -1575,11 +1575,36 @@ static int plan_build(const mmo_launch_settings *s, const char *port_exe,
                       const mmo_launch_export *exp,
                       mmo_launch_plan *p, char *err, size_t errcap)
 {
+    mmo_launch_settings ds;
     int bad = 0;
 
     memset(p, 0, sizeof *p);
     if (mmo_launch_check(s, err, errcap) != 0)
         return -1;
+    /*
+     * THE CONSOLE'S OWN PICTURE, on a screen that is a whole number of DS
+     * screens (a handheld's start script says so, docs/ANBERNIC.md). Every row
+     * here is one that puts pixels of two sizes on it: the 3D layer above 1x
+     * beside 1x sprites, a camera farther out that shrinks every character
+     * before the scale, a wider view. Not settings there, and the file's own
+     * are left as they are.
+     */
+    if (getenv("PLATREVAMP_DS_PICTURE") != NULL) {
+        ds = *s;
+        s = &ds;
+        ds.hd3d = 1;
+        ds.hd3d_dynamic = 0;
+        ds.camera = 100;
+        ds.scale = MMO_LAUNCH_SCALE_AUTO;
+        ds.render_scale = 1;
+        ds.filter = MMO_FILTER_NEAREST;
+        ds.fit = MMO_FIT_INTEGER;
+        ds.light = MMO_LIGHT_VANILLA;
+        ds.view_depth = 6;
+        ds.field_hz = 0;        /* thirty: sixty is twice the game's work */
+        ds.smooth_2d = 0;
+        snprintf(ds.viewport, sizeof ds.viewport, "native");
+    }
     if (port_exe == NULL || port_exe[0] == '\0' ||
         view_exe == NULL || view_exe[0] == '\0') {
         fail(err, errcap, 0, "the plan needs both programs' paths", NULL);

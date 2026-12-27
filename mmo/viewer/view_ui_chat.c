@@ -3,6 +3,7 @@
  * the renderer. */
 
 #include "view_ui_chat.h"
+#include "view_input.h"
 
 #include <string.h>
 
@@ -75,7 +76,7 @@ static void chat_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
      * near-invisible while the guest's own words are over the world — a
      * translucent log across a dialog box is two programs talking at once,
      * unless the player is the one typing. */
-    SDL_GetMouseState(&mx, &my);
+    view_pointer(&mx, &my);
     over = view_ui_hit(&L.box, mx, my);
     composing = s->composing || f->typing;
     want = (over || composing) ? 208 : 88;
@@ -198,7 +199,7 @@ static int chat_event(void *state, const SDL_Event *ev,
     if (ev->type == SDL_MOUSEWHEEL) {
         int mx = 0, my = 0;
 
-        SDL_GetMouseState(&mx, &my);
+        view_pointer(&mx, &my);
         if (!view_ui_hit(&L.box, mx, my))
             return 0;
         c->scroll += ev->wheel.y > 0 ? 3 : -3;

@@ -1,0 +1,90 @@
+# Makefile.anbernic -- the same client, for Anbernic's Linux handhelds.
+#
+#   mmo/anbernic/build.sh                       # build it and pack it for a card
+#   make -f Makefile.anbernic fused             # the game (in that container)
+#   make -f Makefile.anbernic native            # the window and the menu
+#   make -f Makefile.anbernic handheldabi       # read their ABIs back out
+#
+# THREE PROGRAMS, IN TWO ABIS. The game is 32-bit and can be nothing else
+# (Makefile.arm says why), and these handhelds are 64-bit systems: Anbernic's
+# own has not one 32-bit library on it, though its kernel runs a 32-bit program
+# (the RG DS Plus, 2026-12-25). So the game is Makefile.arm's, linked static,
+# asking the firmware for nothing; and the window and the front door are the
+# native programs mmo/Makefile has always been able to build, on the firmware's
+# own SDL2 and GPU driver. They meet in the shared pages, which already span a
+# 32-bit game and a 64-bit window on the desktop.
+#
+# An Anbernic that runs Android, such as the RG556, takes Makefile.android's
+# APK instead.
+#
+# DEVICE names a file in anbernic/. What the compilers are told is the same for
+# all of them; the file is what the port and its start script read.
+
+HROOT  := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
+DEVICE ?= rg-ds-plus
+
+ifeq ($(wildcard $(HROOT)/anbernic/$(DEVICE).conf),)
+$(error no anbernic/$(DEVICE).conf; DEVICE is one of: \
+ $(basename $(notdir $(wildcard $(HROOT)/anbernic/*.conf))))
+endif
+
+BUILD := $(HROOT)/build/anbernic$(if $(filter 1,$(RELEASE)),-release)
+
+include $(HROOT)/Makefile.arm
+
+# The game with nothing left to load, which is the engine's own `static` link.
+FUSEDVARS += LDFLAGS='$(ABI) -static -no-pie -pthread \
+    -Wl,-Ttext-segment=0x10000000 \
+    -Wl,--wrap=__aeabi_uidiv -Wl,--wrap=__aeabi_idiv \
+    -Wl,--wrap=__aeabi_uidivmod -Wl,--wrap=__aeabi_idivmod'
+
+# ------------------------------------------------------ the window and the menu
+A64    := aarch64-linux-gnu
+A64OUT := $(BUILD)/native
+A64DEP := $(HROOT)/build/anbernic-deps/arm64
+
+$(A64DEP)/.ok: $(HROOT)/tools/handheld_deps.sh
+	@$< $(A64DEP)
+	@touch $@
+
+# By name, so the link asks for the library a firmware has and not for the
+# development link only a build machine does.
+A64SDL := -l:libSDL2-2.0.so.0
+
+.PHONY: native
+native: $(A64DEP)/.ok
+	$(MAKE) -f $(HROOT)/Makefile BUILD=$(A64OUT) CC=$(A64)-gcc AR=$(A64)-ar \
+	    SDL_CFLAGS=-I/usr/include/SDL2 SDL_LIBS='$(A64SDL)' \
+	    FREETYPE_CFLAGS=-I$(A64DEP)/freetype/include/freetype2 \
+	    FREETYPE_LIBS=$(A64DEP)/freetype/lib/libfreetype.a FREETYPE_RPATH= \
+	    RAYLIB_CFLAGS='-I$(A64DEP)/raylib/include -DPLATREVAMP_HANDHELD \
+	        -I/usr/include/SDL2 -I$(HROOT)/viewer' \
+	    LAUNCHEXTRA=$(HROOT)/launcher/launch_hand.c \
+	    RAYLIB_LIBS='$(A64DEP)/raylib/lib/libraylib.a $(A64SDL)' \
+	    LAUNCHLINK='$(A64DEP)/raylib/lib/libraylib.a $(A64SDL) -lm' \
+	    viewer launcher
+
+# What a firmware will be asked for, read off the finished programs.
+HANDHELD_NEEDED := libSDL2-2.0.so.0 libc.so.6 libm.so.6 ld-linux-aarch64.so.1
+# The newest glibc a firmware must have. Raised by building on a newer Debian.
+HANDHELD_GLIBC  := 2.36
+
+.PHONY: handheldabi
+handheldabi:
+	@ec=0; h="$$($(READELF) -hlA $(FUSED)/$(FUSED_NAME))"; \
+	 case "$$h" in *"ELF32"*"EXEC (Executable file)"*) ;; \
+	   *) echo "handheldabi: the game is not a fixed-address 32-bit program"; ec=1;; esac; \
+	 case "$$h" in *INTERP*) echo "handheldabi: the game is not static"; ec=1;; esac; \
+	 case "$$h" in *"Tag_ABI_enum_size: int"*) ;; \
+	   *) echo "handheldabi: the game's enums are not four bytes"; ec=1;; esac; \
+	 for p in $(A64OUT)/platrevamp-view $(A64OUT)/platrevamp-launch; do \
+	   for l in `$(A64)-readelf -d $$p | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'`; do \
+	     case " $(HANDHELD_NEEDED) " in *" $$l "*) ;; \
+	       *) echo "handheldabi: $$p needs $$l, which a firmware may not have"; ec=1;; esac; \
+	   done; \
+	   v=`$(A64)-readelf -V $$p | grep -o 'GLIBC_2\.[0-9]*' | sort -uV | tail -1 | sed 's/GLIBC_//'`; \
+	   n=`printf '%s\n%s\n' "$$v" $(HANDHELD_GLIBC) | sort -V | tail -1`; \
+	   [ "$$n" = "$(HANDHELD_GLIBC)" ] || { echo "handheldabi: $$p wants glibc $$v"; ec=1; }; \
+	 done; \
+	 [ $$ec -ne 0 ] || echo "handheldabi: ok -- a static 32-bit game; a 64-bit window and menu on SDL2 alone"; \
+	 exit $$ec

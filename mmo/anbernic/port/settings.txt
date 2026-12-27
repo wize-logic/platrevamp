@@ -1,0 +1,10 @@
+# Platinum Revamped: settings for this handheld, one name=value a line.
+
+# Your account. The handheld has no keyboard, so it is typed here. The password
+# is plain text on this card: use one you use nowhere else.
+user=
+password=
+
+# What starting the game does: menu, online or offline.
+# online needs the user and password above.
+start=menu

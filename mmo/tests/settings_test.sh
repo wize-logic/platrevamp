@@ -473,7 +473,8 @@ fi
 # is a flag rather than a variable; nothing in tests/ drives the variable at all.
 echo "and the same holds outside the game:"
 
-DOORSRC2=$(echo "$ROOT"/src/*.c "$ROOT"/launcher/*.c "$ROOT"/viewer/*.c)
+DOORSRC2=$(echo "$ROOT"/src/*.c "$ROOT"/launcher/*.c "$ROOT"/viewer/*.c \
+    "$ROOT"/viewer/handheld.h)   # code of both, kept in a header
 #
 # PLATREVAMP_INPROC and PLATREVAMP_VIEW_ARGV are the one program talking to its own
 # next boot (include/inproc.h): written by it, read back after the game's
@@ -485,7 +486,11 @@ DOORSRC2=$(echo "$ROOT"/src/*.c "$ROOT"/launcher/*.c "$ROOT"/viewer/*.c)
 # ships, where the desktop's forty-eight would spend its frame -- and only ever
 # fewer people on the screen, so gating it would take the handheld's number
 # away from a release.
-PLAIN2='PLATREVAMP_ROOT|PLATREVAMP_ROMS|PLATREVAMP_PORT|PLATREVAMP_VIEWER|PLATREVAMP_LOGS|PLATREVAMP_THEME|PLATREVAMP_UI_FONT|PLATREVAMP_VIEW_LOG_DIR|PLATREVAMP_VIEW_TRACE|PLATREVAMP_VIEW_FRAMES|PLATREVAMP_VIEW_PACE_REPORT|PLATREVAMP_VIEW_NO_AUDIO|PLATREVAMP_REVISION|PLATREVAMP_INPROC|PLATREVAMP_VIEW_ARGV|PLATREVAMP_RESTART_PASS|PLATREVAMP_VISIBLE_PLAYERS'
+# PLATREVAMP_TWO_PANELS is a handheld's start script saying that one window lies
+# over both of its screens (docs/ANBERNIC.md), which only the script can know, as
+# it does the display numbers of two, the places of a pad's buttons and the name
+# of the touch panel; and that its screen is a whole number of DS screens.
+PLAIN2='PLATREVAMP_ROOT|PLATREVAMP_ROMS|PLATREVAMP_PORT|PLATREVAMP_VIEWER|PLATREVAMP_LOGS|PLATREVAMP_THEME|PLATREVAMP_UI_FONT|PLATREVAMP_TWO_PANELS|PLATREVAMP_DISPLAYS|PLATREVAMP_PAD_MAP|PLATREVAMP_TOUCH|PLATREVAMP_DS_PICTURE|PLATREVAMP_VIEW_LOG_DIR|PLATREVAMP_VIEW_TRACE|PLATREVAMP_VIEW_FRAMES|PLATREVAMP_VIEW_PACE_REPORT|PLATREVAMP_VIEW_NO_AUDIO|PLATREVAMP_REVISION|PLATREVAMP_INPROC|PLATREVAMP_VIEW_ARGV|PLATREVAMP_RESTART_PASS|PLATREVAMP_VISIBLE_PLAYERS'
 
 names2() { grep -ho "$1(\"PLATREVAMP_[A-Z_0-9]*\"" $DOORSRC2 | sed 's/.*"\(.*\)"/\1/' | sort -u; }
 

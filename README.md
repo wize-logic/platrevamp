@@ -63,6 +63,7 @@ release instead:
 ```bash
 mmo/dist.sh                   # Linux and Windows zips, checked after packaging
 mmo/dist.sh --host android    # the Android APK
+mmo/anbernic/build.sh         # the Anbernic RG DS Plus, a zip for its card
 ```
 
 The servers are a Kotlin/Gradle project and need JDK 25 and Docker.
@@ -79,7 +80,7 @@ images is covered in
 
 - [`docs/`](docs/src/content/docs/index.md): how the servers, data generation
   and scripts work
-- [`mmo/docs/`](mmo/docs): the client, engine, Android and Windows builds,
+- [`mmo/docs/`](mmo/docs): the client, engine, Android, Anbernic and Windows builds,
   the packaging rules and how ported content works
 
 ## Credits

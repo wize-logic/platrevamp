@@ -3,6 +3,7 @@
  * tests/view_ui_test.c); this binds them to the page and the renderer. */
 
 #include "view_ui_bar.h"
+#include "view_input.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -402,7 +403,7 @@ static void bar_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
      * would otherwise be sized from the fallback measure. */
     view_ui_bar_place(&f->canvas, view_ui_measure_gpu, g, &L);
 
-    SDL_GetMouseState(&mx, &my);
+    view_pointer(&mx, &my);
     over = view_ui_hit(&L.bar, mx, my);
     want = (over || b->menu != VIEW_UI_MENU_NONE) ? 255 : 208;
     /* A control strip across the guest's own dialog is two programs talking
@@ -607,7 +608,7 @@ static int bar_event(void *state, const SDL_Event *ev,
     if (ev->type == SDL_MOUSEWHEEL || ev->type == SDL_MOUSEBUTTONUP) {
         int mx = 0, my = 0;
 
-        SDL_GetMouseState(&mx, &my);
+        view_pointer(&mx, &my);
         if (b->menu != VIEW_UI_MENU_NONE && view_ui_hit(&M.box, mx, my))
             return 1;
         return view_ui_hit(&L.bar, mx, my);

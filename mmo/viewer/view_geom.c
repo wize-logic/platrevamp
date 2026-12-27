@@ -271,6 +271,14 @@ struct platrevamp_rect platrevamp_view_screen_rects(const struct platrevamp_view
     struct platrevamp_rect r;
     int cw, ch;
 
+    if (g->apart) {
+        r = platrevamp_view_fit(PLATREVAMP_VIEW_W, PLATREVAMP_VIEW_H,
+                                win_w, win_h, g->integer, g->aspect);
+        dst[0] = r;
+        dst[1] = r;
+        return r;
+    }
+
     if (g->layout == PLATREVAMP_LAYOUT_FILL) {
         struct platrevamp_rect panel;
         int sw = src_w, sh = src_h;

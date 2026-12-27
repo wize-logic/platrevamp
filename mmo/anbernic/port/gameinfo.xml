@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./Platinum Revamped.sh</path>
+    <name>Platinum Revamped</name>
+    <desc>Platinum Revamped, on both screens, offline or online. It needs your own cartridge backups.</desc>
+    <genre>RPG</genre>
+    <image>./platrevamp/screenshot.jpg</image>
+  </game>
+</gameList>

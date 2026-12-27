@@ -104,6 +104,11 @@ struct viewer {
     uint32_t their_version;      /* what a rejected page said it was */
     SDL_Window *win;
     SDL_Renderer *ren;
+    /* The world's own window, on a handheld's other panel (geom.apart), or
+     * NULL where one window has both screens. tex[0] and the plates are made
+     * by whichever renderer draws them, which viewer_world_ren names. */
+    SDL_Window *top_win;
+    SDL_Renderer *top_ren;
     /* The frame textures' format: XRGB8888 where the renderer takes it as it
      * is, else ARGB8888 drawn without blending (pick_frame_format). */
     Uint32 frame_fmt;
@@ -843,6 +848,11 @@ static int view_write_shot(SDL_Renderer *ren, const char *path)
 /* The window                                                          */
 /* ------------------------------------------------------------------ */
 
+static SDL_Renderer *viewer_world_ren(const struct viewer *vw)
+{
+    return vw->top_ren != NULL ? vw->top_ren : vw->ren;
+}
+
 static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
 {
     struct platrevamp_view_geom g;
@@ -853,6 +863,7 @@ static struct platrevamp_view_geom view_geom_of(const struct view_opts *o)
     g.overlay = 0;
     g.swapped = 0;
     g.hide_second = 0;
+    g.apart = 0;
     return g;
 }
 
@@ -886,6 +897,10 @@ static struct platrevamp_view_geom viewer_geom(const struct viewer *vw,
 
     g.overlay = viewer_poketch(vw, o);
     g.hide_second = viewer_hides_second(vw);
+    g.apart = vw->top_ren != NULL;
+    /* A panel that is four DS screens each way shows each pixel as sixteen. */
+    if (g.apart)
+        g.integer = 1;
     /* The game says when it has handed the player the two screens the other
      * way round; the Underground is the one place it does. */
     g.swapped = (vw->status.flags & PLATREVAMP_STATUS_F_UNDERGROUND) != 0;
@@ -1022,9 +1037,92 @@ static Uint32 pick_frame_format(const SDL_RendererInfo *ri)
     }
     return argb ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888;
 }
+/*
+ * A window on each of a handheld's two panels, where no compositor will lay
+ * one over both: PLATREVAMP_DISPLAYS=world,touch, as SDL numbers its displays
+ * (anbernic/port). The UI's window is the one everything else here calls the
+ * window; the world's is only ever drawn to. This opens the first; returns 0
+ * to open one as usual, or 1 plus the display viewer_open_world is for.
+ */
+static int viewer_open_two(struct viewer *vw)
+{
+#if defined(__ANDROID__)
+    (void)vw;
+    return 0;
+#else
+    const char *e = getenv("PLATREVAMP_DISPLAYS");
+    int world = 0, touch = 0, n = SDL_GetNumVideoDisplays(), i;
+
+    if (e == NULL || sscanf(e, "%d,%d", &world, &touch) != 2)
+        return 0;
+    for (i = 0; i < n; i++) {
+        SDL_Rect r = { 0, 0, 0, 0 };
+
+        SDL_GetDisplayBounds(i, &r);
+        fprintf(stderr, "platrevamp-view: display %d: %s, %dx%d at %d,%d\n", i,
+                SDL_GetDisplayName(i), r.w, r.h, r.x, r.y);
+    }
+    if (world < 0 || touch < 0 || world >= n || touch >= n || world == touch)
+        return 0;
+    vw->win = SDL_CreateWindow(VIEW_NAME,
+                               SDL_WINDOWPOS_CENTERED_DISPLAY(touch),
+                               SDL_WINDOWPOS_CENTERED_DISPLAY(touch), 0, 0,
+                               SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_SHOWN);
+    /* Nothing on a handheld moves an arrow. */
+    SDL_ShowCursor(SDL_DISABLE);
+    return vw->win != NULL ? world + 1 : 0;
+#endif
+}
+
+/*
+ * The world's, once the UI's has been on its own screen for a few frames.
+ * Weston has a new window on the first screen for a moment, and SDL then
+ * minimizes whatever was fullscreen there: opened the other way round, the
+ * world could be gone before it was drawn.
+ */
+static void viewer_open_world(struct viewer *vw, int world)
+{
+#if defined(__ANDROID__)
+    (void)vw;
+    (void)world;
+#else
+    int i;
+
+    for (i = 0; i < 10; i++) {
+        SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
+        SDL_RenderClear(vw->ren);
+        SDL_RenderPresent(vw->ren);
+        SDL_PumpEvents();
+        SDL_Delay(10);
+    }
+    vw->top_win = SDL_CreateWindow(VIEW_NAME " world",
+                                   SDL_WINDOWPOS_CENTERED_DISPLAY(world),
+                                   SDL_WINDOWPOS_CENTERED_DISPLAY(world), 0, 0,
+                                   SDL_WINDOW_FULLSCREEN_DESKTOP
+                                       | SDL_WINDOW_SHOWN);
+    if (vw->top_win != NULL)
+        vw->top_ren = SDL_CreateRenderer(vw->top_win, -1,
+                                         SDL_RENDERER_ACCELERATED
+                                             | SDL_RENDERER_PRESENTVSYNC);
+    if (vw->top_ren != NULL) {
+        int w = 0, h = 0, w2 = 0, h2 = 0;
+
+        SDL_GetRendererOutputSize(vw->top_ren, &w, &h);
+        SDL_GetRendererOutputSize(vw->ren, &w2, &h2);
+        fprintf(stderr, "platrevamp-view: drawing at %dx%d and %dx%d\n",
+                w, h, w2, h2);
+        return;
+    }
+    fprintf(stderr, "platrevamp-view: one window, not two: %s\n",
+            SDL_GetError());
+    if (vw->top_win != NULL) SDL_DestroyWindow(vw->top_win);
+    vw->top_win = NULL;
+#endif
+}
+
 static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
 {
-    int cw, ch, i;
+    int cw, ch, i, two;
 
     /* The window opens before anything has been published: this program's
      * first job is to be a window saying what is happening, and only then a
@@ -1034,7 +1132,8 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
     vw->src_w = PLATREVAMP_VIEW_W;
     vw->src_h = PLATREVAMP_VIEW_H;
     platrevamp_view_composed_wh(o->layout, vw->src_w, vw->src_h, vw->sec, &cw, &ch);
-    {
+    two = viewer_open_two(vw);
+    if (!two) {
         int ww, wh;
 
         if (o->win_w > 0 && o->win_h > 0) {
@@ -1063,7 +1162,6 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
                 SDL_GetError());
         return -1;
     }
-    viewer_claim_input(vw);
     if (o->fullscreen)
         SDL_SetWindowFullscreen(vw->win, SDL_WINDOW_FULLSCREEN_DESKTOP);
 
@@ -1091,6 +1189,13 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
                 SDL_GetError());
         return -1;
     }
+    /* After the renderer, never before it: SDL may destroy the window and make
+     * another to suit the renderer it picks (OpenGL ES does), and on Wayland a
+     * claim still in flight then names a surface that is gone. sway 1.7 dies
+     * of being handed one. */
+    viewer_claim_input(vw);
+    if (two)
+        viewer_open_world(vw, two - 1);
     {
         SDL_RendererInfo ri;
 
@@ -1117,7 +1222,8 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
      * time: the width can change between frames when the game follows the
      * window, and reallocating a texture mid-drag would make a resize flicker. */
     for (i = 0; i < 2; i++) {
-        vw->tex[i] = SDL_CreateTexture(vw->ren, vw->frame_fmt,
+        vw->tex[i] = SDL_CreateTexture(i == 0 ? viewer_world_ren(vw) : vw->ren,
+                                       vw->frame_fmt,
                                        SDL_TEXTUREACCESS_STREAMING,
                                        (int)PLATREVAMP_VIEW_WIDE_MAX
                                          * (int)PLATREVAMP_VIEW_HD_MAX * o->rs,
@@ -1125,6 +1231,15 @@ static int viewer_open_video(struct viewer *vw, const struct view_opts *o)
                                          * o->rs);
         if (vw->tex[i] != NULL)
             SDL_SetTextureBlendMode(vw->tex[i], SDL_BLENDMODE_NONE);
+#if !defined(__ANDROID__)
+        /* Said on the texture too: a firmware that has the hint's name in its
+         * environment outranks the hint, and the picture comes out soft. */
+        if (vw->tex[i] != NULL)
+            SDL_SetTextureScaleMode(vw->tex[i],
+                                    o->filter == PLATREVAMP_FILTER_LINEAR
+                                        ? SDL_ScaleModeLinear
+                                        : SDL_ScaleModeNearest);
+#endif
         /* Only a real scale needs a buffer of its own. At 1 the upload reads
          * the seqlock's frame straight out (viewer_present), so this would be
          * 8.4 MB a screen -- the widest page at the highest scale -- that
@@ -1170,8 +1285,12 @@ static void viewer_close_video(struct viewer *vw)
     view_hud_close(&vw->hud);
     if (vw->ren != NULL) SDL_DestroyRenderer(vw->ren);
     if (vw->win != NULL) SDL_DestroyWindow(vw->win);
+    if (vw->top_ren != NULL) SDL_DestroyRenderer(vw->top_ren);
+    if (vw->top_win != NULL) SDL_DestroyWindow(vw->top_win);
     vw->ren = NULL;
     vw->win = NULL;
+    vw->top_ren = NULL;
+    vw->top_win = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1225,6 +1344,15 @@ static void view_msg_lines(struct view_msg *m, enum attach_result st,
         m->accent = 0xE0A030;
         break;
     case ATTACH_NO_CHANNEL:
+        /* Opened ahead of the game on purpose (launcher.c, play), so that a
+         * slow card has something on the screen. */
+        if (getenv("PLATREVAMP_DISPLAYS") != NULL) {
+            m->line[0] = "LOADING";
+            m->line[1] = "THE FIRST START TAKES THE LONGEST";
+            m->n = 2;
+            m->accent = 0x50A0E0;
+            break;
+        }
         snprintf(scratch[0], 96, "NO CHANNEL NAMED '%s'", o->name);
         snprintf(scratch[1], 96, "START THE GAME WITH PC_VIEW=%s", o->name);
         m->line[0] = "THE GAME IS NOT RUNNING";
@@ -1332,6 +1460,11 @@ static void viewer_present_message(struct viewer *vw, const struct view_opts *o,
     SDL_SetTextureBlendMode(vw->msg, SDL_BLENDMODE_NONE);
     SDL_UpdateTexture(vw->msg, NULL, px, MSG_W * 4);
 
+    if (vw->top_ren != NULL) {
+        SDL_SetRenderDrawColor(vw->top_ren, 0, 0, 0, 255);
+        SDL_RenderClear(vw->top_ren);
+        SDL_RenderPresent(vw->top_ren);
+    }
     SDL_GetRendererOutputSize(vw->ren, &win_w, &win_h);
     /* Fitted, never stretched: the message keeps its proportions whatever the
      * player has done to the window, including --stretch, which is about the
@@ -1496,7 +1629,8 @@ static void viewer_draw_plates(struct viewer *vw, const SDL_Rect *src,
     if (vw->plate_tex == NULL) {
         vw->plate_tw = 1024;
         vw->plate_th = VIEW_HUD_PLATE_H * 8;
-        vw->plate_tex = SDL_CreateTexture(vw->ren, SDL_PIXELFORMAT_ARGB8888,
+        vw->plate_tex = SDL_CreateTexture(viewer_world_ren(vw),
+                                          SDL_PIXELFORMAT_ARGB8888,
                                           SDL_TEXTUREACCESS_STREAMING,
                                           vw->plate_tw, vw->plate_th);
         if (vw->plate_tex == NULL)
@@ -1542,7 +1676,26 @@ static void viewer_draw_plates(struct viewer *vw, const SDL_Rect *src,
                - (VIEW_HUD_PLATE_H + 1) * sc;
         to.w = bw;
         to.h = bh;
-        SDL_RenderCopy(vw->ren, vw->plate_tex, &box, &to);
+        SDL_RenderCopy(viewer_world_ren(vw), vw->plate_tex, &box, &to);
+    }
+}
+
+/* The world and the names over it, and the window cleared for what goes on
+ * top. Where the world has a window of its own it is finished here: both wait
+ * for the same refresh, so the pair costs one. */
+static void viewer_draw_world(struct viewer *vw, const SDL_Rect *src,
+                              const SDL_Rect *dst, int sw, int sh)
+{
+    SDL_Renderer *ren = viewer_world_ren(vw);
+
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    SDL_RenderCopy(ren, vw->tex[0], src, dst);
+    viewer_draw_plates(vw, src, dst, sw, sh, vw->tex_rs[0]);
+    if (vw->top_ren != NULL) {
+        SDL_RenderPresent(vw->top_ren);
+        SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
+        SDL_RenderClear(vw->ren);
     }
 }
 
@@ -1807,11 +1960,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
                                   win_w, win_h, rects);
         view_sdl_rect(&dst[0], &rects[0]);
         view_sdl_rect(&dst[1], &rects[1]);
-        SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
-        SDL_RenderClear(vw->ren);
-        SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-        viewer_draw_plates(vw, &src0, &dst[0], vw->src_w, vw->src_h,
-                           vw->tex_rs[0]);
+        viewer_draw_world(vw, &src0, &dst[0], vw->src_w, vw->src_h);
         viewer_blit_guest(vw, o, &src1, &dst[1]);
         viewer_draw_ui(vw, win_w, win_h, rects);
         view_frames_note(0);
@@ -1966,10 +2115,7 @@ static void viewer_present(struct viewer *vw, const struct view_opts *o,
     platrevamp_view_screen_rects(&g, sw, sh, vw->sec, win_w, win_h, rects);
     view_sdl_rect(&dst[0], &rects[0]);
     view_sdl_rect(&dst[1], &rects[1]);
-    SDL_SetRenderDrawColor(vw->ren, 0, 0, 0, 255);
-    SDL_RenderClear(vw->ren);
-    SDL_RenderCopy(vw->ren, vw->tex[0], &src0, &dst[0]);
-    viewer_draw_plates(vw, &src0, &dst[0], sw, sh, vw->tex_rs[0]);
+    viewer_draw_world(vw, &src0, &dst[0], sw, sh);
     viewer_blit_guest(vw, o, &src1, &dst[1]);
     viewer_draw_ui(vw, win_w, win_h, rects);
     view_frames_note(s0);
@@ -2046,7 +2192,23 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
 
         if (view_clicks_n > 0)
             view_clicks_post(SDL_GetTicks64() - t0);
+#if !defined(__ANDROID__)
+        if (vw->top_ren != NULL)
+            view_input_panel(SDL_GetWindowID(vw->win));
+#endif
         while (SDL_PollEvent(&ev)) {
+#if !defined(__ANDROID__)
+            if (vw->top_ren != NULL
+                && (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERUP
+                    || ev.type == SDL_FINGERMOTION)) {
+                int tw = 0, th = 0;
+
+                SDL_GetRendererOutputSize(vw->ren, &tw, &th);
+                if (!view_pointer_touch(&ev, SDL_GetWindowID(vw->top_win),
+                                        tw, th))
+                    continue;
+            }
+#endif
             /* Input first, and it says whether it took the event: while a text
              * field is open Escape cancels the field rather than ending the
              * session, and a typed line is not a chord. */
@@ -2512,7 +2674,7 @@ static int viewer_run(struct viewer *vw, const struct view_opts *o,
                         viewer_ui_frame(vw, o, view_input_typing(in));
                     int mx = 0, my = 0;
 
-                    SDL_GetMouseState(&mx, &my);
+                    view_pointer(&mx, &my);
                     if (view_ui_layer_owns_pointer(&vw->ui, &f, mx, my)) {
                         vw->shm->in_touch = 0;
                         in->sent_touch = 0;
@@ -2930,6 +3092,37 @@ int main(int argc, char **argv)
     }
     if (getenv("PLATREVAMP_VIEW_NO_AUDIO") != NULL) o.no_audio = 1;
 
+    /* A handheld whose compositor lays this window over both its panels
+     * (anbernic/port): each DS screen is on one, and the UI belongs on the
+     * lower, which is the one that takes touch. The variable is the name the
+     * compositor knows this window by, apart from the front door's, which the
+     * environment already carries. Said twice because SDL2 reads the first and
+     * an SDL2 that is SDL3 underneath reads the second. */
+    if (getenv("PLATREVAMP_TWO_PANELS") != NULL) {
+        o.ui_screen = VIEW_UI_CANVAS_BOTTOM;
+        mmo_plat_setenv("SDL_VIDEO_WAYLAND_WMCLASS",
+                        getenv("PLATREVAMP_TWO_PANELS"), 1);
+        mmo_plat_setenv("SDL_APP_ID", getenv("PLATREVAMP_TWO_PANELS"), 1);
+    }
+#if !defined(__ANDROID__)
+    /* The same on a system that will not do that, with a window for each panel
+     * (viewer_open_two). The layout is the console's own, so nothing here
+     * makes room in one window for a screen that is in the other. */
+    if (getenv("PLATREVAMP_DISPLAYS") != NULL) {
+        o.ui_screen = VIEW_UI_CANVAS_BOTTOM;
+        o.layout = PLATREVAMP_LAYOUT_STACKED;
+        o.wait_ms = 0;          /* the launcher says when to give up */
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    }
+    if (o.ui_screen == VIEW_UI_CANVAS_BOTTOM
+        && (getenv("PLATREVAMP_DISPLAYS") != NULL
+            || getenv("PLATREVAMP_TWO_PANELS") != NULL)) {
+        view_ui_thumbs_set(1);
+        /* Neither window need have the focus for the pad to be the game's. */
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    }
+#endif
+
     /* The gamepad subsystem is asked for here rather than opened on demand,
      * because a pad plugged in before the window opened arrives as a device
      * event only if something is listening. Not fatal — a machine with no
@@ -2938,6 +3131,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "platrevamp-view: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+#if !defined(__ANDROID__)
+    view_input_pads();
+#endif
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
         fprintf(stderr, "platrevamp-view: no gamepad support here (%s)\n",
                 SDL_GetError());

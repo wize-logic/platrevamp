@@ -886,6 +886,17 @@ static int resume_play(struct ui *u, const char *self)
 }
 #endif
 
+/* A window that was opened ahead of a game that then never came. */
+static void play_view_drop(mmo_proc *view)
+{
+    if (view == NULL)
+        return;
+    mmo_proc_stop(view);
+    mmo_proc_wait(view, NULL);
+    mmo_proc_free(view);
+    live_view = NULL;
+}
+
 /*
  * Run the plan: the port first, then wait for it to publish a page, then the
  * window. Returns 0 when the session ended normally.
@@ -898,8 +909,11 @@ static int play(const mmo_launch_plan *p, struct ui *u)
 {
     struct sess_watch watch;
     char sentence[192];
-    mmo_proc *port, *view;
+    mmo_proc *port, *view = NULL;
     int status = 0, i, rc = 0, dropped = 0;
+    /* On a handheld's own displays the window goes up first and says the game
+     * is loading: there is nothing else on them, and a card is slow. */
+    int window_first = getenv("PLATREVAMP_DISPLAYS") != NULL;
 
 #ifdef MMO_ONE_EXE
     return play_inproc(p, u);
@@ -917,6 +931,14 @@ static int play(const mmo_launch_plan *p, struct ui *u)
     signal(SIGINT, reap_on_signal);
     signal(SIGTERM, reap_on_signal);
 
+    if (window_first) {
+        /* The front door goes first: Weston takes a window that goes later for
+         * a reason to put its own bar over what is left. */
+        launch_gui_hide_for_session();
+        view = mmo_proc_spawn(p->view_argv, NULL, view_log_path());
+        live_view = view;
+    }
+
     /* PLAY_BOOT_TICKS (above play_inproc): a slow boot is waited for, and
      * an exit ends the wait at once. */
     for (i = 0; i < PLAY_BOOT_TICKS; i++) {
@@ -927,6 +949,18 @@ static int play(const mmo_launch_plan *p, struct ui *u)
             say(u, 1, "the game exited before it drew anything (status %d)",
                 status);
             mmo_proc_free(port);
+            play_view_drop(view);
+            return -1;
+        }
+        if (view != NULL && mmo_proc_exited(view, &status)) {
+            say(u, 0, "the window was closed while the game was loading");
+            mmo_proc_free(view);
+            live_view = NULL;
+            mmo_proc_stop(port);
+            mmo_proc_wait(port, NULL);
+            live_port = NULL;
+            mmo_proc_free(port);
+            channel_remove(p->chan);
             return -1;
         }
         if (i == PLAY_BOOT_SLOW_TICKS)
@@ -939,10 +973,12 @@ static int play(const mmo_launch_plan *p, struct ui *u)
         mmo_proc_wait(port, NULL);
         live_port = NULL;
         mmo_proc_free(port);
+        play_view_drop(view);
         return -1;
     }
 
-    view = mmo_proc_spawn(p->view_argv, NULL, view_log_path());
+    if (view == NULL)
+        view = mmo_proc_spawn(p->view_argv, NULL, view_log_path());
     if (view == NULL) {
         say(u, 1, "could not open the window: %s", mmo_plat_error());
         mmo_proc_stop(port);

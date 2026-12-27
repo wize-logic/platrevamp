@@ -5,6 +5,7 @@
  * action layer the guest's own tap-a-player menu runs. */
 
 #include "view_ui_wins.h"
+#include "view_input.h"
 #include "view_ui_gtl.h"
 #include "view_ui_mail.h"
 
@@ -601,7 +602,7 @@ static void wins_draw(void *state, SDL_Renderer *ren, struct view_ui_gpu *g,
     if (!wins_live(w) || !any_open(w))
         return;
 
-    SDL_GetMouseState(&mx, &my);
+    view_pointer(&mx, &my);
     for (i = 0; i < VIEW_UI_WIN_N; i++) {
         struct view_ui_frame_layout L;
 
@@ -819,7 +820,7 @@ static int wins_event(void *state, const SDL_Event *ev,
         return 0;
 
     if (ev->type == SDL_MOUSEWHEEL) {
-        SDL_GetMouseState(&mx, &my);
+        view_pointer(&mx, &my);
         for (i = 0; i < VIEW_UI_WIN_N; i++) {
             id = w->order[i];
             if (!w->w[id].open)

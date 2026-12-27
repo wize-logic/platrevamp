@@ -78,6 +78,10 @@ int view_ui_clampi(int v, int lo, int hi);
  * canvas they are placed on. */
 int view_ui_text_px(int canvas_h);
 
+/* A panel a thumb works: every surface at the largest type size, which is what
+ * their proportions follow. Off unless the window says so. */
+void view_ui_thumbs_set(int on);
+
 /* One step of the panel's alpha ramp: snap to `want` on the first call,
  * then walk toward it by `step`. `*started` is the element's own flag. */
 int view_ui_fade(int alpha, int want, int step, int *started);

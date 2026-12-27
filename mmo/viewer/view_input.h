@@ -82,6 +82,27 @@ void view_input_close_text(struct view_input *in);
 /* Nonzero while the client says a text field is open. */
 int view_input_typing(const struct view_input *in);
 
+/* Where the pointer is, in the window the UI is on: the mouse, or on a
+ * touchscreen the last finger. Everything here asks this and not SDL, because
+ * SDL moves its mouse for a finger only where the event names a window, and
+ * on a bare display (KMS) it names none. */
+void view_pointer(int *x, int *y);
+
+/* A finger, as the left button of that pointer: rewrites a touch event into
+ * the mouse event it stands for and returns 1, or 0 for an event to drop. The
+ * window turns SDL's own such events off first (SDL_HINT_TOUCH_MOUSE_EVENTS).
+ * `other` is a window whose touches are nobody's, or 0. */
+int view_pointer_touch(SDL_Event *ev, Uint32 other, int win_w, int win_h);
+
+/* The touch panel read past the compositor (handheld.h), once a frame before
+ * the events: posts what a finger did as a touch of `window`, and from then on
+ * SDL's own touches are dropped. Nothing without PLATREVAMP_TOUCH. */
+void view_input_panel(Uint32 window);
+
+/* A handheld's own button mapping (handheld.h), if it has one. In place of
+ * starting SDL's pads, and before view_input_attach_present. */
+void view_input_pads(void);
+
 /* One SDL event. Returns nonzero if it was consumed as text — the window's own
  * chords (fullscreen, screenshot) are not, and Escape is only consumed while a
  * field is open, where it cancels the field rather than ending the session. */

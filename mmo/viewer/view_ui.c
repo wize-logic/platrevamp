@@ -72,8 +72,17 @@ int view_ui_hit(const struct platrevamp_rect *r, int x, int y)
     return x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
 }
 
+static int ui_thumbs;
+
+void view_ui_thumbs_set(int on)
+{
+    ui_thumbs = on;
+}
+
 int view_ui_text_px(int canvas_h)
 {
+    if (ui_thumbs)
+        return 20;
     if (canvas_h < 1) canvas_h = 1;
     return view_ui_clampi(canvas_h * 16 / 1080, 12, 20);
 }

@@ -14,6 +14,7 @@
 
 #include "launch_gui.h"
 #include "battle3dcompose.h"
+#include "launch_hand.h"
 
 #include "host_rules.h"
 #include "launch_plan.h"
@@ -36,8 +37,81 @@
 #include "raylib.h"
 #include "rlgl.h" /* rlGetProcAddress, to ask GL what draws here */
 
+#if defined(PLATREVAMP_HANDHELD)
+/* raygui takes the pad's lower button for a click, by its place. There it is
+ * B, and the pad is launch_hand.c's to read. */
+#define GUI_BUTTON_DOWN     IsMouseButtonDown(MOUSE_LEFT_BUTTON)
+#define GUI_BUTTON_PRESSED  IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
+#define GUI_BUTTON_RELEASED IsMouseButtonReleased(MOUSE_LEFT_BUTTON)
+#endif
 #define RAYGUI_IMPLEMENTATION
 #include "raygui.h"
+
+#if defined(PLATREVAMP_HANDHELD)
+/* Every control the pages draw, told to the D-pad as it is drawn. The text
+ * boxes are not: there is nothing on a handheld to type with. */
+static void mark(Rectangle r, int list)
+{
+    if (GuiGetState() != STATE_DISABLED)
+        hand_mark(r, list);
+}
+
+static int marked_button(Rectangle r, const char *text)
+{
+    mark(r, 0);
+    return GuiButton(r, text);
+}
+
+static int marked_check(Rectangle r, const char *text, bool *on)
+{
+    mark(r, 0);
+    return GuiCheckBox(r, text, on);
+}
+
+static int marked_combo(Rectangle r, const char *text, int *active)
+{
+    mark(r, 0);
+    return GuiComboBox(r, text, active);
+}
+
+static int marked_spinner(Rectangle r, const char *text, int *v, int lo,
+                          int hi, bool edit)
+{
+    float w = (float)GuiGetStyle(VALUEBOX, SPINNER_BUTTON_WIDTH);
+
+    mark((Rectangle){ r.x, r.y, w, r.height }, 0);
+    mark((Rectangle){ r.x + r.width - w, r.y, w, r.height }, 0);
+    return GuiSpinner(r, text, v, lo, hi, edit);
+}
+
+static int marked_group(Rectangle r, const char *text, int *active)
+{
+    Rectangle one = r;
+    const char *c;
+
+    for (c = text; c != NULL; c = strchr(c, ';')) {
+        c += *c == ';';
+        mark(one, 0);
+        one.x += r.width + (float)GuiGetStyle(TOGGLE, GROUP_PADDING);
+    }
+    return GuiToggleGroup(r, text, active);
+}
+
+static int marked_list(Rectangle r, char **text, int n, int *scroll,
+                       int *active, int *focus)
+{
+    if (n > 0)
+        mark(r, 4 | (*active > 0 ? 1 : 0) | (*active < n - 1 ? 2 : 0));
+    return GuiListViewEx(r, text, n, scroll, active, focus);
+}
+
+#define GuiButton      marked_button
+#define GuiCheckBox    marked_check
+#define GuiComboBox    marked_combo
+#define GuiSpinner     marked_spinner
+#define GuiToggleGroup marked_group
+#define GuiListViewEx  marked_list
+#endif
 
 #define WIN_W 1024
 #define WIN_H 640
@@ -120,9 +194,15 @@ static struct browse br;
  * smear -- the two lines nobody can afford to squint at -- and one 22px
  * atlas stretched to 42 blurs the wordmark fallback with it. So bake an
  * atlas per size the window actually asks for, on demand, and keep it for
- * the run. Eight sizes is more than this face has.
+ * the run. Eight sizes is more than this face has, at each of three zooms.
  */
-#define FONT_CACHE_MAX 8
+#define FONT_CACHE_MAX 24
+
+/* How much larger than laid out the page is drawn: 1 on a desktop, more on a
+ * handheld's small screen (launch_hand.h). The layout, the mouse and every
+ * size below are in the page's own units; only the glyphs are baked at what
+ * they come to on the glass. */
+static float ui_zoom = 1.0f;
 
 static char  font_face[2][512];
 static Font  font_bake[2][FONT_CACHE_MAX];
@@ -178,6 +258,7 @@ static Font ui_font(int bold, int px)
 
     if (!have_font)
         return GetFontDefault();
+    px = (int)((float)px * ui_zoom + 0.5f);
     if (bold != 0 && font_face[1][0] == '\0')
         bold = 0;
     for (i = 0; i < font_bake_n[bold]; i++)
@@ -189,8 +270,10 @@ static Font ui_font(int bold, int px)
     if (f.texture.id == 0)
         return font_bake_n[bold] > 0 ? font_bake[bold][0] : GetFontDefault();
     /* Drawn one atlas texel to one pixel, so point sampling is the sharp
-     * choice here; bilinear would only put the blur back. */
-    SetTextureFilter(f.texture, TEXTURE_FILTER_POINT);
+     * choice here; bilinear would only put the blur back. Zoomed, the two
+     * can be a fraction apart, and points then lose a row of a letter. */
+    SetTextureFilter(f.texture, ui_zoom > 1.0f ? TEXTURE_FILTER_BILINEAR
+                                               : TEXTURE_FILTER_POINT);
     i = font_bake_n[bold]++;
     font_bake_px[bold][i] = px;
     font_bake[bold][i] = f;
@@ -210,6 +293,31 @@ static Vector2 text_dim(int bold, const char *s, float size)
     return MeasureTextEx(ui_font(bold, px), s, (float)px, 1.0f);
 }
 
+/* The page's size in its own units. */
+static int gui_w(void)
+{
+    return (int)((float)GetScreenWidth() / ui_zoom);
+}
+
+static int gui_h(void)
+{
+    return (int)((float)GetScreenHeight() / ui_zoom);
+}
+
+static void gui_begin(void)
+{
+    BeginDrawing();
+    if (ui_zoom > 1.0f)
+        BeginMode2D((Camera2D){ .zoom = ui_zoom });
+}
+
+static void gui_end(void)
+{
+    if (ui_zoom > 1.0f)
+        EndMode2D();
+    EndDrawing();
+}
+
 /* Glyphs land on whole pixels or they sample between two of them, which is
  * the other half of a soft line of small type. */
 static void text_at(int bold, const char *s, float x, float y, float size,
@@ -218,7 +326,8 @@ static void text_at(int bold, const char *s, float x, float y, float size,
     int px = ui_px(size);
 
     DrawTextEx(ui_font(bold, px), s,
-               (Vector2){ floorf(x + 0.5f), floorf(y + 0.5f) }, (float)px,
+               (Vector2){ floorf(x * ui_zoom + 0.5f) / ui_zoom,
+                          floorf(y * ui_zoom + 0.5f) / ui_zoom }, (float)px,
                1.0f, c);
 }
 
@@ -862,8 +971,10 @@ static int password_box(Rectangle r, char *pass, int cap, bool *edit)
 
 void launch_gui_hide_for_session(void)
 {
-    if (IsWindowReady())
+    if (IsWindowReady()) {
         SetWindowState(FLAG_WINDOW_HIDDEN);
+        hand_session(1);
+    }
 }
 
 static int do_play(struct launch_gui_host *host, int *playing)
@@ -871,11 +982,12 @@ static int do_play(struct launch_gui_host *host, int *playing)
     if (host->play == NULL || *playing)
         return 0;
     *playing = 1;
-    EndDrawing();
+    gui_end();
     /* Stay mapped until the game window exists. Hiding first leaves WSLg
      * with nothing to hand keyboard focus to, and the new X11 window
      * never sees a key. */
     host->play(host->ctx);
+    hand_session(0);
     ClearWindowState(FLAG_WINDOW_HIDDEN);
     SetWindowFocused();
     *playing = 0;
@@ -888,8 +1000,9 @@ static int do_play_offline(struct launch_gui_host *host, int *playing)
     if (host->play_offline == NULL || *playing)
         return 0;
     *playing = 1;
-    EndDrawing();
+    gui_end();
     host->play_offline(host->ctx);
+    hand_session(0);
     ClearWindowState(FLAG_WINDOW_HIDDEN);
     SetWindowFocused();
     *playing = 0;
@@ -967,8 +1080,8 @@ static const char *slot_labels(void)
 
 static int draw_restore(struct launch_gui_host *host)
 {
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
     float ww = 520.0f, wh = 392.0f;
     float wx, wy, by, listy;
     Rectangle panel, box;
@@ -1012,6 +1125,10 @@ static int draw_restore(struct launch_gui_host *host)
     box = (Rectangle){ wx + 20.0f, listy, ww - 40.0f,
                        wy + wh - listy - 96.0f };
     GuiListViewEx(box, rs.ptr, rs.n, &rs.scroll, &rs.active, &rs.focus);
+    if (IsKeyPressed(KEY_DOWN) && rs.active < rs.n - 1)
+        rs.active++;
+    if (IsKeyPressed(KEY_UP) && rs.active > 0)
+        rs.active--;
 
     /*
      * Carrying the game to another machine, which is the row that needs the
@@ -1019,6 +1136,7 @@ static int draw_restore(struct launch_gui_host *host)
      * the save, and that is what lets the far machine's server still check it.
      * A bare `platinum.sav` copied by hand arrives with none of that.
      */
+    if (!HAND_BUILD) {     /* both open a desktop's file window */
     by = wy + wh - 76.0f;
     if (host->save_export == NULL)
         GuiDisable();
@@ -1038,6 +1156,7 @@ static int draw_restore(struct launch_gui_host *host)
     }
     if (host->save_import == NULL)
         GuiEnable();
+    }
 
     by = wy + wh - 40.0f;
     if (rs.active < 0 || rs.active >= rs.n || host->restore == NULL)
@@ -1116,8 +1235,8 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
                                int online)
 {
     mmo_launch_settings *s = host->set;
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
     float ww, wh, wx, wy;
     float logo_w, logo_h, logo_x, logo_y;
     Rectangle panel, user_l, pass_l, user_b, pass_b, login_b, rem_b;
@@ -1190,6 +1309,9 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         Rectangle play_b, res_b, on_b;
         char title[32];
         int slot = host->slot != NULL ? host->slot(host->ctx) : 1;
+        /* A handheld has nothing to type an account with: its row in
+         * settings.txt is what offers this. */
+        int can_online = !HAND_BUILD || s->user[0] != '\0';
 
         ww = 440.0f;
         wh = 174.0f + (rom_warn ? 22.0f : 0.0f);
@@ -1212,7 +1334,8 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
         gap = 16.0f;
         col_w = (ww - pad * 2.0f - gap) * 0.5f;
         play_b = (Rectangle){ wx + pad, wy + top, ww - pad * 2.0f, 50.0f };
-        res_b = (Rectangle){ wx + pad, wy + top + 62.0f, col_w, 30.0f };
+        res_b = (Rectangle){ wx + pad, wy + top + 62.0f,
+                             can_online ? col_w : ww - pad * 2.0f, 30.0f };
         on_b = (Rectangle){ wx + pad + col_w + gap, wy + top + 62.0f,
                             col_w, 30.0f };
 
@@ -1236,7 +1359,7 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
             GuiEnable();
         if (host->play == NULL)
             GuiDisable();
-        if (GuiButton(on_b, "Play online..."))
+        if (can_online && GuiButton(on_b, "Play online..."))
             go_online = 1;
         if (host->play == NULL)
             GuiEnable();
@@ -1423,7 +1546,19 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     }
 
     /* Right rail: retail CP1 buttons are 200x26, stacked from the bottom. */
-    {
+    if (HAND_BUILD) {
+        float bw = 200.0f, bh = 38.0f;
+        float bx = (float)sw - bw - 12.0f;
+        float by = (float)sh - (bh * 2.0f + 20.0f);
+
+        DrawRectangleRounded((Rectangle){ bx - 6.0f, by - 6.0f, bw + 12.0f,
+                                          bh * 2.0f + 20.0f },
+                             0.12f, 4, (Color){ 20, 24, 28, 200 });
+        if (GuiButton((Rectangle){ bx, by, bw, bh }, "Settings"))
+            return VIEW_SETTINGS;
+        if (GuiButton((Rectangle){ bx, by + bh + 8.0f, bw, bh }, "Exit"))
+            return -1;
+    } else {
         float bw = 200.0f, bh = 26.0f;
         float bx = (float)sw - bw - 8.0f;
         float by = (float)sh - (bh * 4.0f + 20.0f);
@@ -1457,7 +1592,10 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
             text_over_art(0, host->conn, panel.x, y, 15.0f, cc);
             y += 19.0f;
         }
-        if (line[0] != '\0')
+        /* A handheld's front page has no room for the sentences, only for
+         * what went wrong. */
+        if (line[0] != '\0'
+            && (!HAND_BUILD || (host->status_bad != NULL && *host->status_bad)))
             text_over_art(0, line, panel.x, y, 15.0f, c);
     }
 
@@ -1505,11 +1643,40 @@ static int launch_gui_logingui(struct launch_gui_host *host, Texture2D wordmark,
     return online ? VIEW_ONLINE : VIEW_LOGIN;
 }
 
+/*
+ * The handheld's, which is all of them. The rest of this window's settings are
+ * a desktop's -- the shape of a window, a keyboard's keys, a file manager, a
+ * graphics card's lighting -- or are settled there by the start script: the
+ * cartridges, both screens and the console's own picture (docs/ANBERNIC.md).
+ */
+static int draw_hand_settings(mmo_launch_settings *s)
+{
+    float ww = 520.0f, wh = 254.0f;
+    float wx = ((float)gui_w() - ww) * 0.5f, wy = ((float)gui_h() - wh) * 0.5f;
+    float lx = wx + 24.0f, fx = wx + 180.0f, fw = ww - 204.0f, y = wy + 56.0f;
+    bool sound = s->audio != 0;
+
+    draw_frame((Rectangle){ wx, wy, ww, wh }, "Settings");
+    label_left((Rectangle){ lx, y, 150, 34 }, "Buttons");
+    GuiComboBox((Rectangle){ fx, y, fw, 34 },
+                "normal;Start opens the menu;L works as A", &s->button_mode);
+    y += 46;
+    label_left((Rectangle){ lx, y, 150, 34 }, "Soundtrack");
+    GuiComboBox((Rectangle){ fx, y, fw, 34 }, soundtrack_opts, &s->soundtrack);
+    y += 50;
+    GuiCheckBox((Rectangle){ fx, y, 26, 26 }, "Sound", &sound);
+    s->audio = sound;
+    if (GuiButton((Rectangle){ wx + ww - 144.0f, wy + wh - 52.0f, 120, 36 }, "Back")
+        || IsKeyPressed(KEY_ESCAPE))
+        return VIEW_LOGIN;
+    return VIEW_SETTINGS;
+}
+
 static int draw_settings(struct launch_gui_host *host, bool *edit)
 {
     mmo_launch_settings *s = host->set;
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
     float ww = 640.0f, wh = 418.0f;
     float wx, wy, y, lx, fx, fw;
     Rectangle panel;
@@ -1698,7 +1865,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
         if (mmo_plat_log_dir(logs, sizeof logs) == 0)
             mmo_plat_open_folder(logs);
     }
-    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
+    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back")
+        || IsKeyPressed(KEY_ESCAPE))
         return VIEW_LOGIN;
     return VIEW_SETTINGS;
 }
@@ -1708,8 +1876,8 @@ static int draw_settings(struct launch_gui_host *host, bool *edit)
 static int draw_graphics(struct launch_gui_host *host, int from_settings)
 {
     mmo_launch_settings *s = host->set;
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
     /* 492: the 460 this was after it lost its pacing row (the frame shrank
      * with the content, rather than leaving a hand's width of nothing
      * between Fullscreen and Back), one row more for the season's colour
@@ -1906,7 +2074,8 @@ static int draw_graphics(struct launch_gui_host *host, int from_settings)
         s->dev_mods = dm;
     }
 
-    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back"))
+    if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 }, "Back")
+        || IsKeyPressed(KEY_ESCAPE))
         return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;
     return VIEW_GRAPHICS;
 }
@@ -1997,9 +2166,9 @@ void launch_gui_progress(const char *line)
     if (now - last < 0.05)
         return;
     last = now;
-    sw = GetScreenWidth();
-    sh = GetScreenHeight();
-    BeginDrawing();
+    sw = gui_w();
+    sh = gui_h();
+    gui_begin();
     if (gui_bg.id != 0)
         cover_texture(gui_bg, sw, sh);
     else
@@ -2013,14 +2182,15 @@ void launch_gui_progress(const char *line)
     text_at(0, "the game starts when this finishes",
             panel.x + 24.0f, panel.y + 84.0f, 15.0f,
             (Color){ 150, 160, 170, 255 });
-    EndDrawing();
+    gui_end();
 }
 
 static int draw_controls(struct launch_gui_host *host, int from_settings)
 {
     mmo_launch_settings *s = host->set;
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
+    int leave;
     float ww = 640.0f, wh = 336.0f;
     float wx, wy, y0, colw;
     Rectangle panel;
@@ -2069,6 +2239,7 @@ static int draw_controls(struct launch_gui_host *host, int from_settings)
 
     /* The listening row takes the next key. Esc backs out; a key this table
      * cannot name is refused with a line, never bound to a guess. */
+    leave = ctl_wait < 0 && IsKeyPressed(KEY_ESCAPE);
     if (ctl_wait >= 0) {
         if (IsKeyPressed(KEY_ESCAPE)) {
             ctl_wait = -1;
@@ -2119,7 +2290,7 @@ static int draw_controls(struct launch_gui_host *host, int from_settings)
         ctl_note[0] = '\0';
     }
     if (GuiButton((Rectangle){ wx + ww - 120.0f, wy + wh - 44.0f, 96, 28 },
-                  "Back")) {
+                  "Back") || leave) {
         ctl_wait = -1;
         ctl_note[0] = '\0';
         return from_settings ? VIEW_SETTINGS : VIEW_LOGIN;
@@ -2129,8 +2300,8 @@ static int draw_controls(struct launch_gui_host *host, int from_settings)
 
 static int draw_browse(mmo_launch_settings *s)
 {
-    int sw = GetScreenWidth();
-    int sh = GetScreenHeight();
+    int sw = gui_w();
+    int sh = gui_h();
     float ww = (float)sw - 120.0f, wh = (float)sh - 80.0f;
     float wx = 60.0f, wy = 40.0f;
     Rectangle panel, box;
@@ -2386,6 +2557,20 @@ static void frame_pacing(void)
     frames = -1;
 }
 
+/* A page as large as this screen has room for it, on a handheld; the numbers
+ * are each page's own with a margin. A desktop's window is the player's. */
+static void zoom_for(int view)
+{
+    float z = view == VIEW_GRAPHICS ? hand_zoom(584.0f, 580.0f)
+                                    : hand_zoom(680.0f, 512.0f);
+
+    if (z == ui_zoom)
+        return;
+    ui_zoom = z;
+    SetMouseScale(1.0f / z, 1.0f / z);
+    style_login();
+}
+
 int launch_gui_run(struct launch_gui_host *host)
 {
     mmo_launch_settings *s;
@@ -2412,9 +2597,17 @@ int launch_gui_run(struct launch_gui_host *host)
      * `windows/dev.sh trace hot`). The display paces it now; the cap is only
      * the fallback for a driver that overrides vsync off, found by the first
      * frames arriving faster than any display draws them (frame_pacing). */
+    hand_begin();
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(WIN_W, WIN_H, "Platinum Revamped");
+    {
+        char pic[1024] = "", name[1024] = "";
+
+        find_res(pic, sizeof pic, "bg.png");
+        find_res(name, sizeof name, "wordmark.png");
+        hand_open(pic, name);
+    }
     SetExitKey(KEY_NULL);
     SetTargetFPS(0);
 
@@ -2473,19 +2666,20 @@ int launch_gui_run(struct launch_gui_host *host)
         int next;
         if (br.on)
             view = VIEW_BROWSE;
+        zoom_for(view);
 
-        BeginDrawing();
+        gui_begin();
         if (gui_bg.id != 0)
-            cover_texture(gui_bg, GetScreenWidth(), GetScreenHeight());
+            cover_texture(gui_bg, gui_w(), gui_h());
         else
             ClearBackground((Color){ 18, 28, 36, 255 });
-        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
+        DrawRectangle(0, 0, gui_w(), gui_h(),
                       (Color){ 0, 0, 0, 70 });
 
         if (view == VIEW_BROWSE)
             next = draw_browse(s);
         else if (view == VIEW_SETTINGS)
-            next = draw_settings(host, edit);
+            next = HAND_BUILD ? draw_hand_settings(s) : draw_settings(host, edit);
         else if (view == VIEW_RESTORE)
             next = draw_restore(host);
         else if (view == VIEW_GRAPHICS)
@@ -2501,7 +2695,8 @@ int launch_gui_run(struct launch_gui_host *host)
         if (next == VIEW_CONTROLS && view != VIEW_CONTROLS)
             ctl_from_settings = view == VIEW_SETTINGS;
 
-        EndDrawing();
+        hand_frame(view, ui_zoom);
+        gui_end();
         frame_pacing();
         if (shot_left > 0 && --shot_left == 0) {
             TakeScreenshot(shot_path);
@@ -2527,6 +2722,7 @@ int launch_gui_run(struct launch_gui_host *host)
                 UnloadFont(font_bake[b][i]);
         font_bake_n[0] = font_bake_n[1] = 0;
     }
+    hand_close();
     CloseWindow();
     return 0;
 }
