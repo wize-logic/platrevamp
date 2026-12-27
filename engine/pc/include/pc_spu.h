@@ -123,7 +123,7 @@ unsigned pc_spu_latch(void);
  * hardware DID rather than what it last asked for.
  *
  * Called at the end of the latch and again after the frame's mix
- * (pc_audio_commit). The second call is the one that matters: the latch runs
+ * (pc_audio.c's audio_commit). The second call is the one that matters: the latch runs
  * once a frame, and a one-shot that ends mid-mix would otherwise still read
  * as playing for the rest of that frame and through the next frame's driver
  * pass. See the definition in pc/hw/pc_spu.c for what that cost.
@@ -284,8 +284,7 @@ void pc_audio_set_sink(void (*sink)(void));
 
 /* Host PCM laid over the console's mix on its way into the ring: `fn` adds
  * `frames` stereo frames at `rate` Hz into `dst` (saturating is its job). It
- * runs on the guest's thread from pc_audio_commit, after the PCM hash is
- * taken, so a run with no overlay -- or one that adds nothing -- publishes
+ * runs on the guest's thread, so a run with no overlay -- or one that adds nothing -- publishes
  * exactly the console's samples. NULL (the default) is no overlay. */
 void pc_audio_set_overlay(void (*fn)(int16_t *dst, unsigned frames, uint32_t rate));
 

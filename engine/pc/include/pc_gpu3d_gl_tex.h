@@ -3,8 +3,8 @@
  * holds (PERF_3D.md 5.3, the first of the 3DS pilot's settled answers).
  *
  * THE CONVERTER IS texture_lookup() WITH THE WRAPPING TAKEN OUT AND THE
- * EXPANSION PUT IN -- the same sentence 3ds/src/3ds_tex3d.h opens with,
- * because this file is that converter re-aimed: the 3DS wanted PICA
+ * EXPANSION PUT IN -- the old 3DS port's converter,
+ * re-aimed: the 3DS wanted PICA
  * swizzle order and 0xRRGGBBAA words, a GL upload wants linear rows of
  * RGBA8 bytes, and everything between the guest bytes and the pixel is
  * identical arithmetic with an exact oracle. The oracle is the software

@@ -1,6 +1,6 @@
 /*
  * pc/src/pc_gpu3d_gl_tex.c -- see pc_gpu3d_gl_tex.h. Started from
- * 3ds/src/3ds_tex3d.c (11.9(b1), the pilot whose oracle run this file
+ * the old 3DS port's converter (11.9(b1), the pilot whose oracle run this file
  * repeats) and diverged where the target differs: the output is linear
  * RGBA8 rows instead of PICA-swizzled 0xRRGGBBAA blocks, and the guest
  * reads go through the rasterizer's own latched slots instead of a vram

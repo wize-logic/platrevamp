@@ -39,12 +39,6 @@
 @
 @ Three instructions, and the first two are the cartridge's own.
 @
-@ THIS FILE HAS A TWIN: 3ds/src/3ds_div0_wrap.s, which is the same answer for
-@ the 3DS's ARM11 and was written first, validated on hardware, and is where
-@ the fuller argument lives. Two copies of four instructions is a fork
-@ waiting to happen; they should become one file when someone is next in
-@ 3ds/ and can build it.
-@
 @ INT_MIN / -1 is not handled and needs nothing. On x86 it raises the same
 @ #DE as a zero divisor and pc_div0.c deliberately lets it die, because the
 @ cartridge's answer for it was never observed. On ARM there is no trap:

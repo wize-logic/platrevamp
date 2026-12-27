@@ -53,23 +53,6 @@ static long pc_pwrite(int fd, const void *buf, unsigned len, long long off) {
 #define pread(fd, buf, len, off)  pc_pread(fd, buf, len, off)
 #define pwrite(fd, buf, len, off) pc_pwrite(fd, buf, len, off)
 #define ssize_t long
-#elif defined(__3DS__)
-/* Same absence, different C library: newlib has neither call. The seek+read
- * pair is equivalent for the same reason it is on Windows -- every access
- * here names its own offset and there is one thread -- with the one
- * difference that it moves the file position, which nothing in this file
- * reads. */
-#include <unistd.h>
-static ssize_t pc_pread(int fd, void *buf, size_t len, off_t off) {
-    if (lseek(fd, off, SEEK_SET) < 0) return -1;
-    return read(fd, buf, len);
-}
-static ssize_t pc_pwrite(int fd, const void *buf, size_t len, off_t off) {
-    if (lseek(fd, off, SEEK_SET) < 0) return -1;
-    return write(fd, buf, len);
-}
-#define pread(fd, buf, len, off)  pc_pread(fd, buf, len, off)
-#define pwrite(fd, buf, len, off) pc_pwrite(fd, buf, len, off)
 #endif
 #include <limits.h>
 #include <stdio.h>
@@ -79,27 +62,6 @@ static ssize_t pc_pwrite(int fd, const void *buf, size_t len, off_t off) {
 
 static int sRomFd = -1;
 
-#if defined(__3DS__)
-/* The search happened at mount time: 3ds/src/3ds_rom.c tries the image packed
- * into the 3dsx first and the SD card second, and hands back whichever it
- * opened. There is nothing for this side to look for -- no executable
- * directory to walk to, no environment to read, and a working directory that
- * depends on the loader. */
-static const char *rom_path(char *buf, size_t bufsize)
-{
-    extern int rom_fs_init(void);
-    extern const char *rom_fs_path(void);
-
-    (void)buf;
-    (void)bufsize;
-    if (rom_fs_path() == NULL) {
-        (void)rom_fs_init();
-    }
-    /* Still nothing: neither place had an image. Hand back the one the 3dsx
-     * is meant to carry so the failure below names a path. */
-    return rom_fs_path() ? rom_fs_path() : "romfs:/pokeplatinum.us.nds";
-}
-#else
 static const char *rom_path(char *buf, size_t bufsize)
 {
     const char *env = getenv("PC_ROM");
@@ -140,7 +102,6 @@ static const char *rom_path(char *buf, size_t bufsize)
     }
     return "build/rom/pokeplatinum.us.nds";
 }
-#endif
 
 int pc_rom_init(void)
 {
@@ -357,12 +318,11 @@ static void backup_rotate(void)
  * image goes to a temporary beside it, and only a complete temporary is
  * renamed over the save.
  *
- * THE UNLINK BEFORE THE RENAME IS THE 3DS's. POSIX rename replaces the
- * destination; libctru's SD device is FAT through FSUSER_RenameFile, which
- * fails when the destination exists. Removing it first costs a window where
- * neither name holds the current save -- but the temporary is complete by
- * then, so backup_ready() below adopts it on the next launch, and that is a
- * smaller hole than the one it closes.
+ * THE UNLINK BEFORE THE RENAME IS FOR WINDOWS. POSIX rename replaces the
+ * destination; the C runtime's there fails when it exists. Removing it first
+ * costs a window where neither name holds the current save -- but the
+ * temporary is complete by then, so backup_ready() below adopts it on the next
+ * launch, and that is a smaller hole than the one it closes.
  *
  * A failed rename falls back to writing the save directly rather than losing
  * it. That is the old behaviour and the old risk, taken only when the safe
@@ -489,19 +449,6 @@ static int backup_ready(CARDiCommandArg *cmd)
     }
     memset(sBackupImage, 0xFF, sBackupSize);
 
-#if defined(__3DS__)
-    /*
-     * No environment to read on this console, and the rule the other hosts
-     * follow -- the save sits beside the ROM -- cannot be applied: the usual
-     * ROM is packed inside the 3dsx and romfs: is read-only. 3ds/src/3ds_rom.c
-     * names the SD-card directory instead and makes it if the card has none.
-     */
-    {
-        extern const char *rom_save_path(void);
-
-        snprintf(sSavePath, sizeof sSavePath, "%s", rom_save_path());
-    }
-#else
     {
         const char *env = getenv("PC_SAVE");
         if (env && strcmp(env, "none") == 0) {
@@ -514,7 +461,6 @@ static int backup_ready(CARDiCommandArg *cmd)
                      rom_path(buf, sizeof buf));
         }
     }
-#endif
     if (sSavePath[0]) {
         int fd;
 

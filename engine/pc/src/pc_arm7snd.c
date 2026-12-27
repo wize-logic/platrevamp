@@ -45,17 +45,9 @@ extern struct SNDWork arm7_SNDi_Work;
 
 /*
  * The three registers this file reaches directly -- SOUNDBIAS, and the SPU
- * page the heartbeat sums -- are guest addresses, and a guest address is a
- * host address only on the PC port. On the 3DS the I/O page is a row of the
- * guest slab, so the base is a pointer set once the slab exists. Same store
- * either way; the offset arithmetic is the DS's on both.
+ * page the heartbeat sums -- are guest addresses, which are host addresses.
  */
-#if defined(__3DS__)
-extern unsigned char *armrec_io_base;
-#define A7SND_IO(a) ((void *)(armrec_io_base + ((unsigned)(a) - 0x04000000u)))
-#else
 #define A7SND_IO(a) ((void *)(uintptr_t)(a))
-#endif
 
 /* ---------------------------------------------------------------- the
  * driver's entry points (renamed objects) */
@@ -280,8 +272,7 @@ void arm7_SND_SendWakeupMessage(void) { wake_pending = 1; }
 
 /*
  * How much of the driver has actually run. Both are for a port that has come
- * up silent and has no stderr to ask -- the 3DS reads them into its own
- * report (3ds/src/3ds_snd_watch.c) and they separate the two silences that
+ * up silent, and they separate the two silences that
  * look identical from the SPU end: a driver that is never pumped, and one that
  * is pumped but never asked for a sound.
  */

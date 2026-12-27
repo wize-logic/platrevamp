@@ -2,8 +2,8 @@
  * pc/include/pc_gpu3d_gl.h -- the 3D layer's second producer (PERF_3D.md
  * Phase 5), behind the seam pc_gpu3d_soft_defer() already cut.
  *
- * THE SEAM IS A QUESTION, NOT AN UPLOAD, the same shape the 3DS port proved
- * on real silicon (3ds/src/3ds_layer3d.h): vblank records that a frame is
+ * THE SEAM IS A QUESTION, NOT AN UPLOAD, the same shape the old 3DS port
+ * proved on real silicon: vblank records that a frame is
  * due, and whichever producer is selected answers the line reads. The
  * consumers -- pc_gpu3d_soft_line()'s native point-sample and the HD
  * compose's fine grid -- must not know which renderer answered, so a GPU

@@ -44,26 +44,10 @@ static unsigned ring_level;
 static uint64_t audio_frames;
 static uint64_t audio_overruns;
 
-/*
- * 12.2 (3DS): THE MIX CAN RUN ON ANOTHER CORE, ONE FRAME BEHIND. The frame
- * boundary is split into three steps a caller may run on two threads --
- * prepare (the registers: configure and latch, on the guest's thread), mix
- * (samples into a buffer, anywhere), commit (the buffer into the ring and
- * the WAV, on the guest's thread) -- and an offload hook that owns the
- * order. Without one, pc_audio_advance() runs the three in a row and the
- * ring and the WAV get exactly the samples they always did.
- *
- * The PCM hash is over every sample in MIX order and is published at
- * commit, so what a report reads covers exactly the frames the ring has;
- * two runs, one thread and two, must publish the same hash over the same
- * frames -- that is the gate a second core has to pass.
- */
+/* A frame's samples go through in stages of this many: prepare latches the
+ * registers, mix fills a stage, commit hands it to the ring and the WAV. */
 #define AUDIO_STAGE 4096u
 static int16_t stage[AUDIO_STAGE * 2];
-static void (*audio_offload)(uint64_t cycles);
-static uint64_t pcm_hash_mixing = 0xcbf29ce484222325ull;   /* FNV-1a 64 */
-static uint64_t pcm_hash_published = 0xcbf29ce484222325ull;
-static uint64_t audio_mixed;
 
 static FILE    *wav;
 static uint32_t wav_frames;
@@ -102,13 +86,6 @@ unsigned pc_audio_read(int16_t *dst, unsigned frames)
 
 uint64_t pc_audio_frames(void)   { return audio_frames; }
 uint64_t pc_audio_overruns(void) { return audio_overruns; }
-uint64_t pc_audio_mixed(void)    { return audio_mixed; }
-uint64_t pc_audio_pcm_hash(void) { return pcm_hash_published; }
-
-void pc_audio_set_offload(void (*fn)(uint64_t cycles))
-{
-    audio_offload = fn;
-}
 
 /* ------------------------------------------------------------------ */
 /* The WAV file                                                        */
@@ -267,7 +244,7 @@ void pc_audio_set_sink(void (*sink)(void))
     audio_sink = sink;
 }
 
-unsigned pc_audio_prepare(uint64_t cycles)
+static unsigned audio_prepare(uint64_t cycles)
 {
     uint64_t steps;
 
@@ -285,7 +262,7 @@ unsigned pc_audio_prepare(uint64_t cycles)
     return steps > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned)steps;
 }
 
-void pc_audio_mix(int16_t *dst, unsigned steps)
+static void audio_mix(int16_t *dst, unsigned steps)
 {
     unsigned i;
 
@@ -299,12 +276,6 @@ void pc_audio_mix(int16_t *dst, unsigned steps)
         }
         dst[i * 2 + 0] = s[0];
         dst[i * 2 + 1] = s[1];
-        /* Four bytes a sample frame, little-endian, whatever the host is. */
-        pcm_hash_mixing = (pcm_hash_mixing ^ (uint8_t)s[0]) * 0x100000001b3ull;
-        pcm_hash_mixing = (pcm_hash_mixing ^ (uint8_t)(s[0] >> 8)) * 0x100000001b3ull;
-        pcm_hash_mixing = (pcm_hash_mixing ^ (uint8_t)s[1]) * 0x100000001b3ull;
-        pcm_hash_mixing = (pcm_hash_mixing ^ (uint8_t)(s[1] >> 8)) * 0x100000001b3ull;
-        audio_mixed++;
     }
 }
 
@@ -315,7 +286,7 @@ void pc_audio_set_overlay(void (*fn)(int16_t *dst, unsigned frames, uint32_t rat
     audio_overlay = fn;
 }
 
-void pc_audio_commit(const int16_t *src, unsigned steps)
+static void audio_commit(const int16_t *src, unsigned steps)
 {
     static int16_t over[AUDIO_STAGE * 2];
     static int overlaid;
@@ -334,7 +305,7 @@ void pc_audio_commit(const int16_t *src, unsigned steps)
 
             memcpy(over, src + done * 2, n * 2 * sizeof(int16_t));
             audio_overlay(over, n, pc_spu_rate());
-            pc_audio_commit(over, n);
+            audio_commit(over, n);
             done += n;
         }
         overlaid = 0;
@@ -348,9 +319,7 @@ void pc_audio_commit(const int16_t *src, unsigned steps)
      * away, on the far side of the driver's next pass, so without this the
      * driver polls a channel it has already finished and reads "still
      * playing" -- then fades it, and the fade replays as a keyon. Commit runs
-     * on the guest's thread (the 3DS offload splits prepare/mix/commit and
-     * keeps this one there), which is what makes it the right place rather
-     * than the end of pc_audio_mix.
+     * after the whole stage is mixed, which is what makes it the right place.
      */
     pc_spu_publish();
 
@@ -364,7 +333,6 @@ void pc_audio_commit(const int16_t *src, unsigned steps)
             wav_frames++;
         }
     }
-    pcm_hash_published = pcm_hash_mixing;
 
     if (steps > 0 && audio_sink != NULL) {
         audio_sink();
@@ -379,17 +347,12 @@ void pc_audio_advance(uint64_t cycles)
 {
     unsigned steps;
 
-    if (audio_offload != NULL) {
-        audio_offload(cycles);
-        return;
-    }
-
-    steps = pc_audio_prepare(cycles);
+    steps = audio_prepare(cycles);
     while (steps > 0) {
         unsigned n = steps < AUDIO_STAGE ? steps : AUDIO_STAGE;
 
-        pc_audio_mix(stage, n);
-        pc_audio_commit(stage, n);
+        audio_mix(stage, n);
+        audio_commit(stage, n);
         steps -= n;
     }
 }

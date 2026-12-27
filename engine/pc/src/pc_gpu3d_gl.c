@@ -26,7 +26,7 @@
  * polygon ID beside the picture.
  *
  * THE RENDERER IS THE 3DS PILOT'S SETTLED ANSWERS, RE-AIMED AT GLES
- * (3ds/src/3ds_pica3d.c and 3ds_pica3d_gpu.c are the derivations; each
+ * (that port is gone from the tree, and git history has it; each
  * rule below names its own). The geometry engine has already done the
  * matrices, the lighting, the clipping and the viewport transform, so a
  * vertex goes out as (ndc*w, z, w): the GPU divides by w, recovers the
@@ -2908,7 +2908,7 @@ static unsigned gl_wrap(int mode)
 }
 
 /*
- * One vertex into the array -- 3ds_pica3d.c's transform, GL flavour. The
+ * One vertex into the array -- the 3DS pilot's transform, GL flavour. The
  * divide is undone before it happens: (ndc * w, z, w), so the GPU's own
  * divide recovers the screen position the DS computed and interpolates
  * every attribute against the same w the DS used.

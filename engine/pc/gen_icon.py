@@ -23,9 +23,6 @@ Outputs, all under the build directory:
                      platforms with no resource section -- which is how the
                      Linux viewer and launcher get the same picture.
 
-  icon48.png         under --png, and only there: the 48x48 smdhtool wants
-  banner.png         and the 256x128 the 3DS Home Menu shows above it.
-
 Everything is drawn at 4x and box-filtered down, which is the whole of the
 antialiasing story here.
 """
@@ -118,42 +115,6 @@ def draw(n):
                 row.append((0, 0, 0, 0))
             else:
                 row.append((r // a, g // a, b // a, a // area))
-        out.append(row)
-    return out
-
-
-BANNER_BG_TOP = (0x2A, 0x2F, 0x3C)
-BANNER_BG_BOT = (0x10, 0x12, 0x18)
-
-
-def draw_banner(w=256, h=128):
-    """The 3DS Home Menu banner: the same handheld, centred on darker slate.
-
-    The device is drawn by draw() and composited, so the banner and the icon
-    can never drift apart -- there is one piece of artwork here, at two sizes.
-    The background is darker than the body's own gradient at every row, which
-    with the bright rim is what keeps the silhouette off it at Home Menu size.
-    """
-    n = int(h * 0.875)
-    dev = draw(n)
-    x0, y0 = (w - n) // 2, (h - n) // 2
-
-    out = []
-    for y in range(h):
-        bg = _lerp(BANNER_BG_TOP, BANNER_BG_BOT, y / (h - 1))
-        row = []
-        for x in range(w):
-            p = (0, 0, 0, 0)
-            if x0 <= x < x0 + n and y0 <= y < y0 + n:
-                p = dev[y - y0][x - x0]
-            a = p[3]
-            if a == 0:
-                row.append(bg + (255,))
-            elif a == 255:
-                row.append(p[:3] + (255,))
-            else:
-                row.append(tuple((p[i] * a + bg[i] * (255 - a)) // 255
-                                 for i in range(3)) + (255,))
         out.append(row)
     return out
 
@@ -265,10 +226,8 @@ def c_header(img, guard="PC_ICON_H"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", help="output directory for the Windows shapes")
-    ap.add_argument("--png", metavar="DIR",
-                    help="write the two PNGs 3DS packaging reads: icon48.png "
-                         "for the SMDH and banner.png for the CIA")
+    ap.add_argument("--out", required=True,
+                    help="output directory for the Windows shapes")
     ap.add_argument("--name", default="pokeplatinum")
     ap.add_argument("--title", default="Pokémon Platinum",
                     help="what Windows should call the program")
@@ -276,20 +235,6 @@ def main():
                     help="comma-separated exe names to emit a .rc for; the "
                          "default is <name>.exe alone")
     args = ap.parse_args()
-    if not args.out and not args.png:
-        ap.error("nothing to write: pass --out, --png, or both")
-
-    if args.png:
-        os.makedirs(args.png, exist_ok=True)
-        for name, img in (("icon48.png", draw(48)),
-                          ("banner.png", draw_banner())):
-            with open(os.path.join(args.png, name), "wb") as f:
-                f.write(png_bytes(img))
-            print("  ICON    %s (%d bytes)"
-                  % (name, os.path.getsize(os.path.join(args.png, name))))
-        if not args.out:
-            return
-
     os.makedirs(args.out, exist_ok=True)
 
     entries = [(s, dib_bytes(draw(s))) for s in (16, 32, 48)]

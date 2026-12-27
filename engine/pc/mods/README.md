@@ -206,8 +206,8 @@ actually consumes (the stripped copy, with the base `pc/patches` diff
 already applied). Mod diffs use `patch --fuzz=0`; base `pc/patches`
 keep the default fuzz. Header overlays and header patches stage into
 the modded build's `modinclude/`. `pc/src` objects run the same compile
-rule, so a host-layer patch is not ignored. `pc/hw` does not — that
-directory is the 3DS port's.
+rule, so a host-layer patch is not ignored. `pc/hw` does not: no mod
+patches it.
 
 There is no function-level override. On PE, a same-file caller keeps
 calling the original even when a strong definition wins everywhere

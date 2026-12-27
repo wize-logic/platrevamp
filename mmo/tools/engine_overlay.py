@@ -6,7 +6,7 @@
 The same overlay fills ports/pokeblack from its own decompilation
 (ports/README.md); engine/ is the case the prose below describes.
 
-engine/ tracks only the port: pc/, 3ds/ and the tools it adds or edits. The
+engine/ tracks only the port: pc/, own/ and the tools it adds or edits. The
 port's makefiles and scripts find the decompilation as their own parent folder
 ($(ROOT)/src, $(ROOT)/include ...), so this puts every entry of an unmodified
 pret checkout that the port does not provide itself into engine/:
@@ -43,7 +43,7 @@ import sys
 # documents written for its own contributors, the old fork's leftovers, the
 # two folders the port owns outright, and the build tree.
 SKIP_TOP = {".git", ".github", ".gitignore", ".gitmodules", "README.md",
-            "CONTRIBUTING.md", "INSTALL.md", "docs", "3900-3901", "pc", "3ds", "build",
+            "CONTRIBUTING.md", "INSTALL.md", "docs", "3900-3901", "pc", "build",
             ".cache"}
 LEDGER = ".overlay-copies"
 DESCEND = ".overlay-descend"

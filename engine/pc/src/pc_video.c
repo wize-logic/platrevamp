@@ -79,19 +79,8 @@ const char *pc_video_renderer_name(void) {
  * LCD, which is what GX_Init establishes on its first line. Guarded on
  * armrec_mem_ready because a test that calls the encoder before
  * armrec_mem_init() would fault, not read.
- *
- * A guest address is a host address only on the PC port. On the 3DS the I/O
- * page is a row of the guest slab, so these three go through its base the way
- * pc/hw/pc_gpu2d.c's accessors do -- found by running the game there, where
- * the first frame read guest 0x04000304 straight through and the emulator
- * reported an unmapped access every frame.
  */
-#if defined(__3DS__)
-extern unsigned char *armrec_io_base;
-#define PC_IOREG(a, t)     (*(volatile t *)(armrec_io_base + ((a) - 0x04000000u)))
-#else
 #define PC_IOREG(a, t)     (*(volatile t *)(uintptr_t)(a))
-#endif
 
 #define PC_REG_POWCNT      PC_IOREG(0x04000304u, uint16_t)
 #define PC_REG_DISPCNT_A   PC_IOREG(0x04000000u, uint32_t)

@@ -320,67 +320,8 @@ static const int16_t psg_table[8][8] = {
  * the same addresses melonDS does -- including everything below 0x00004000,
  * which upstream refuses explicitly because sound DMA cannot read the ARM7's
  * BIOS.
- *
- * AND ON THE 3DS THERE IS NO IDENTITY MAPPING, which is the same hole 8.1
- * closed in pc/hw/pc_gpu2d.c and the same macro that closes it. Guest memory
- * there is a malloc'd slab, so a source address a channel was keyed with is a
- * number and not a pointer: dereferencing it reads whatever ARM11 userland has
- * at 0x02Axxxxx, which is nothing. The region table above still arbitrates --
- * it answers in guest addresses on both ports -- so the only thing that
- * changes is the load, and hostmap_ptr() is what the rasterizer already uses
- * for it: armrec_host_ptr() memoised by 16 KB block, which suits a FIFO burst
- * that reads sixteen consecutive bytes. It never answers NULL, and nothing
- * here asks it to: both callers have already been told the address is mapped.
  */
-#if defined(__3DS__)
-/*
- * 12.2: NOT hostmap_ptr() any more. That one memoises into a cache the
- * compositor and the rasterizer share and publishes an inline fast path out
- * of it, and this mix may run on the second core (3ds/src/3ds_core1.c). So
- * the SPU keeps a memo of its own over the translation underneath, which is
- * a pure scan of a static table: one 16 KB block per way, four ways, checked
- * contiguous once per block. It is touched by whichever thread is mixing or
- * latching, and the two are never doing that at once -- the latch waits for
- * the mix (settled decision 37 has the boundary).
- */
-void *armrec_host_ptr(uint32_t guest);  /* 3ds/src/3ds_guest.c */
-#define SPU_BLK_SHIFT 14u
-#define SPU_BLK_MASK  ((1u << SPU_BLK_SHIFT) - 1u)
-#define SPU_BLK_WAYS  4
-static uint32_t spu_blk_tag[SPU_BLK_WAYS];
-static unsigned char *spu_blk_base[SPU_BLK_WAYS];
-static unsigned spu_blk_victim;
-
-static void *spu_host(uint32_t a)
-{
-    uint32_t tag = (a >> SPU_BLK_SHIFT) + 1u;    /* 0 is "empty" */
-    uint32_t blk = a & ~SPU_BLK_MASK;
-    unsigned char *base;
-    int i;
-
-    for (i = 0; i < SPU_BLK_WAYS; i++) {
-        if (spu_blk_tag[i] == tag) {
-            return spu_blk_base[i] + (a & SPU_BLK_MASK);
-        }
-    }
-    base = (unsigned char *)armrec_host_ptr(blk);
-    if (base == NULL
-        || (unsigned char *)armrec_host_ptr(blk + SPU_BLK_MASK)
-               != base + SPU_BLK_MASK) {
-        /* Not one mapping across the block: this address alone, unmemoised.
-         * sound_dma_mapped() has already said it is mapped. */
-        return armrec_host_ptr(a);
-    }
-    i = (int)spu_blk_victim;
-    spu_blk_victim = (spu_blk_victim + 1u) % SPU_BLK_WAYS;
-    spu_blk_tag[i] = tag;
-    spu_blk_base[i] = base;
-    return base + (a & SPU_BLK_MASK);
-}
-#define SPU_HOST(a) spu_host((uint32_t)(a))
-#else
 #define SPU_HOST(a) ((void *)(uintptr_t)(a))
-#endif
 
 static int sound_dma_mapped(uint32_t addr)
 {
@@ -1453,7 +1394,7 @@ unsigned pc_spu_latch(void)
  * because leaving it only at the end of the latch was a real defect and not a
  * tidiness question.
  *
- * pc_spu_latch() runs ONCE A FRAME, from pc_audio_prepare(), and the frame's
+ * pc_spu_latch() runs ONCE A FRAME, from pc_audio_advance(), and the frame's
  * eight hundred mix steps then run with no latch between them. Bit 31 is
  * cleared by the SPU itself when a one-shot sample runs out, which happens
  * inside those mix steps -- so a sample that ended anywhere in the frame left
@@ -1514,9 +1455,6 @@ void pc_spu_reset(void)
 {
     memset(chan, 0, sizeof chan);
     memset(cap, 0, sizeof cap);
-#if defined(__3DS__)
-    memset(spu_blk_tag, 0, sizeof spu_blk_tag);
-#endif
     spu_cnt = 0;
     master_volume = 0;
     /*

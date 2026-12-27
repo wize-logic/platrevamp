@@ -19,14 +19,8 @@
 
 /* The pool's ceiling, so a caller can size a per-slice array without
  * allocating. A band per hardware thread is already finer than a screen
- * wants, and past this the barrier costs more than the band saves. The
- * console draws serially, and there a 1 keeps every per-slice array the size
- * it was before this existed. */
-#if defined(__3DS__)
-#define PC_WORKERS_MAX 1
-#else
+ * * wants, and past this the barrier costs more than the band saves. */
 #define PC_WORKERS_MAX 16
-#endif
 
 /* How many slices to cut a job into. 1 means "run it here". */
 int pc_workers_slices(void);

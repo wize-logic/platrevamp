@@ -148,7 +148,7 @@ required_paths() {
     echo "src/overlay005/area_data.c"
     echo "src/overlay005/map_prop_material_shape.c"
     find "$patches" -name '*.patch' | sed "s|^$patches/||; s|\.patch$||" |
-        grep -vE '^(pc|3ds|tools/(armrec|nitromdl))/' || true
+        grep -vE '^(pc|tools/(armrec|nitromdl))/' || true
     for src in "$root"/mods/platrevamp/src/*.c; do
         [ -f "$src" ] || continue
         sed -n 's|^#include "\([^"]*\)".*|\1|p' "$src"
@@ -187,7 +187,7 @@ manifest_paths() {
 # The port's own paths, which this repo tracks and so never pins (see
 # required_paths). Filtered from both lists so an older manifest sheds them.
 not_port() {
-    grep -vE '^(pc|3ds|tools/(armrec|nitromdl))/|^tools/jsoncnv/convert\.py$|^tools/meson\.build$' || true
+    grep -vE '^(pc|tools/(armrec|nitromdl))/|^tools/jsoncnv/convert\.py$|^tools/meson\.build$' || true
 }
 
 if [ "$mode" = update ]; then

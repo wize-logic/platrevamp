@@ -28,32 +28,6 @@
 
 #include "pc_workers.h"
 
-#if defined(__3DS__)
-
-/*
- * The console runs this serially. Its two cores are not symmetric, the second
- * is reserved by the OS unless asked for, and nothing in this port may
- * reference threadCreate -- see the 3DS notes.
- */
-int pc_workers_slices(void) { return 1; }
-
-void pc_workers_run(void (*fn)(void *ctx, int slice, int nslices), void *ctx)
-{
-    fn(ctx, 0, 1);
-}
-
-void pc_workers_run_n(void (*fn)(void *ctx, int slice, int nslices), void *ctx,
-                      int want)
-{
-    (void)want;
-    fn(ctx, 0, 1);
-}
-
-void pc_workers_barrier(int nslices) { (void)nslices; }
-
-void pc_workers_park(void) { }
-
-#else
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -433,4 +407,3 @@ void pc_workers_barrier(int nslices)
     while (__atomic_load_n(&barrier_gen, __ATOMIC_ACQUIRE) == g) cpu_yield();
 }
 
-#endif  /* !__3DS__ */

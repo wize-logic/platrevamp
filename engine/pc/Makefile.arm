@@ -49,8 +49,7 @@
 #     3DS port measured it, on hardware, by hashing the two ports' frames over
 #     one scripted session -- identical polygon counts every frame, so the
 #     game was in lockstep, and different pixels from the moment anything was
-#     drawn. See 3ds/Makefile's GAMEABI, which is this same answer for a
-#     different ARM.
+#     drawn.
 #
 #   * time_t IS EIGHT BYTES on Ubuntu 24.04 armhf -- the 64-bit time_t
 #     transition -- against four on i386. -D_TIME_BITS=32 puts it back, and
@@ -233,14 +232,14 @@ $(WRAPPER): $(THISMK)
 # ------------------------------------------------------------ zero-digest
 #
 # The fourteen guest regions, identity-mapped and never written to, digested
-# by this toolchain and compared against the number the 3DS pinned. It links
+# by this toolchain and compared against the number pinned beside it. It links
 # no game code at all -- armrec_rt.c and pc_state.c and a main() that calls
 # armrec_mem_init() -- so what it answers is whether the ABI flags above and
 # the identity map are right, with nothing else able to be wrong.
 #
 # Seconds of runtime, and it fails on exactly what the struct survey cannot
 # see. Run it before anything long.
-ZERO_PIN  := $(shell sed -n 's/^\#define STATE_ZERO_DIGEST 0x\([0-9A-Fa-f]*\)ULL$$/\1/p' $(WROOT)/3ds/src/3ds_state.h)
+ZERO_PIN  := $(shell sed -n 's/^\#define STATE_ZERO_DIGEST 0x\([0-9A-Fa-f]*\)ULL$$/\1/p' $(WROOT)/pc/tests/pc_zero_digest.c)
 ZERO_BIN  := $(BUILD)/checks/pc_zero_digest
 
 .PHONY: zero-digest
@@ -254,7 +253,7 @@ zero-digest: $(ZERO_BIN)
 	   exit 1; \
 	 fi
 
-$(ZERO_BIN): $(WROOT)/3ds/tests/pc_zero_digest.c $(WROOT)/pc/src/pc_state.c \
+$(ZERO_BIN): $(WROOT)/pc/tests/pc_zero_digest.c $(WROOT)/pc/src/pc_state.c \
              $(WROOT)/tools/armrec/armrec_rt.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ABI) -O1 -w -std=gnu99 -no-pie \
