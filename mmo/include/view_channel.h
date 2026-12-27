@@ -55,10 +55,9 @@ extern "C" {
  * number means rechecking the struct against the publisher's, and `make
  * viewcheck` is what turns a silent drift into a loud one.
  *
- * 1008 is the engine's page 7 with WIDE_MAX raised by this build's own header
- * patch (mods/platrevamp/patches/pc/include/pc_view.h.patch) and the kept-3D
- * block appended; a vanilla 7 page has smaller pixel arrays and is refused on
- * sight rather than read skewed, and a 1007 reader would miss the block.
+ * 1008 is page 7 with WIDE_MAX raised (engine/pc/include/pc_view.h) and the
+ * kept-3D block appended; an old 7 page has smaller pixel arrays and is refused
+ * on sight rather than read skewed, and a 1007 reader would miss the block.
  * 1009 appends the keyboard-and-mouse block after it (out_fps, in_fps_*).
  */
 #define PLATREVAMP_VIEW_VERSION 1009u

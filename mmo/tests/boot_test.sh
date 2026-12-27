@@ -60,6 +60,8 @@
 # SKIPs when there is no fused build or no ROM.
 #
 # Usage: boot_test.sh <mmo-root> <build-dir> <engine-dir>
+# The dead server is 127.0.0.2, not .1: under WSL mirrored networking a closed port
+# on .1 hangs instead of refusing, and the title then reads "connecting" for good.
 set -eu
 
 ROOT=${1:?usage: boot_test.sh <mmo-root> <build-dir> <engine-dir>}
@@ -105,7 +107,7 @@ digest200() {
 
 echo "the session boot is our title, not the opening and not a local new save:"
 
-rc=$(boot "$tmp/session.log" "$tmp/session" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1)
+rc=$(boot "$tmp/session.log" "$tmp/session" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1)
 if [ "$rc" -ne 0 ]; then
     bad "a session boot returns (exit $rc)"
     sed -n '$p' "$tmp/session.log"
@@ -122,7 +124,7 @@ fi
 printf 'PLANTED-PLAYER-SAV' > "$tmp/planted.sav"
 cp "$tmp/planted.sav" "$tmp/planted.orig"
 env PC_ROM="$ROM" PC_SAVE="$tmp/planted.sav" PC_FRAMES=80 PC_PACE=0 \
-    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 \
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 \
     "$FUSED" > "$tmp/planted.log" 2>&1 && prc=0 || prc=$?
 if [ "$prc" -ne 0 ]; then
     bad "a session boot with a planted save returns (exit $prc)"
@@ -171,7 +173,7 @@ fi
 # The suite's own view_channel checks hold the page contract itself under both
 # settings; this holds the game running on top of it.
 rc=$(boot "$tmp/oneproc.log" "$tmp/oneproc" PLATREVAMP_SESSION=1 \
-     PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_ONE_PROCESS=1)
+     PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_ONE_PROCESS=1)
 one=$(digest200 "$tmp/oneproc")
 if [ "$rc" -ne 0 ]; then
     bad "a one-process boot returns (exit $rc)"
@@ -184,7 +186,7 @@ else
     bad "the one-process page changed the picture: $sess vs $one"
 fi
 
-rc=$(boot "$tmp/world.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
+rc=$(boot "$tmp/world.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_MAIL=1 PLATREVAMP_UNION=1)
 if [ "$rc" -ne 0 ]; then
     bad "BOOT_WORLD still returns (exit $rc)"
 elif grep -q 'booting straight into the overworld' "$tmp/world.log" \
@@ -224,7 +226,7 @@ else
     grep -E 'union' "$tmp/world.log" || true
 fi
 
-rc=$(boot "$tmp/widget.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/widget.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=list)
 if [ "$rc" -ne 0 ]; then
     bad "an armed widget boot returns (exit $rc)"
@@ -243,7 +245,7 @@ fi
 # a window it did not allocate, so the exit status is half the check.
 printf '%s\n' '150 keys DOWN' '154 keys none' '162 keys DOWN' '166 keys none' \
     '174 keys A' '178 keys none' > "$tmp/pick.in"
-rc=$(boot "$tmp/pick.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/pick.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=list PC_INPUT="$tmp/pick.in")
 if [ "$rc" -ne 0 ]; then
     bad "a pick on the scrolling list returns cleanly (exit $rc)"
@@ -257,7 +259,7 @@ else
 fi
 
 printf '%s\n' '160 keys B' '164 keys none' > "$tmp/cancel.in"
-rc=$(boot "$tmp/cancel.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 \
+rc=$(boot "$tmp/cancel.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 \
         PLATREVAMP_WIDGET=1 PC_INPUT="$tmp/cancel.in")
 if [ "$rc" -ne 0 ]; then
     bad "B closes the grid without taking the heap with it (exit $rc)"
@@ -269,7 +271,7 @@ else
     grep -E 'widget' "$tmp/cancel.log" || true
 fi
 
-rc=$(boot "$tmp/chars.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_FAKE_CHARS=1)
+rc=$(boot "$tmp/chars.log" PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_FAKE_CHARS=1)
 if [ "$rc" -ne 0 ]; then
     bad "a character-select boot returns (exit $rc)"
     sed -n '$p' "$tmp/chars.log"

@@ -94,8 +94,8 @@ VIEW_IN_FIELDS = ("in_seq", "in_keys", "in_touch", "in_touch_x", "in_touch_y",
                   "in_turbo")
 VIEW_HDR = 4 * len(VIEW_FIELDS)
 VIEW_MAGIC = 0x50504C56
-VIEW_VERSION = 7
-VIEW_W, VIEW_H, VIEW_WIDE_MAX, VIEW_HD_MAX = 256, 192, 342, 4
+VIEW_VERSION = 1009
+VIEW_W, VIEW_H, VIEW_WIDE_MAX, VIEW_HD_MAX = 256, 192, 684, 4
 # One screen's pixel array: the widest frame at the highest internal
 # resolution, which is what the port sizes the page for.
 VIEW_PLANE = VIEW_WIDE_MAX * VIEW_HD_MAX * VIEW_H * VIEW_HD_MAX * 4

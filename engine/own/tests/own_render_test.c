@@ -1,0 +1,384 @@
+/*
+ * Each feature of the renderer on a screen small enough to write the answer
+ * down: a letter for each pixel, looked up in KEY.
+ */
+#include "own_render.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+#define R 0xFFFF0000u
+#define G 0xFF00FF00u
+#define B 0xFF0000FFu
+#define W 0xFFFFFFFFu
+#define K 0xFF000000u
+#define Y 0xFFFFFF00u
+
+static const struct {
+    char letter;
+    own_color color;
+} KEY[] = { { 'r', R }, { 'g', G }, { 'b', B }, { 'w', W }, { '.', K }, { 'y', Y } };
+
+static char letter_of(own_color c)
+{
+    for (size_t i = 0; i < sizeof KEY / sizeof *KEY; i++) {
+        if (KEY[i].color == c) {
+            return KEY[i].letter;
+        }
+    }
+    return '?';
+}
+
+static own_color out[4096];
+
+static void draws(const char *what, const struct own_screen *s, const char *want)
+{
+    char got[4097] = { 0 };
+    const char *problem = own_screen_problem(s);
+
+    if (problem != NULL) {
+        printf("  FAIL %s: %s\n", what, problem);
+        failures++;
+        return;
+    }
+    memset(out, 0x55, sizeof out);
+    own_render(s, out);
+    for (int i = 0; i < s->width * s->height; i++) {
+        got[i] = letter_of(out[i]);
+    }
+    if (strcmp(got, want) != 0) {
+        printf("  FAIL %s\n       wanted %s\n       got    %s\n", what, want, got);
+        failures++;
+    }
+}
+
+/* One colour, where a letter would not say enough. */
+static void is(const char *what, const struct own_screen *s, int at, own_color want)
+{
+    own_render(s, out);
+    if (out[at] != want) {
+        printf("  FAIL %s: wanted %08x, got %08x\n", what, (unsigned)want, (unsigned)out[at]);
+        failures++;
+    }
+}
+
+static struct own_layer picture_layer(const struct own_picture *p, int priority)
+{
+    return (struct own_layer) { .kind = OWN_LAYER_PICTURE, .picture = p, .priority = priority };
+}
+
+static struct own_screen screen(int width, int height)
+{
+    return (struct own_screen) { .width = width, .height = height, .lit = true, .shows = OWN_SHOW_ALL, .backdrop = K };
+}
+
+static void test_screen(void)
+{
+    struct own_screen s = screen(3, 1);
+
+    s.backdrop = B;
+    draws("an empty screen is its backdrop", &s, "bbb");
+    s.lit = false;
+    draws("an unlit screen is black", &s, "...");
+}
+
+/* Two tiles: 0 is colour 1 but for a see-through left column, and 1 is
+ * colour 2 in its top row alone. */
+static void test_tiles(void)
+{
+    static uint8_t pixels[2 * OWN_TILE_BYTES];
+    own_color colors[32] = { [1] = R, [2] = G, [17] = B, [18] = W };
+    struct own_cell cells[2] = { { .tile = 0 }, { .tile = 1 } };
+    struct own_sheet sheet = { 2, pixels };
+    struct own_map map = { 2, 1, cells };
+    struct own_palette palette = { 32, colors };
+    struct own_transform turn;
+    struct own_screen s = screen(16, 2);
+
+    for (int i = 0; i < OWN_TILE_BYTES; i++) {
+        pixels[i] = i % OWN_TILE_SIZE != 0;
+        pixels[OWN_TILE_BYTES + i] = i < OWN_TILE_SIZE ? 2 : 0;
+    }
+    s.layers[2] = (struct own_layer) {
+        .kind = OWN_LAYER_TILES, .sheet = &sheet, .map = &map, .palette = &palette, .palette_size = 16
+    };
+    draws("tiles, colour 0 see-through", &s, ".rrrrrrrgggggggg"
+                                             ".rrrrrrr........");
+    cells[0].palette = cells[1].palette = 1;
+    draws("a cell's palette", &s, ".bbbbbbbwwwwwwww"
+                                  ".bbbbbbb........");
+    cells[0].palette = cells[1].palette = 0;
+
+    cells[0].flip_x = true;
+    cells[1].flip_y = true;
+    draws("flips", &s, "rrrrrrr........."
+                       "rrrrrrr.........");
+    cells[0].flip_x = cells[1].flip_y = false;
+
+    s.layers[2].scroll_x = 7;
+    draws("scrolled, nothing past the edge", &s, "rgggggggg......."
+                                                 "r...............");
+    s.layers[2].wraps = true;
+    draws("scrolled and wrapping", &s, "rgggggggg.rrrrrr"
+                                       "r.........rrrrrr");
+    s.layers[2].scroll_x = -1;
+    s.layers[2].scroll_y = -1;
+    draws("scrolled the other way", &s, "..rrrrrrr......."
+                                        "g.rrrrrrrggggggg");
+    s.layers[2].scroll_x = s.layers[2].scroll_y = 0;
+    s.layers[2].wraps = false;
+
+    s.layers[2].mosaic_x = 4;
+    s.layers[2].mosaic_y = 2;
+    draws("mosaic", &s, "....rrrrgggggggg"
+                        "....rrrrgggggggg");
+    s.layers[2].mosaic_x = s.layers[2].mosaic_y = 0;
+
+    turn = (struct own_transform) { .xx = 2 * OWN_ONE, .yy = OWN_ONE };
+    s.layers[2].transform = &turn;
+    draws("shrunk to half", &s, ".rrrgggg........"
+                                ".rrr............");
+    turn = (struct own_transform) { .x0 = OWN_ONE, .xy = 8 * OWN_ONE, .yx = OWN_ONE };
+    draws("turned", &s, "rrrrrrrr........"
+                        "g...............");
+    turn = (struct own_transform) { .x0 = -1, .xx = OWN_ONE, .yy = OWN_ONE };
+    draws("a hair left of the edge is off it", &s, "..rrrrrrrggggggg"
+                                                   "..rrrrrrr.......");
+}
+
+/* A 256-colour cell's palette is a run of 256. */
+static void test_big_palette(void)
+{
+    static uint8_t pixels[OWN_TILE_BYTES];
+    static own_color colors[512];
+    struct own_cell cell = { .palette = 1 };
+    struct own_sheet sheet = { 1, pixels };
+    struct own_map map = { 1, 1, &cell };
+    struct own_palette palette = { 512, colors };
+    struct own_screen s = screen(1, 1);
+
+    pixels[0] = 200;
+    colors[200] = R;
+    colors[456] = Y;
+    s.layers[0] = (struct own_layer) {
+        .kind = OWN_LAYER_TILES, .sheet = &sheet, .map = &map, .palette = &palette, .palette_size = 256
+    };
+    draws("a palette of 256", &s, "y");
+}
+
+static void test_priority(void)
+{
+    own_color red[3] = { R, R, 0 }, green[3] = { G, 0, 0 };
+    struct own_picture a = { 3, 1, red }, b = { 3, 1, green };
+    struct own_screen s = screen(3, 1);
+
+    s.layers[1] = picture_layer(&a, 1);
+    s.layers[3] = picture_layer(&b, 1);
+    draws("between equals the lower layer is nearer", &s, "rr.");
+    s.layers[3].priority = 0;
+    draws("priority 0 is nearest", &s, "gr.");
+    s.shows = OWN_SHOW_LAYER1;
+    draws("a layer the screen does not show", &s, "rr.");
+}
+
+static void test_blend(void)
+{
+    own_color red[2] = { R, 0 }, white[2] = { W, W };
+    struct own_picture a = { 2, 1, red }, b = { 2, 1, white };
+    struct own_screen s = screen(2, 1);
+
+    s.layers[0] = picture_layer(&a, 0);
+    s.layers[1] = picture_layer(&b, 1);
+    s.blend = (struct own_blend) {
+        OWN_BLEND_MIX, .top = OWN_SHOW_LAYER0, .under = OWN_SHOW_LAYER1, .top_amount = 8, .under_amount = 8
+    };
+    is("half and half", &s, 0, 0xFFFF8080u);
+    is("nothing on top, nothing mixed", &s, 1, W);
+    s.blend.under_amount = 16;
+    is("a sum past full stops there", &s, 0, W);
+    s.blend.under = OWN_SHOW_BACKDROP;
+    draws("no mix with a layer that is not under", &s, "rw");
+    s.shows = OWN_SHOW_LAYER0;
+    s.backdrop = B;
+    s.blend.under_amount = 8;
+    is("a mix with the backdrop", &s, 0, 0xFF800080u);
+
+    s.shows = OWN_SHOW_ALL;
+    s.blend.mode = OWN_BLEND_LIGHTEN;
+    is("lighter", &s, 0, 0xFFFF8080u);
+    s.blend.mode = OWN_BLEND_DARKEN;
+    is("darker", &s, 0, 0xFF800000u);
+    is("only what is on top", &s, 1, W);
+    s.blend.top_amount = 16;
+    draws("darkened all the way", &s, ".w");
+    s.blend.top = OWN_SHOW_BACKDROP;
+    s.shows = 0;
+    draws("the backdrop darkened", &s, "..");
+}
+
+static void test_clips(void)
+{
+    own_color red[12], green[12];
+    struct own_picture a = { 6, 2, red }, b = { 6, 2, green };
+    struct own_screen s = screen(6, 2);
+
+    for (int i = 0; i < 12; i++) {
+        red[i] = R;
+        green[i] = G;
+    }
+    s.layers[0] = picture_layer(&a, 0);
+    s.layers[1] = picture_layer(&b, 1);
+    s.outside.shows = OWN_SHOW_LAYER1;
+    draws("no clip, no outside", &s, "rrrrrrrrrrrr");
+    s.clips[1] = (struct own_clip) { true, 1, 0, 4, 1, { .shows = OWN_SHOW_LAYER0 } };
+    draws("a clip", &s, "grrrgggggggg");
+    s.clips[0] = (struct own_clip) { true, 3, 0, 5, 2, { .shows = 0 } };
+    draws("the first clip wins", &s, "grr..gggg..g");
+
+    s.clips[0].on = false;
+    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .top_amount = 16 };
+    draws("a view that does not blend", &s, "grrrgggggggg");
+    s.clips[1].inside.blends = true;
+    draws("and one that does", &s, "g...gggggggg");
+}
+
+static void test_brightness(void)
+{
+    struct own_screen s = screen(1, 1);
+
+    s.backdrop = R;
+    s.brightness = OWN_FULL;
+    draws("full brightness is white", &s, "w");
+    s.brightness = -OWN_FULL;
+    draws("none is black", &s, ".");
+    s.brightness = -4;
+    is("a quarter darker", &s, 0, 0xFFBF0000u);
+}
+
+/* The 3D view is a picture among the tile layers: anything can be in front of
+ * it or behind it, and its half-clear pixels show what is. */
+static void test_view_between(void)
+{
+    own_color front[4] = { G, 0, 0, 0 }, view[4] = { R, R, 0x80FF0000u, 0 }, back[4] = { W, W, W, W };
+    struct own_picture a = { 4, 1, front }, b = { 4, 1, view }, c = { 4, 1, back };
+    struct own_screen s = screen(4, 1);
+
+    s.layers[0] = picture_layer(&b, 1);
+    s.layers[1] = picture_layer(&a, 0);
+    s.layers[2] = picture_layer(&c, 2);
+    draws("a view between two layers", &s, "grrw");
+    s.layers[0].mixes_over = OWN_SHOW_LAYER2;
+    is("its clear pixels blend into what is behind", &s, 2, 0xFFFF7F7Fu);
+    draws("its solid ones do not change", &(struct own_screen) {
+        .width = 2, .height = 1, .lit = true, .shows = OWN_SHOW_ALL,
+        .layers = { s.layers[0], s.layers[1], s.layers[2] } }, "gr");
+
+    /* That blend stands in for the screen's. */
+    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .top_amount = 16 };
+    is("and is the only one it gets", &s, 2, 0xFFFF7F7Fu);
+    draws("while the rest gets the screen's", &(struct own_screen) {
+        .width = 1, .height = 1, .lit = true, .shows = OWN_SHOW_ALL, .blend = s.blend,
+        .layers = { s.layers[0], s.layers[1], s.layers[2] } }, ".");
+    s.layers[0].mixes_over = OWN_SHOW_BACKDROP;
+    draws("over a layer it does not mix with it is solid", &s, "....");
+
+    /* In front of everything, and behind everything. */
+    s.blend.mode = OWN_BLEND_NONE;
+    s.layers[0].priority = 0;
+    draws("a view in front", &s, "rrrw");
+    s.layers[0].priority = 3;
+    draws("a view behind", &s, "gwww");
+}
+
+/* Rows drawn in any order and any grouping, on a screen wider than a run. */
+static void test_rows(void)
+{
+    static own_color dots[7 * 5], whole[4096];
+    struct own_picture p = { 7, 5, dots };
+    struct own_screen s = screen(200, 13);
+
+    for (int i = 0; i < 35; i++) {
+        dots[i] = K | (own_color)i * 0x030507u;
+    }
+    s.layers[0] = picture_layer(&p, 0);
+    s.layers[0].wraps = true;
+    s.layers[0].scroll_x = -300;
+    own_render(&s, whole);
+    memset(out, 0, sizeof out);
+    own_render_rows(&s, 9, 13, out);
+    own_render_rows(&s, 0, 4, out);
+    own_render_rows(&s, 4, 9, out);
+    if (memcmp(out, whole, 200 * 13 * sizeof *out) != 0) {
+        printf("  FAIL rows drawn apart are the rows drawn together\n");
+        failures++;
+    }
+    for (int i = 0; i < 200 * 13; i++) {
+        if (whole[i] != dots[(i / 200) % 5 * 7 + (i % 200 + 7 * 100 - 300) % 7]) {
+            printf("  FAIL a wrapped picture at pixel %d\n", i);
+            failures++;
+            break;
+        }
+    }
+}
+
+/* What only some rows say: where the layers sit, and what is clipped. */
+static void test_rows_of_their_own(void)
+{
+    own_color dots[4] = { R, G, B, W };
+    struct own_picture p = { 4, 1, dots };
+    struct own_transform turned = { 0, 0, OWN_ONE, 0, 0, OWN_ONE };
+    struct own_row rows[4];
+    struct own_screen s = screen(4, 4);
+
+    memset(rows, 0, sizeof rows);
+    s.layers[1] = picture_layer(&p, 0);
+    s.layers[1].wraps = true;
+    s.layers[1].scroll_x = 3;
+    draws("every row alike", &s, "wrgbwrgbwrgbwrgb");
+
+    for (int y = 0; y < 4; y++) {
+        rows[y].places[1].scroll_x = y;
+        rows[y].places[0].scroll_x = 9; /* a layer that is not there */
+    }
+    s.rows = rows;
+    draws("a scroll for each row", &s, "rgbwgbwrbwrgwrgb");
+
+    rows[1].clips[0] = (struct own_clip) { true, 1, 0, 3, 4, { .shows = OWN_SHOW_ALL } };
+    rows[2].outside.shows = OWN_SHOW_ALL; /* no clip on, so of no account */
+    draws("a clip on one row", &s, "rgbw.bw.bwrgwrgb");
+    s.clips[0] = (struct own_clip) { true, 0, 0, 4, 4, { .shows = 0 } };
+    draws("in place of the screen's", &s, "rgbw.bw.bwrgwrgb");
+
+    /* A layer that turns takes the row's turn and leaves its scroll alone. */
+    memset(rows[1].clips, 0, sizeof rows[1].clips);
+    for (int y = 0; y < 4; y++) {
+        rows[y].places[1].transform = turned;
+        rows[y].places[1].transform.x0 = -y * OWN_ONE;
+    }
+    s.layers[1].transform = &turned;
+    draws("a turn for each row", &s, "rgbwwrgbbwrggbwr");
+
+    rows[3].clips[1] = (struct own_clip) { .on = true, .left = 2, .right = 1 };
+    if (own_screen_problem(&s) == NULL) {
+        printf("  FAIL a row's clip inside out goes unnoticed\n");
+        failures++;
+    }
+}
+
+int main(void)
+{
+    test_rows_of_their_own();
+    test_screen();
+    test_tiles();
+    test_big_palette();
+    test_priority();
+    test_blend();
+    test_clips();
+    test_brightness();
+    test_view_between();
+    test_rows();
+    printf("own_render: %s\n", failures ? "FAILED" : "all checks passed");
+    return failures != 0;
+}

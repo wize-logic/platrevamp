@@ -24,6 +24,7 @@
 #include <nitro/os/ARM9/cache.h>
 
 #include "pc_bench.h"
+#include "pc_mi.h"
 
 static void __attribute__((noreturn)) pc_mi_trap(const char *name, const char *reason)
 {
@@ -35,11 +36,24 @@ static void __attribute__((noreturn)) pc_mi_trap(const char *name, const char *r
 /* CPU fill / copy (mi_memory.c)                                      */
 /* ================================================================== */
 
+void (*pc_mi_on_display_write)(uint32_t at, uint32_t size);
+
+/* 0x05000000 to 0x06FFFFFF: the palettes, then the layers' and sprites' memory. */
+static void wrote(const void *dest, u32 size)
+{
+    u32 at = (u32)(uintptr_t)dest;
+
+    if (at - 0x05000000u < 0x02000000u && pc_mi_on_display_write != NULL) {
+        pc_mi_on_display_write(at, size);
+    }
+}
+
 /* asm: word-optimized memset with read-modify-write halfword edges; the net
  * memory effect on normal RAM is exactly memset for every size/alignment. */
 void MI_CpuFill8(void *dest, u8 data, u32 size)
 {
     memset(dest, data, size);
+    wrote(dest, size);
 }
 
 /* asm: forward copy whose unit size (byte/halfword/word) depends on the
@@ -55,6 +69,7 @@ void MI_CpuCopy8(const void *src, void *dest, u32 size)
         pc_mi_trap("MI_CpuCopy8", "overlapping copy; asm result depends on alignment path");
     }
     memcpy(dest, src, size);
+    wrote(dest, size);
 }
 
 /* asm: strh at dest+i for i = 0,2,... while i < size. An odd size makes the
@@ -68,6 +83,7 @@ void MIi_CpuClear16(u16 data, void *destp, u32 size)
     for (i = 0; i < size; i += 2) {
         memcpy(dest + i, &data, 2);
     }
+    wrote(destp, size);
 }
 
 /* PC_TRACE_LCDC: pc_probe2d.c's gate; prints copies aimed at the LCDC
@@ -87,6 +103,7 @@ void MIi_CpuCopy16(const void *srcp, void *destp, u32 size)
     for (i = 0; i < size; i += 2) {
         memcpy(dest + i, src + i, 2);
     }
+    wrote(destp, size);
 }
 
 /* asm: stmia one word at a time while dest < dest+size; a non-multiple-of-4
@@ -100,6 +117,7 @@ void MIi_CpuClear32(u32 data, void *destp, u32 size)
         memcpy(dest, &data, 4);
         dest += 4;
     }
+    wrote(destp, size);
 }
 
 /* asm: ldmia/stmia one word at a time, forward; same ragged tail. */
@@ -115,6 +133,7 @@ void MIi_CpuCopy32(const void *srcp, void *destp, u32 size)
         src += 4;
         dest += 4;
     }
+    wrote(destp, size);
 }
 
 /* asm: 8-register stmia for floor(size/32) blocks, then single-word stores
@@ -136,6 +155,7 @@ void MIi_CpuClearFast(u32 data, void *destp, u32 size)
         memcpy(dest, &data, 4);
         dest += 4;
     }
+    wrote(destp, size);
 }
 
 /* asm: ldmia/stmia of 8 words per block (whole 32-byte chunk is read before
@@ -160,6 +180,7 @@ void MIi_CpuCopyFast(const void *srcp, void *destp, u32 size)
         src += 4;
         dest += 4;
     }
+    wrote(destp, size);
 }
 
 /* Fixed-size ldmia/stmia sequences: plain forward copies of N bytes. */

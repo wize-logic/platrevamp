@@ -99,6 +99,9 @@ phase.
 
 ## What is patched today, and why each one is a patch
 
+Nothing under `pc/` is patched: this repository owns those files, so a change to
+the port goes straight into `engine/pc/`. Patches are only for the decompilation.
+
 Most of these are the same shape, a declaration and a call into `src/` and
 nothing more, because that is the only shape whose failure is loud (above).
 Some are not, and the test is not how long the hunk is: it is what the body is
@@ -110,9 +113,8 @@ northward warp into `src/platrevamp_boot.c`, and `pokemon.c`'s repeated
 species-archive hooks into `src/platrevamp_species.c` and `src/platrevamp_sprite.c`.
 
 A body built out of the patched file's OWN statics cannot. `StartMenu_OpenApp`
-is assembled from eight of `start_menu.c`'s, the parser in `pc/src/pc_modfs.c`
-from three of its, and `communication_system.c`'s hunks from one file-static
-object. `fishing.c`'s added states are a state machine over `FishingContext`, a
+is assembled from eight of `start_menu.c`'s, and `communication_system.c`'s
+hunks from one file-static object. `fishing.c`'s added states are a state machine over `FishingContext`, a
 typedef local to that file (the header exports only `void *FishingContext_Init`),
 calling two file statics. And `communication_information.c` is not a body at
 all: eleven `if (sCommInfo == NULL)` guards on a file static, each of them
@@ -154,8 +156,8 @@ as a source patch, so pay it for pointer-heavy signatures and not for
 | `src/overlay007/shop_menu.c` | `platrevamp_shop_buying()`, `platrevamp_shop_price()` | a purchase is an intent; the shelf price is the server's |
 | `src/applications/bag/main.c` | `platrevamp_shop_selling()` | a sale is an intent |
 | `src/applications/mail_viewer.c` | `platrevamp_mail_paint()` | the three sentence windows print the server letter, not Easy Chat |
-| `src/font_manager.c` | `platrevamp_glyph_index()` | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
-| `src/font.c` | `Font_HasManager()` | whether a font can be drawn from at all, for a caller that is not part of a screen |
+| `engine/own/compat/font_manager.c` | `Font_GlyphIndex()`, which takes the place of a weak one there | which glyph stands in for a code point the ROM font cannot draw, and whether anyone is told |
+| `engine/own/compat/font.c` | `Font_HasManager()`, no patch | whether a font can be drawn from at all, for a caller that is not part of a screen |
 | `src/applications/naming_screen.c` | `NamingScreen_EntryColumn()` | how many glyphs the entry row can hold, once a chat line asks for more than a nickname |
 | `src/game_options.c` | `platrevamp_button_mode()` | which of the three pad-level button modes is in force, and that the save no longer decides it |
 | `src/battle/battle_controller.c` | `platrevamp_battle_emit()`, `BattleController_SendMessage()` | who supplies the message the battle scene draws from, and the pump's way into the same funnel |
@@ -182,7 +184,7 @@ never is, so **every** failed `GF_ASSERT` and every exhausted heap in an
 803k-line engine was returning in silence. Making those two loud is what found
 the overworld animation-manager ceiling.
 
-`src/trainer_info.c`, `src/font_manager.c` and `src/font.c` are the text ones.
+`src/trainer_info.c` and the two font files are the text ones.
 `TRAINER_NAME_LEN` is 7 and the field is `charcode_t name[8]` inside a save block
 whose sections are fixed size, so the constant cannot move; what moves is which
 of the engine's two name accessors is authoritative. The fixed field keeps its
@@ -695,8 +697,6 @@ host-authority half and the whole DS comm/radio subsystem dark, and keeps its ow
 `platrevamp_*` shim as the only bridge — the reconciliation *design* is inherited,
 its wireless-bound *code* is not.
 
-`src/font.c` is the smallest patch in the table and the one whose absence is the
-sharpest: `Font_TryLoadGlyph` reads `sFontWork->fontManagers[font]` with no
-guard, `sFontWork` is static, and a nameplate drawn over the world is by
-definition not part of a screen that loaded a font. There is no other way to
-ask.
+`Font_HasManager()` was a patch until the engine's fonts became our own. A
+nameplate drawn over the world is by definition not part of a screen that loaded
+a font, and `Font_TryLoadGlyph` does not check: there is no other way to ask.

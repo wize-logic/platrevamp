@@ -3,7 +3,7 @@
 #
 # A desktop release runs the window on a thread of the game's own process, and
 # there the S-times frames skip the page: the game composes into one of three
-# slots and the window takes the newest (the pc_view.c patch, "the handoff
+# slots and the window takes the newest (pc_view.c, "the handoff
 # inside one process"). The one way a triple buffer fails is a slot written
 # while the other side holds it, which on screen is a picture torn between two
 # frames that no screenshot reproduces.

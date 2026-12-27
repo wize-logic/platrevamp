@@ -99,7 +99,7 @@ typedef char platrevamp_label_charcode_width_check[sizeof(mmo_charcode) == sizeo
  * any range instead of drifting into it. */
 #define LABEL_LIFT_DEFAULT 56
 
-/* Font_HasManager, added by patches/src/font.c.patch: whether a font has a
+/* Font_HasManager (engine/own/compat/font.c): whether a font has a
  * manager behind it. Font_TryLoadGlyph dereferences one unconditionally, which
  * is fine for a caller that is part of a screen and a null dereference for
  * anything drawn outside one. */

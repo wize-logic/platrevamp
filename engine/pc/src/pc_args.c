@@ -220,6 +220,14 @@ static const struct pc_opt PC_OPTS[] = {
       " block by scale2x's corner rule generalised to the scale -- text and"
       " menus drawn by their own edges rather than copied in blocks; no new"
       " colour is made and the 3D layer is untouched (default nearest)" },
+    { "--own-check",      "PC_OWN_CHECK",      "DIR",
+      "rebuild every frame's layers as an engine/own scene, draw it with the"
+      " new 2D renderer, and compare it with this one's: a verdict at exit, and"
+      " the first pair that differs into DIR" },
+    { "--scene-check",    "PC_SCENE_CHECK",    "DIR",
+      "draw the engine/own scene the game's calls have built beside each"
+      " frame, and compare: at exit, how many differ and in which part of the"
+      " scene, and the first pair that does into DIR" },
     { "--view-depth",     "PC_VIEW_DEPTH",     "6|8",
       "8 keeps two more bits a channel through the 2D engine's alpha blends,"
       " brightness effects and MASTER_BRIGHT fades, and draws a screen fade"

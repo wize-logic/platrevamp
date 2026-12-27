@@ -65,6 +65,9 @@ docker-compose.override.yml
 /mmo/mods/hgss/.cooked/
 /mmo/mods/hgss/port.log
 
+# tools/ref_frames.py: pictures of the game, drawn from a player's cartridge.
+/mmo/refframes/
+
 # mmo/mods/followers is written whole by tools/portfollow.py -- mod.toml
 # included -- out of a Heart Gold or Soul Silver image, so unlike the two above
 # it tracks nothing and the whole directory goes.

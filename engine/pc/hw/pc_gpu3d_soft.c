@@ -76,26 +76,12 @@ typedef uint64_t u64;
  * boundary cases from the inner loop. The buffers are doubled because
  * anti-aliasing needs the pixel that was pushed down underneath an edge.
  */
-#if defined(__3DS__)
-/*
- * The console renders at the DS's own resolution and nothing else. The three
- * buffers below are 2.12 MB each at the desktop maximum -- 6.35 MB of a 64 MB
- * machine, for two enhancements it cannot use: its top screen is 400 pixels
- * wide, so a 684-pixel render would be downscaled to fit, and HD 2x is four
- * times the fill rate of a 268 MHz CPU that is already the frame's cost.
- * Sizing them here rather than allocating at run time keeps the maximum a
- * compile-time constant, which is what the address arithmetic below assumes.
- */
-#define RENDER_W_MAX      256
-#define RENDER_H_MAX      192
-#else
 /* The page's own cap, so a build that widens PC_VIEW_WIDE_MAX widens this
  * surface with it -- a rasterizer narrower than the published frame hands
  * the compose rows it must refuse, which reads as black margins and a
  * frustum that disagrees with its own picture. */
 #define RENDER_W_MAX      ((int)PC_VIEW_WIDE_MAX * PC_GPU3D_HD_MAX)
 #define RENDER_H_MAX      (192 * PC_GPU3D_HD_MAX)
-#endif
 #define SCANLINE_W        (RENDER_W_MAX + 2)
 #define NUM_SCANLINES     (RENDER_H_MAX + 2)
 #define BUFFER_SIZE       (SCANLINE_W * NUM_SCANLINES)
@@ -117,49 +103,8 @@ static int RS = 1;              /* the HD scale both grew by: RW/RS and
 /* Engine A's BG0 horizontal scroll, which is the 3D layer's X position. */
 #define REG_BG0HOFS       0x04000010u
 
-/* The same translator pc/hw/pc_gpu2d.c and pc/hw/pc_gpu3d.c use: on PC a guest
- * address is a host address and this folds away; on the 3DS it is a number. */
-#if defined(__3DS__)
-/*
- * THE INLINE FAST PATH. hostmap_ptr() is a memoised translation in another
- * object, and this macro sits in the innermost per-pixel accessors: a 2D frame
- * makes about 470,000 of these lookups and the whole frame is 46 million ARM11
- * cycles, so the call, the eight-way scan behind it and its counter are a
- * large part of the frame by themselves. On the desktop the macro is a cast,
- * which is why the cost only exists here.
- *
- * 3ds/src/3ds_hostmap.c publishes its most recent answer in the three
- * variables below. A scanline renderer stays inside one block for a long run,
- * so testing that one entry inline catches nearly every access and the real
- * cache stays behind it. hostmap_fast_tag is 0 whenever there is nothing safe
- * to use -- an unmapped block, a flushed cache -- so the test falls through to
- * the call rather than needing to encode those cases.
- *
- * HOSTMAP_FAST_SHIFT MUST EQUAL HOSTMAP_BLK_SHIFT in 3ds/src/3ds_hostmap.c.
- * It cannot be included from here (this file is on the DS SDK's include chain,
- * not the port's), so 3ds/tests/run.sh greps both and fails if they differ --
- * the same arrangement the keypad constants already have.
- */
-#define HOSTMAP_FAST_SHIFT 14
-extern unsigned int hostmap_fast_tag;
-extern unsigned char *hostmap_fast_base;
-extern unsigned int hostmap_fast_limit;
-void *hostmap_ptr(uint32_t guest);      /* 3ds/src/3ds_hostmap.h */
-
-static inline void *hostmap_fast(uint32_t a)
-{
-    uint32_t tag = (a >> HOSTMAP_FAST_SHIFT) + 1u;
-    uint32_t off = a & ((1u << HOSTMAP_FAST_SHIFT) - 1u);
-
-    if (tag == hostmap_fast_tag && off < hostmap_fast_limit) {
-        return hostmap_fast_base + off;
-    }
-    return hostmap_ptr(a);
-}
-#define G3D_HOST(a) hostmap_fast((uint32_t)(a))
-#else
+/* A guest address is a host address: see G2D_HOST() in pc_gpu2d.c. */
 #define G3D_HOST(a) ((void *)(uintptr_t)(a))
-#endif
 
 static u32 ColorBuffer[BUFFER_SIZE * 2];
 static u32 DepthBuffer[BUFFER_SIZE * 2];
@@ -307,23 +252,12 @@ static void gxr_fatal(const char *fmt, ...);
 static void gxr_fatal(const char *fmt, ...)
 {
     va_list ap;
-#if defined(__3DS__)
-    /* Same reason as pc_gpu3d.c's: the console has no stderr, so the message
-     * goes over the last frame rather than into a silent abort. */
-    char what[192];
-
-    va_start(ap, fmt);
-    vsnprintf(what, sizeof what, fmt, ap);
-    va_end(ap);
-    armrec_trap("pc_gpu3d_soft", what);
-#else
     va_start(ap, fmt);
     fprintf(stderr, "pc_gpu3d_soft: ");
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
     abort();
-#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -1143,7 +1077,6 @@ PC_ALWAYS_INLINE static void texture_lookup(const PolyShade *P, s16 s, s16 t,
  * The console build keeps none of this: 8 MB of arena on a 64 MB machine
  * that renders at native only would be all cost.
  */
-#if !defined(__3DS__)
 
 #define TEXCACHE_ENTRIES 128
 #define TEXCACHE_TEXELS  (2u << 20)    /* u32 words -- 8 MB, ~500 64x64s */
@@ -1234,20 +1167,6 @@ static int texcache_mode_off(void)
 
 static void texcache_mode_set(int mode) { TexCacheMode = mode; }
 
-#else /* __3DS__ */
-
-static int texcache_wanted(void) { return 0; }
-static void texcache_frame(void) { }
-static const u32 *texcache_get(PolyShade *P, u32 texparam, u32 texpal)
-{
-    (void)P; (void)texparam; (void)texpal;
-    return NULL;
-}
-
-static int texcache_mode_off(void) { return 0; }
-static void texcache_mode_set(int mode) { (void)mode; }
-
-#endif
 
 /* ------------------------------------------------------------------ */
 /* Shading                                                             */
@@ -2698,7 +2617,6 @@ static void render_polygons(PcGxPolygon **polygons, int npolys)
                         &FoggedPixels);
 }
 
-#if !defined(__3DS__)
 /* ------------------------------------------------------------------ */
 /* PC_GPU3D_DIFF -- the produced picture against the software oracle   */
 /* ------------------------------------------------------------------ */
@@ -2706,8 +2624,8 @@ static void render_polygons(PcGxPolygon **polygons, int npolys)
 /*
  * THE INSTRUMENT BEFORE THE RENDERER (PERF_3D.md 5.4): every rendered frame,
  * the picture the selected producer left is diffed against the software
- * rasterizer's own picture of the same latched frame -- the 3DS pilot's
- * layer diff (3ds/src/3ds_layer3d.c, 11.9), moved to the desktop seam. It
+ * rasterizer's own picture of the same latched frame -- the old 3DS
+ * port's layer diff, moved to the desktop seam. It
  * exists before the gl renderer does so that the renderer is measured by an
  * instrument that was proved without it: under the soft producer the diff
  * renders the frame twice and compares the rasterizer with itself, which
@@ -3210,9 +3128,7 @@ int pc_gpu3d_diff_selftest(void)
 #undef DIFF_CHECK
     return bad == 0;
 }
-#endif /* !__3DS__ */
 
-#if !defined(__3DS__)
 /*
  * The gl producer's landing strip (pc_gpu3d_gl.h): the same buffers, so
  * every reader -- the compositor's native lines, the viewer's wide and
@@ -3234,7 +3150,6 @@ int pc_gpu3d_gl_grid_h(void)
 {
     return RH;
 }
-#endif /* !__3DS__ */
 
 /* See pc_gpu3d_soft.h. Off by default, so the desktop port's timing is what it
  * always was. */
@@ -3327,7 +3242,6 @@ static void render_frame_now(void)
     latch_texture_slots();
     texcache_frame();
 
-#if !defined(__3DS__)
     /*
      * The producer dispatch (PERF_3D.md 5.1): whichever is selected
      * answers, from the same latch. A frame the gl producer refuses --
@@ -3356,7 +3270,6 @@ static void render_frame_now(void)
             return;
         }
     }
-#endif
 
     KeptFrame = 0;
     PolysDrawn = 0;
@@ -3372,13 +3285,46 @@ static void render_frame_now(void)
             if ((R->DispCnt & (1 << 2)) && R->AlphaRef > 0) Sv.f_alpha++;
         }
     }
-#if !defined(__3DS__)
     if (DiffOn) diff_frame(polys, (int)count);
-#endif
+}
+
+/*
+ * PC_REUSE_3D=1: A LIST ALREADY DRAWN IS NOT DRAWN AGAIN, ONCE. A scene that
+ * moves thirty times a second hands over one list for two refreshes, and the
+ * second drawing is the first one over again -- 5 ms of a small handheld's
+ * sixteen (the RG DS Plus, 2026-12-26). Off by default and never twice running,
+ * because a texture or a palette written between two swaps does show on the
+ * console: here it shows a refresh later at most. The registers are compared,
+ * so a fade or a fog table is never held back.
+ */
+static int reuse_picture(void)
+{
+    static int on = -1;
+    static int owed = 1, reused;
+    static PcGxRenderRegs was;
+
+    if (on < 0) {
+        const char *e = getenv("PC_REUSE_3D");
+
+        on = e != NULL && e[0] == '1';
+    }
+    if (!on) return 0;
+    if (pc_gpu3d_render_fresh()) owed = 1;
+    if (SkipNext) return 0;         /* not drawn, so what is owed stays owed */
+    if (!owed && !reused
+        && memcmp(&was, pc_gpu3d_render_regs(), sizeof was) == 0) {
+        reused = 1;
+        return 1;
+    }
+    memcpy(&was, pc_gpu3d_render_regs(), sizeof was);
+    owed = 0;
+    reused = 0;
+    return 0;
 }
 
 void pc_gpu3d_soft_render_frame(void)
 {
+    if (reuse_picture()) return;
     if (SkipNext) {
         /* One frame, decided before this vblank -- see the setter above. */
         SkipNext = 0;
@@ -3401,38 +3347,6 @@ static void render_if_due(void)
     }
 }
 
-#if defined(__3DS__)
-/*
- * Neither enhancement exists on this console -- the buffers above are the DS's
- * size -- so both setters refuse rather than clamp silently: a width past the
- * maximum would index off the end of every buffer. Said once, because a caller
- * that asks is likely to ask every frame.
- */
-static void soft_refused(const char *what)
-{
-    static int said;
-
-    if (!said) {
-        said = 1;
-        fprintf(stderr, "pc_gpu3d_soft: %s is not available at this render "
-                        "size; staying at 256x192\n", what);
-    }
-}
-
-void pc_gpu3d_soft_set_width(int w)
-{
-    if (w != 256) {
-        soft_refused("wide rendering");
-    }
-}
-
-void pc_gpu3d_soft_set_scale(int s)
-{
-    if (s != 1) {
-        soft_refused("high-resolution 3D");
-    }
-}
-#else
 void pc_gpu3d_soft_set_width(int w)
 {
     if (w < 256) w = 256;
@@ -3459,7 +3373,6 @@ void pc_gpu3d_soft_set_scale(int s)
     RW = disp_w * RS;
     RH = 192 * RS;
 }
-#endif
 
 /*
  * THE 3D LAYER'S HORIZONTAL SCROLL, as a signed shift.
@@ -3558,10 +3471,9 @@ const uint32_t *pc_gpu3d_soft_line_hd_r(int hy, int *w, int *s, u32 *scratch)
                       scratch, RW, 1, scroll_shift(hy / RS) * RS);
 }
 
-const uint32_t *pc_gpu3d_soft_line(int y)
+static const uint32_t *native_line(int y, u16 xpos, u32 *scratch)
 {
     const u32 *rawline;
-    u16 xpos;
     int i, j;
 
     render_if_due();
@@ -3587,9 +3499,9 @@ const uint32_t *pc_gpu3d_soft_line(int y)
      * Read BY LINE, because a game may rewrite it between scanlines and this
      * one does: the overworld's poison ripple is nothing but that
      * (pc/include/pc_hblank.h). On a frame where no HBlank callback touched
-     * it, every line answers with the register itself.
+     * it, every line answers with the register itself. `xpos` is that value,
+     * or 0 for a caller that scrolls the layer itself.
      */
-    xpos = (u16)(pc_hblank_bg_ofs(0, 0, y) & 0x01FF);
     /* The native path stays spelled out rather than folded into scroll_row():
      * every instrument and the whole 2D compositor read this function, and
      * its output is pinned frame by frame. */
@@ -3597,18 +3509,33 @@ const uint32_t *pc_gpu3d_soft_line(int y)
 
     /* Under the HD scale a native pixel is every RS-th sample. */
     if (xpos == 0) {
-        for (i = 0; i < 256; i++) ScrolledLine[i] = rawline[i * RS];
+        for (i = 0; i < 256; i++) scratch[i] = rawline[i * RS];
     } else if (xpos & 0x100) {
         i = 0; j = xpos;
-        for (; j < 512; i++, j++) ScrolledLine[i] = 0;
-        for (j = 0; i < 256; i++, j++) ScrolledLine[i] = rawline[j * RS];
+        for (; j < 512; i++, j++) scratch[i] = 0;
+        for (j = 0; i < 256; i++, j++) scratch[i] = rawline[j * RS];
     } else {
         i = 0; j = xpos;
-        for (; j < 256; i++, j++) ScrolledLine[i] = rawline[j * RS];
-        for (; i < 256; i++) ScrolledLine[i] = 0;
+        for (; j < 256; i++, j++) scratch[i] = rawline[j * RS];
+        for (; i < 256; i++) scratch[i] = 0;
     }
 
-    return ScrolledLine;
+    return scratch;
+}
+
+const uint32_t *pc_gpu3d_soft_line_r(int y, u32 *scratch)
+{
+    return native_line(y, (u16)(pc_hblank_bg_ofs(0, 0, y) & 0x01FF), scratch);
+}
+
+const uint32_t *pc_gpu3d_soft_line_unscrolled(int y)
+{
+    return native_line(y, 0, ScrolledLine);
+}
+
+const uint32_t *pc_gpu3d_soft_line(int y)
+{
+    return pc_gpu3d_soft_line_r(y, ScrolledLine);
 }
 
 /*

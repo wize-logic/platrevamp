@@ -253,7 +253,13 @@ BASEFLAGS := $(ABI) $(OPT) $(SANITIZE) $(EXTRA_BASEFLAGS) -g -std=gnu99 -fms-ext
 # translation unit (meson c_pch on the main executable); the game C leans on
 # it for <nitro.h>, <nnsys.h>, NELEMS and friends. The SDK wrap sources do not
 # see it there and must not see it here.
-GAME_CFLAGS := $(BASEFLAGS) $(GAME_SANITIZE) -include $(ROOT)/include/pch/global_pch.h
+OWN := $(ROOT)/own
+DISPLAY_CALLS := $(OWN)/compat/display_calls.h
+# After it, the display calls engine/own answers in place of the SDK's
+# (own/compat/display_calls.h): the header renames them, so no game file that
+# sets the display itself has to be edited to reach our scene.
+GAME_CFLAGS := $(BASEFLAGS) $(GAME_SANITIZE) -include $(ROOT)/include/pch/global_pch.h \
+               -include $(ROOT)/include/constants/graphics.h -include $(DISPLAY_CALLS)
 SDK_CFLAGS  := $(BASEFLAGS) $(GAME_SANITIZE)
 # The port's own code (pc/src, pc/hw, armrec_rt, the generated C). Same
 # flags -- except under pc/Makefile.win, where the DS trees have _WIN32
@@ -271,8 +277,7 @@ PCSRC_CFLAGS := $(BASEFLAGS)
 # function past the port's replacement of it and the game hangs before the
 # first frame (see OPT above). That hazard does not reach here: nothing in
 # pc/hw overrides anything -- these are the melonDS-derived models, and they
-# call into the port rather than the other way round. The 3DS build has
-# compiled the same four files at -O3 for the same reason since it started.
+# call into the port rather than the other way round.
 #
 # -msse2 is not a tuning knob, it is the vector unit: -m32 defaults to
 # -march=i686, which is a 1995 instruction set with no SSE at all, so every
@@ -353,12 +358,32 @@ PC_SRCS := $(wildcard $(ROOT)/pc/src/*.c)
 # they override armrec_rt.c's weak no-op hooks by linking alone.
 HW_SRCS := $(wildcard $(ROOT)/pc/hw/*.c)
 
+# engine/own: the engine this project is writing to replace the DS layers
+# (own/README.md). own/src is standalone C; own/compat answers the game's own
+# function names with it. Every game file named in own/replaced.txt is left out
+# of the build, and a patch still aimed at one is an error rather than a diff
+# that nothing applies.
+OWN_REPLACED := $(shell sed 's/\#.*//' $(OWN)/replaced.txt)
+OWN_BAD := $(foreach f,$(OWN_REPLACED),\
+    $(if $(wildcard $(ROOT)/$(f)),,$(f):no-such-game-file) \
+    $(if $(wildcard $(patsubst src/%,$(OWN)/compat/%,$(f))),,$(f):nothing-in-own/compat-answers-it) \
+    $(addsuffix :patches-a-replaced-file,$(wildcard $(ROOT)/pc/patches/$(f).patch \
+        $(foreach m,$(MODS),$(MODS_DIR)/$(m)/patches/$(f).patch \
+                            $(MODS_DIR)/$(m)/plugins/patches/$(f).patch))))
+ifneq ($(strip $(OWN_BAD)),)
+$(error own/replaced.txt: $(strip $(OWN_BAD)))
+endif
+GAME_SRCS := $(filter-out $(addprefix $(ROOT)/,$(OWN_REPLACED)),$(GAME_SRCS))
+OWN_SRCS  := $(shell find $(OWN)/src $(OWN)/compat -name '*.c' | sort)
+OWN_HDRS  := $(shell find $(OWN)/include $(OWN)/compat -name '*.h' | sort)
+
 GAME_OBJS := $(patsubst $(ROOT)/%.c,$(OBJ)/game/%.o,$(GAME_SRCS))
+OWN_OBJS  := $(patsubst $(OWN)/%.c,$(OBJ)/own/%.o,$(OWN_SRCS))
 SDK_OBJS  := $(patsubst $(ROOT)/%.c,$(OBJ)/game/%.o,$(SDK_SRCS))
 PC_OBJS   := $(patsubst $(ROOT)/pc/src/%.c,$(OBJ)/pc/%.o,$(PC_SRCS))
 HW_OBJS   := $(patsubst $(ROOT)/pc/hw/%.c,$(OBJ)/pchw/%.o,$(HW_SRCS))
 
-OBJS := $(GAME_OBJS) $(SDK_OBJS) $(PC_OBJS) $(HW_OBJS)
+OBJS := $(GAME_OBJS) $(OWN_OBJS) $(SDK_OBJS) $(PC_OBJS) $(HW_OBJS)
 
 # ---------------------------------------------------------- the sound driver
 #
@@ -757,11 +782,11 @@ $(OBJ)/game/subprojects/NitroSystem-071126.1/libraries/snd/src/capture.o: \
 # stamp already digests every file under an enabled mod.
 .SECONDEXPANSION:
 
-$(OBJ)/game/subprojects/%.o: $(ROOT)/subprojects/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP) $(PATCHSTAMP) $$(wildcard $(PATCHES)/subprojects/$$*.c.patch)
-	$(call COMPILE_RULE,$(SDK_CFLAGS) $(EXTRA_CFLAGS))
+$(OBJ)/game/subprojects/%.o: $(ROOT)/subprojects/%.c $(DISPLAY_CALLS) $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP) $(PATCHSTAMP) $$(wildcard $(PATCHES)/subprojects/$$*.c.patch)
+	$(call COMPILE_RULE,$(SDK_CFLAGS) $(if $(findstring NitroSystem,$*),-include $(DISPLAY_CALLS)) $(EXTRA_CFLAGS))
 	@test ! -f $@ || $(OBJCOPY) --weaken $@
 
-$(OBJ)/game/%.o: $(ROOT)/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP) $(PATCHSTAMP) $$(wildcard $(PATCHES)/$$*.c.patch)
+$(OBJ)/game/%.o: $(ROOT)/%.c $(DISPLAY_CALLS) $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP) $(PATCHSTAMP) $$(wildcard $(PATCHES)/$$*.c.patch)
 	$(call COMPILE_RULE,$(GAME_CFLAGS))
 
 # A mod's own sources, compiled as game code so the game's headers and ABI
@@ -770,19 +795,33 @@ $(OBJ)/game/%.o: $(ROOT)/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP
 # hand-decompiled game code, which is the same rule the SDK/pc-src override
 # model already enforces in the other direction, and it is why there is
 # no function-level override (a PE same-TU caller keeps the original).
-$(OBJ)/mods/%.o: $(MODS_DIR)/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP)
+$(OBJ)/mods/%.o: $(MODS_DIR)/%.c $(DISPLAY_CALLS) $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(GAME_CFLAGS) $(MOD_INCLUDES) -c -o $@ $<
 
 # Host-layer sources go through COMPILE_RULE so a mod patch on pc/src is
-# not silently ignored. pc/hw stays a direct compile: that directory is
-# the 3DS agent's this pass.
+# not silently ignored. pc/hw stays a direct compile: no mod patches
+# it.
 $(OBJ)/pc/%.o: $(ROOT)/pc/src/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP) $(PATCHSTAMP) $$(wildcard $(PATCHES)/pc/src/$$*.c.patch)
 	$(call COMPILE_RULE,$(PCSRC_CFLAGS))
 
 $(OBJ)/pchw/%.o: $(ROOT)/pc/hw/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(HW_CFLAGS) $(call opt_from_src,$<) -c -o $@ $<
+
+# Our own engine sees its own headers and the C library, and nothing of the
+# DS's: an #include of a game or Nitro header there does not compile. The
+# adapters see both.
+$(OBJ)/own/src/%.o: $(OWN)/src/%.c $(OWN_HDRS) $(CFLAGSTAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(ABI) $(OPT) $(SANITIZE) $(EXTRA_BASEFLAGS) -g -std=gnu99 -Wall -Wextra -I$(OWN)/include -c -o $@ $<
+
+# The one adapter that has to reach the SDK's calls by their names.
+$(OBJ)/own/compat/display.o: REACHES_DS := -DDISPLAY_REACHES_DS
+
+$(OBJ)/own/compat/%.o: $(OWN)/compat/%.c $(OWN_HDRS) $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP) $(MODSTAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(REACHES_DS) $(GAME_CFLAGS) -I$(OWN)/include -c -o $@ $<
 
 # ---------------------------------------------------------------- link
 
@@ -817,8 +856,8 @@ $(TARGET): $(OBJS) $(OBJ)/pc/overlay_statics.o $(EXTRA_OBJS)
 	@# The link takes every object under $(OBJ), so a source upstream deleted
 	@# (a pin bump that folds ov88_0223B140.c into trade_room/) would go on
 	@# linking its old object. Game objects with no source left are dropped.
-	@for o in $(filter-out $(GAME_OBJS),$(shell find $(OBJ)/game/src -name '*.o' 2>/dev/null)); do \
-	   echo "  PRUNE   $${o#$(OBJ)/} (its source is gone)"; rm -f "$$o"; done
+	@for o in $(filter-out $(GAME_OBJS) $(OWN_OBJS),$(shell find $(OBJ)/game/src $(OBJ)/own -name '*.o' 2>/dev/null)); do \
+	   echo "  PRUNE   $${o#$(OBJ)/} (its source is gone or replaced)"; rm -f "$$o"; done
 	$(CC) $(LDFLAGS) -o $@ $$(find $(OBJ) -name '*.o' | sort) \
 	    $(EXTRA_OBJS) $(LDLIBS)
 	@$(POST_LINK)

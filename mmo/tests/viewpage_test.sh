@@ -112,21 +112,9 @@ PUB="$ENGINE/pc/include/pc_view.h"
 if [ -z "$ENGINE" ] || [ ! -f "$PUB" ]; then
     echo "  skip  publisher header (no engine checkout)"
 else
-    # The publisher this window meets is the fused build's, which compiles the
-    # engine header WITH the mod's header patch staged first on the include
-    # path (pc/modinclude.py). Compare against that page, not vanilla's.
+    # A copy on its own, so the layout program sees this header and no other.
     mkdir -p "$tmp/pub-inc"
     cp "$PUB" "$tmp/pub-inc/pc_view.h"
-    MODPATCH="$ROOT/mods/platrevamp/patches/pc/include/pc_view.h.patch"
-    if [ -f "$MODPATCH" ]; then
-        if patch --silent --forward --fuzz=0 "$tmp/pub-inc/pc_view.h" \
-                 "$MODPATCH" >/dev/null 2>&1; then
-            ok "the mod's pc_view.h patch applies to the engine header"
-        else
-            bad "the mod's pc_view.h patch applies to the engine header" \
-                "$MODPATCH no longer applies with fuzz=0"
-        fi
-    fi
     PUB="$tmp/pub-inc/pc_view.h"
     theirs_hd=$(hd_of "$PUB" PC_VIEW_HD_MAX)
     if [ -n "$theirs_hd" ] && [ "$ours_hd" = "$theirs_hd" ]; then

@@ -16,6 +16,8 @@
 # never SKIPs.
 #
 # Usage: font_test.sh <mmo-root> [build-dir] [engine-dir]
+# The dead server is 127.0.0.2, not .1: under WSL mirrored networking a closed port
+# on .1 hangs instead of refusing, and the title then reads "connecting" for good.
 set -eu
 
 ROOT=${1:?usage: font_test.sh <mmo-root> [build-dir] [engine-dir]}
@@ -106,7 +108,7 @@ echo "ENGINE_DIR=$ENGINE"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-env PLATREVAMP_ASSERT=warn PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 \
+env PLATREVAMP_ASSERT=warn PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 \
     PC_ROM="$ROM" PC_SAVE="$tmp/run.sav" PC_FRAMES=200 PC_PACE=0 \
     PC_DUMP_FRAMES="$tmp/hud" PC_DUMP_FROM=200 \
     "$FUSED" > "$tmp/hud.log" 2>&1 && rc=0 || rc=$?

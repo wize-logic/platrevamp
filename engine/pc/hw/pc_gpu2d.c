@@ -88,64 +88,15 @@
 #define PAL_MASK 0x000007FFu
 
 /*
- * GUEST ADDRESS TO HOST POINTER, and the one place this file is not the same
- * on both hosts.
+ * GUEST ADDRESS TO HOST POINTER.
  *
- * On PC a guest address IS a host address, so every accessor below is a cast
- * the compiler folds away and the address space does the work -- including the
- * VRAM window aliasing and the read-only floor under it. The 3DS can do none
- * of that: userland will not map 0x06000000, and which bank answers a VRAM
- * address depends on VRAMCNT. So there the accessors go through
- * 3ds/src/3ds_hostmap.c, which is armrec_host_ptr() memoised by 16 KB block --
- * VRAM's own placement grain -- because a rasterizer asks tens of thousands of
- * times a frame. It never answers NULL: an unmapped address reads out of a
- * shared zero block, which is the floor this file already assumes.
- *
- * The macro is the whole of the difference. Nothing below it branches on a
- * host, so the two ports run the same renderer over the same state, which is
- * the only way the PC port can go on being this one's oracle.
+ * A guest address IS a host address, so every accessor below is a cast the
+ * compiler folds away and the address space does the work -- including the
+ * VRAM window aliasing and the read-only floor under it. The macro marks each
+ * place that would need a translation on a host that cannot map the DS's
+ * addresses where the DS had them.
  */
-#if defined(__3DS__)
-/*
- * THE INLINE FAST PATH. hostmap_ptr() is a memoised translation in another
- * object, and this macro sits in the innermost per-pixel accessors: a 2D frame
- * makes about 470,000 of these lookups and the whole frame is 46 million ARM11
- * cycles, so the call, the eight-way scan behind it and its counter are a
- * large part of the frame by themselves. On the desktop the macro is a cast,
- * which is why the cost only exists here.
- *
- * 3ds/src/3ds_hostmap.c publishes its most recent answer in the three
- * variables below. A scanline renderer stays inside one block for a long run,
- * so testing that one entry inline catches nearly every access and the real
- * cache stays behind it. hostmap_fast_tag is 0 whenever there is nothing safe
- * to use -- an unmapped block, a flushed cache -- so the test falls through to
- * the call rather than needing to encode those cases.
- *
- * HOSTMAP_FAST_SHIFT MUST EQUAL HOSTMAP_BLK_SHIFT in 3ds/src/3ds_hostmap.c.
- * It cannot be included from here (this file is on the DS SDK's include chain,
- * not the port's), so 3ds/tests/run.sh greps both and fails if they differ --
- * the same arrangement the keypad constants already have.
- */
-#define HOSTMAP_FAST_SHIFT 14
-extern unsigned int hostmap_fast_tag;
-extern unsigned char *hostmap_fast_base;
-extern unsigned int hostmap_fast_limit;
-void *hostmap_ptr(uint32_t guest);      /* 3ds/src/3ds_hostmap.h */
-
-static inline void *hostmap_fast(uint32_t a)
-{
-    uint32_t tag = (a >> HOSTMAP_FAST_SHIFT) + 1u;
-    uint32_t off = a & ((1u << HOSTMAP_FAST_SHIFT) - 1u);
-
-    if (tag == hostmap_fast_tag && off < hostmap_fast_limit) {
-        return hostmap_fast_base + off;
-    }
-    return hostmap_ptr(a);
-}
-#define G2D_HOST(a) hostmap_fast((uint32_t)(a))
-#else
 #define G2D_HOST(a) ((void *)(uintptr_t)(a))
-#endif
 
 static inline uint8_t io8(uint32_t a) {
     return *(volatile uint8_t *)G2D_HOST(a);
@@ -167,9 +118,7 @@ static inline uint16_t pal16(uint32_t off) {
  * banks, which is exactly the model 3.1 built: engine A's backgrounds are the
  * 512 KB at 0x06000000 and engine B's the 128 KB at 0x06200000, and an address
  * with no bank behind it reads zero because the window's floor is a read-only
- * zero mapping. So there is no bank lookup here at all -- one masked load, and
- * on the 3DS one masked load and a memoised translation, which is G2D_HOST's
- * whole job above.
+ * zero mapping. So there is no bank lookup here at all: one masked load.
  */
 #define ABG_BASE 0x06000000u
 #define ABG_MASK 0x0007FFFFu
@@ -236,6 +185,7 @@ struct engine {
     int16_t  rot_a[2], rot_b[2], rot_c[2], rot_d[2];
     uint32_t line[512];
     uint32_t objline[256];
+    uint32_t scroll3d[256];     /* the 3D row, when BG0 is scrolled */
     uint8_t  objwindow[256];
     int      nsprites;
 
@@ -1226,11 +1176,7 @@ static void draw_bg_large(struct engine *e) {
  * All of it is behind hd3d_on, which pc_view.c sets only for --hd3d 2 and
  * above. A native run does none of this and pays for none of it.
  */
-#if defined(__3DS__)
-#define HD3D_RECORD 0
-#else
 #define HD3D_RECORD 1
-#endif
 
 #if HD3D_RECORD
 #define HD3D_PHANTOM 0x40000000u        /* flag 0x40, alpha 0: impossible  */
@@ -1603,7 +1549,7 @@ static void draw_bg_3d(struct engine *e, uint32_t line) {
                    "no rasterizer linked in", e->io + 0, e->dispcnt);
     }
 
-    src = pc_gpu3d_soft_line((int)line);
+    src = pc_gpu3d_soft_line_r((int)line, e->scroll3d);
 #if HD3D_RECORD
     if (hd3d_on) {
         hd3d_lay(e, line, src);
@@ -2225,6 +2171,10 @@ static void draw_scanline(struct engine *e, uint32_t line) {
 
 static void engine_set_line(struct engine *e, uint32_t line);
 
+/* pc_gpu2d_layers(): the sprite layer and the window sprites cut. */
+#define SPRITE_BITS ((1u << 12) | (1u << 15))
+static int OmitSprites;
+
 static void engine_begin(struct engine *e, int num, uint32_t line0) {
     int b, v;
     uint16_t mosaic, bldalpha;
@@ -2243,6 +2193,7 @@ static void engine_begin(struct engine *e, int num, uint32_t line0) {
      * a fourth hand-written case is a fourth place to forget one.
      */
     e->dispcnt = io32(e->io + 0x000) & (num ? 0xC0B1FFF7u : 0xFFFFFFFFu);
+    if (OmitSprites) e->dispcnt &= ~SPRITE_BITS;
     for (b = 0; b < 4; b++) e->bgcnt[b] = io16(e->io + 0x008 + (uint32_t)b * 2);
     e->vram_base = num ? BBG_BASE : ABG_BASE;
     e->vram_mask = num ? BBG_MASK : ABG_MASK;
@@ -2402,6 +2353,17 @@ static void engine_line_values(struct engine *e, uint32_t line) {
                                 + l * (uint32_t)(int32_t)e->rot_b[b]);
         e->rot_y[b] = (int32_t)((uint32_t)e->rot_y0[b]
                                 + l * (uint32_t)(int32_t)e->rot_d[b]);
+        {
+            int32_t own[6];
+
+            /* A matrix and a start of this line's own (pc_hblank_affine). */
+            if (pc_hblank_affine(e->num, b, (int)line, own)) {
+                e->rot_a[b] = (int16_t)own[0];
+                e->rot_c[b] = (int16_t)own[2];
+                e->rot_x[b] = own[4];
+                e->rot_y[b] = own[5];
+            }
+        }
     }
 }
 
@@ -2433,6 +2395,7 @@ static void engine_refresh_window(struct engine *e, uint32_t line) {
 
     e->dispcnt = (e->dispcnt & ~0xE000u)
                | (pc_hblank_dispcnt(e->num, (int)line) & 0xE000u);
+    if (OmitSprites) e->dispcnt &= ~SPRITE_BITS;
 
     for (b = 0; b < 2; b++) {
         uint16_t h = pc_hblank_win(e->num, b, (int)line);
@@ -2711,16 +2674,7 @@ static void do_capture(uint32_t line, const uint32_t *src2d, uint32_t capcnt) {
     }
 }
 
-/*
- * The engines another compositor has taken over for this frame -- see
- * pc_gpu2d_set_external(). NULL, and therefore neither, unless a port
- * registers one.
- */
-static pc_gpu2d_external_fn external_fn;
-
-void pc_gpu2d_set_external(pc_gpu2d_external_fn fn) {
-    external_fn = fn;
-}
+static pc_gpu2d_observer_fn observer_fn;
 
 /* ------------------------------------------------------------------ */
 /* The compose, across cores                                           */
@@ -2757,11 +2711,11 @@ static struct engine BandEng[PC_WORKERS_MAX];
  * What made precut bands cheap to seek was also what capped them at six:
  * engine_seek() replayed every line from row 0 to the band's first, so more
  * bands meant more replay. The replay's only real content is the window
- * unit's vertical latch (everything else engine_set_line computes is a pure
- * function of the line), so the frame prepares ONE template engine and
- * records that latch at every line -- the same walk a serial compose makes,
- * made once -- and a chunk seeds itself by copying the template and patching
- * the latch. Seek is O(1) wherever the chunk starts.
+ * unit's latches (everything else engine_set_line computes is a pure function
+ * of the line), so the frame prepares ONE template engine and records them at
+ * every line -- the same walk a serial compose makes, made once -- and a chunk
+ * seeds itself by copying the template, reading its own line's window
+ * registers and patching the latches. Seek is O(1) wherever the chunk starts.
  */
 static struct engine TemplateEng;
 static uint8_t WinAtLine[PC_VIDEO_HEIGHT][2];
@@ -2777,12 +2731,21 @@ static void compose_prepare(int num)
     WinAtLine[0][0] = t->winactive[0];
     WinAtLine[0][1] = t->winactive[1];
     for (line = 1; line < PC_VIDEO_HEIGHT; line++) {
+        /* A game rewriting the windows between lines moves the horizontal
+         * latch too, so the line above is scanned before this one's bounds
+         * replace it. Held still, engine_begin()'s warm-up already settled it. */
+        if (pc_hblank_active()) {
+            if (t->dispcnt & (1u << 14)) win_scan(t, 1, NULL);
+            if (t->dispcnt & (1u << 13)) win_scan(t, 0, NULL);
+            engine_refresh_window(t, line);
+        }
         win_update_y(t, line);
         WinAtLine[line][0] = t->winactive[0];
         WinAtLine[line][1] = t->winactive[1];
     }
-    /* The walk above left the template holding the last line's latch; put
+    /* The walk above left the template holding the last line's windows; put
      * line 0's back so a copy starts where engine_begin() ended. */
+    engine_refresh_window(t, 0);
     t->winactive[0] = WinAtLine[0][0];
     t->winactive[1] = WinAtLine[0][1];
 }
@@ -2790,6 +2753,7 @@ static void compose_prepare(int num)
 static void compose_chunk_seek(struct engine *e, uint32_t l0)
 {
     *e = TemplateEng;
+    engine_refresh_window(e, l0);
     e->winactive[0] = WinAtLine[l0][0];
     e->winactive[1] = WinAtLine[l0][1];
     engine_line_values(e, l0);
@@ -2851,6 +2815,19 @@ static void compose_run(struct compose_job *J)
     pc_workers_run_n(compose_band, J, slices);
 }
 
+/*
+ * The next frame's picture is one nobody will be shown: the pacer is making up
+ * time and will not publish it (pc_view.c). Composing it anyway cost a slow
+ * machine a third of the frame it was trying to save, and it never caught up.
+ * A frame that captures is composed whatever this says, because its picture is
+ * something the game reads back.
+ */
+static int SkipNext;
+
+void pc_gpu2d_skip_next(void) {
+    SkipNext = 1;
+}
+
 void pc_gpu2d_render(uint64_t frame) {
     /*
      * Static, not automatic: 384 KB of surfaces would be a large stack frame
@@ -2862,7 +2839,7 @@ void pc_gpu2d_render(uint64_t frame) {
     uint16_t powcnt;
     uint32_t capcnt;
     int screens_on, capturing, n, i;
-    int external[2], compose[2] = { 0, 0 };
+    int compose[2] = { 0, 0 }, shown[2] = { 0, 0 };
     uint32_t line;
     static struct compose_job job;
 
@@ -2921,13 +2898,14 @@ void pc_gpu2d_render(uint64_t frame) {
     capcnt = io32(DISPCAPCNT) & DISPCAPCNT_MASK;
     capturing = (capcnt & 0x80000000u) != 0;
 
+    n = SkipNext;
+    SkipNext = 0;
+    if (n && !capturing) return;
+
     for (n = 0; n < 2; n++) {
         int enabled = (powcnt & (n ? (1u << 9) : (1u << 1))) != 0;
         uint32_t dispcnt = io32((n ? IO_B : IO_A) + 0x000u);
         uint32_t mode = n ? ((dispcnt >> 16) & 1u) : ((dispcnt >> 16) & 3u);
-
-        external[n] = external_fn != NULL && external_fn(n);
-        if (external[n]) continue;
 
         if (!enabled || (dispcnt & (1u << 7))) {
             /* A disabled engine A is black and a disabled engine B is white,
@@ -2965,6 +2943,7 @@ void pc_gpu2d_render(uint64_t frame) {
             job.only = n;
             compose_run(&job);
             compose[n] = 0;
+            shown[n] = mode == 1;
         }
         if (mode == 0) {
             for (i = 0; i < PC_VIDEO_PIXELS; i++) out[n][i] = 0x3F3F3Fu;
@@ -3018,18 +2997,41 @@ void pc_gpu2d_render(uint64_t frame) {
      * changes is only where the branch is. */
     for (n = 0; n < 2; n++) {
         uint32_t *dst = pc_video_surface(n);
-        if (!dst || external[n]) continue;
+        if (!dst) continue;
         if (screens_on) {
             for (i = 0; i < PC_VIDEO_PIXELS; i++) dst[i] = expand(out[n][i]);
         } else {
             memset(dst, 0, (size_t)PC_VIDEO_PIXELS * sizeof *dst);
         }
     }
+    if (observer_fn != NULL && screens_on && !capturing)
+        for (n = 0; n < 2; n++)
+            if (shown[n]) observer_fn(n);
     /* The last job of the frame: what follows is the guest's own code, so
      * the pool should sleep rather than spin waiting for the next one. */
     pc_workers_park();
 
     PC_BENCH_END(PC_BENCH_2D, bench_t);
+}
+
+void pc_gpu2d_set_observer(pc_gpu2d_observer_fn fn) {
+    observer_fn = fn;
+}
+
+void pc_gpu2d_layers(int n, uint32_t *dst) {
+    static uint32_t out[2][PC_VIDEO_PIXELS];
+    static struct compose_job job;
+    uint16_t mb = io16((n ? IO_B : IO_A) + 0x06Cu);
+    int i;
+
+    job.out = out;
+    job.capturing = 0;
+    job.only = n;
+    OmitSprites = 1;
+    compose_run(&job);
+    OmitSprites = 0;
+    for (i = 0; i < PC_VIDEO_PIXELS; i++)
+        dst[i] = expand(master_bright(out[n][i], mb));
 }
 
 void pc_gpu2d_install(void) {

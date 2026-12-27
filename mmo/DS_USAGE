@@ -1,0 +1,15 @@
+# The most the game may call each DS layer, written by
+# `tools/ds_usage.py --update`. tests/ds_usage_test.sh fails above these.
+2D hardware             1035
+2D library              397
+3D commands             763
+3D library              925
+Hardware registers      3
+Files                   637
+Save chip               21
+Memory copy and fill    1194
+System calls            457
+Input and clock         51
+Sound library           97
+Wireless and Wi-Fi      361
+Fixed-point maths       1530

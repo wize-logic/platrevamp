@@ -243,9 +243,11 @@ void MI_SendGXCommandAsyncFast(u32 dmaNo, const void *src, u32 commandLength,
     }
 }
 
+/* The only copies still under way here are the ones made at every HBlank
+ * (pc_hblank.c), which run for as long as their channel says so. */
 void MI_StopDma(u32 dmaNo)
 {
-    (void)dmaNo;
+    ((vu32 *)REG_DMA0SAD_ADDR)[dmaNo * 3 + 2] = 0;
 }
 
 void MI_WaitDma(u32 dmaNo)

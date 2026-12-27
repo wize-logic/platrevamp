@@ -18,6 +18,8 @@
 # a fused build or a ROM. The page half never SKIPs.
 #
 # Usage: wide_margin_test.sh <mmo-root> [build-dir] [engine-dir]
+# The dead server is 127.0.0.2, not .1: under WSL mirrored networking a closed port
+# on .1 hangs instead of refusing, and the title then reads "connecting" for good.
 set -eu
 
 ROOT=${1:?usage: wide_margin_test.sh <mmo-root> [build-dir] [engine-dir]}
@@ -275,7 +277,7 @@ fi
 
 echo "a 16:9 field opens the 3D gate and still cannot put 2D in the margins:"
 rc=$(boot "$tmp/field.log" "$VIEW_F" PC_FRAMES=300 \
-    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0)
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0)
 if [ "$rc" -ne 0 ]; then
     bad "a 16:9 field still returns (exit $rc)" "$(tail -n 1 "$tmp/field.log")"
 elif ! grep -q 'booting straight into the overworld' "$tmp/field.log"; then
@@ -303,7 +305,7 @@ fi
 # over a 3D layer projected for a surface it does not have (a sheared world).
 echo "a field past the old 342 ceiling rasterizes at the asked width:"
 rc=$(boot "$tmp/max.log" "$VIEW_X" PC_FRAMES=300 \
-    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.1:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0 \
+    PLATREVAMP_SESSION=1 PLATREVAMP_SERVER=127.0.0.2:1 PLATREVAMP_BOOT_WORLD=1 PLATREVAMP_HUD=0 \
     PC_ASPECT=368)
 if [ "$rc" -ne 0 ]; then
     bad "a 368-column field still returns (exit $rc)" "$(tail -n 1 "$tmp/max.log")"

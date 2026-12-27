@@ -120,6 +120,11 @@ uint32_t pc_gpu3d_soft_texpal_read16(uint32_t addr);
  * as GetLine does -- 0 <= y < 192. The storage is the renderer's own and is
  * valid until the next pc_gpu3d_soft_render_frame(). */
 const uint32_t *pc_gpu3d_soft_line(int y);
+/* The same without the layer's scroll, for a compositor that applies its own. */
+const uint32_t *pc_gpu3d_soft_line_unscrolled(int y);
+/* The same into the CALLER'S 256 words: the 2D compose reads rows from several
+ * threads at once, and pc_gpu3d_soft_line() scrolls into one shared buffer. */
+const uint32_t *pc_gpu3d_soft_line_r(int y, uint32_t *scratch);
 
 /* Wide rendering: how many columns each line carries (256 native, set from
  * pc_gpu3d_set_wide() at startup), and the full line for the viewer's wide

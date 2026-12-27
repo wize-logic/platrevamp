@@ -18,9 +18,8 @@
 # case and still the one a headless run gets. Which rates lock is a table in
 # view_channel_test.c.
 #
-# The engine-source check below reads the VANILLA pacer in $ENGINE_DIR, which
-# is 1/60 s and is not what this build runs: our own frame period and the
-# display lock are both in mmo/mods/platrevamp/patches/pc/src/pc_view.c.patch.
+# The engine-source check below reads the pacer this build runs: the frame
+# period and the display lock are both in engine/pc/src/pc_view.c.
 #
 # The static half re-reads those clocks and the decision out of
 # ENGINE_LIMITS.md, the engine sources, and the window. The live half
@@ -67,7 +66,7 @@ says() {
 says "the page still keeps the game on VBlank" "game ticks once per VBlank"
 says "the page still refuses interpolated presents" "Do not interpolate published frames"
 says "the page still files the clock fallback as 60.000 Hz" "clock fallback of **60.000 Hz**"
-says "the page still names the engine pacer" "16_666_667 ns"
+says "the page still names the engine pacer" "16_715_113 ns"
 says "the page still files the pacer as a window-channel sleep" "only then, because"
 
 if grep -Fq 'return (tick % 3u == 0u) ? 16u : 17u;' "$GEOM"; then
@@ -116,11 +115,11 @@ else
     if [ ! -f "$PACER" ] || [ ! -f "$OS" ]; then
         echo "pace: SKIP engine-source half (hollow checkout)"
     else
-        if grep -Fq 'next.tv_nsec += 16666667L;      /* 1/60 s */' "$PACER"; then
-            ok "the engine pacer is still 16_666_667 ns (1/60 s)"
+        if grep -Fq 'next.tv_nsec += 16715113L;      /* 560190 / 33513982 s */' "$PACER"; then
+            ok "the engine pacer is still 16_715_113 ns (59.8261 Hz)"
         else
-            bad "the engine pacer is still 16_666_667 ns (1/60 s)" \
-                "$PACER no longer sleeps 16666667 ns"
+            bad "the engine pacer is still 16_715_113 ns (59.8261 Hz)" \
+                "$PACER no longer sleeps 16715113 ns"
         fi
         if grep -Fq 'pc_audio_advance(560190u);' "$OS" \
            && grep -Fq '59.8261 frames a second' "$OS"; then

@@ -11,7 +11,7 @@
  * same line grammar is what ids.toml will use (one key = integer per
  * line, keys quoted if they contain ':').
  *
- * Do not shell cook from here -- 3DS compiles this file too. A .cooked/
+ * Do not shell cook from here: this file runs on every host. A .cooked/
  * tree without a digest file, or whose digest does not match the FNV-1a
  * of content/ + records/ (same number pc/modcook.py writes), is a boot
  * error that names `make -f pc/Makefile cook`.
@@ -102,10 +102,27 @@ static int sCapMembers;
 struct gfx_claim {
     int gfx;
     int nsbtx;
+    int model; /* -1: the youngster's */
+    int seq;   /* -1: the youngster's */
+    int like;  /* -1: none; else the engine id whose rows this one wears */
 };
 
 static struct gfx_claim sGfx[PC_MODFS_MAX_GFX];
 static int sNGfx;
+
+/* Cooked frame sequences. One is a whole species set's walk, so this is
+ * headroom for a second and a third rather than a number anything approaches. */
+#define PC_MODFS_MAX_SEQS 16
+
+struct seq_claim {
+    int seq;
+    int member;
+    int facings;
+    int frames;
+};
+
+static struct seq_claim sSeqs[PC_MODFS_MAX_SEQS];
+static int sNSeqs;
 
 static int sExtraProps[PC_MODFS_MAX_PROPS];
 static int sNExtraProps;
@@ -164,6 +181,24 @@ static int is_file(const char *path)
         return 0;
     }
     return S_ISREG(st.st_mode);
+}
+
+/* The same of a directory entry, which mostly says so itself. Asking by path
+ * makes the kernel find the name again, and on FAT that is a search of the
+ * whole directory for every file in it: a card with 17,000 members was still
+ * being asked twenty seconds in. */
+static int entry_is_file(const struct dirent *ent, const char *path)
+{
+#ifdef DT_REG
+    if (ent->d_type == DT_REG) {
+        return 1;
+    }
+    if (ent->d_type == DT_DIR) {
+        return 0;
+    }
+#endif
+    (void)ent;
+    return is_file(path);
 }
 
 static void join_path(char *dst, size_t cap, const char *a, const char *b)
@@ -731,7 +766,7 @@ static void walk_narc_tree(const char *dir, const char *rel, const char *who)
             closedir(d);
             die("path too long: %s/%s", rel, ent->d_name);
         }
-        if (is_file(child)) {
+        if (entry_is_file(ent, child)) {
             const char *slash = strrchr(childrel, '/');
             const char *leaf = slash ? slash + 1 : childrel;
             unsigned idx;
@@ -794,7 +829,7 @@ static void walk_fs_tree(const char *dir, const char *rel, const char *who)
             closedir(d);
             die("path too long: %s/%s", rel, ent->d_name);
         }
-        if (is_file(child)) {
+        if (entry_is_file(ent, child)) {
             claim_file(childrel, child, who);
         } else if (is_dir(child)) {
             walk_fs_tree(child, childrel, who);
@@ -836,14 +871,29 @@ static void load_billboard_gfx(const struct pkg *pk)
     }
     while (fgets(line, sizeof line, f) != NULL) {
         char *hash = strchr(line, '#');
-        int gfx, nsbtx;
+        int gfx, nsbtx, model, seq, like;
+        int got;
         int i;
 
         if (hash != NULL) {
             *hash = '\0';
         }
-        if (sscanf(line, "%d %d", &gfx, &nsbtx) != 2) {
+        /* Two columns is the row every package written before the renderer
+         * columns existed carries, and it still means what it meant: clone the
+         * youngster and use this texture. A fifth names an engine id whose
+         * every row this one wears (a composed player look). */
+        model = -1;
+        seq = -1;
+        like = -1;
+        got = sscanf(line, "%d %d %d %d %d", &gfx, &nsbtx, &model, &seq, &like);
+        if (got < 2) {
             continue;
+        }
+        if (got == 3) {
+            fclose(f);
+            die("billboard row in %s names a model and no sequence (%d %d %d);"
+                " a renderer row needs both or neither",
+                pk->dir, gfx, nsbtx, model);
         }
         if (gfx < 0 || nsbtx < 0 || nsbtx >= 65535) {
             fclose(f);
@@ -852,19 +902,79 @@ static void load_billboard_gfx(const struct pkg *pk)
         for (i = 0; i < sNGfx; i++) {
             if (sGfx[i].gfx == gfx) {
                 sGfx[i].nsbtx = nsbtx;
+                sGfx[i].model = model;
+                sGfx[i].seq = seq;
+                sGfx[i].like = like;
                 break;
             }
         }
         if (i == sNGfx) {
             if (sNGfx >= PC_MODFS_MAX_GFX) {
                 fclose(f);
-                die("too many cooked billboard people (max %d)",
+                die("too many cooked billboard rows (max %d)",
                     PC_MODFS_MAX_GFX);
             }
             sGfx[sNGfx].gfx = gfx;
             sGfx[sNGfx].nsbtx = nsbtx;
+            sGfx[sNGfx].model = model;
+            sGfx[sNGfx].seq = seq;
+            sGfx[sNGfx].like = like;
             sNGfx++;
         }
+    }
+    fclose(f);
+}
+
+static void load_billboard_seq(const struct pkg *pk)
+{
+    char path[PC_MODFS_PATH];
+    FILE *f;
+    char line[128];
+
+    join_path(path, sizeof path, pk->path,
+              ".cooked/generated/billboard_seq.txt");
+    if (!is_file(path)) {
+        return;
+    }
+    f = fopen(path, "r");
+    if (f == NULL) {
+        die("cannot read %s", path);
+    }
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *hash = strchr(line, '#');
+        int seq, member, facings, frames;
+        int i;
+
+        if (hash != NULL) {
+            *hash = '\0';
+        }
+        if (sscanf(line, "%d %d %d %d", &seq, &member, &facings, &frames)
+            != 4) {
+            continue;
+        }
+        if (seq < 0 || member < 0 || member >= 65535 || facings < 1
+            || frames < 1) {
+            fclose(f);
+            die("bad billboard sequence row in %s: %d %d %d %d",
+                pk->dir, seq, member, facings, frames);
+        }
+        for (i = 0; i < sNSeqs; i++) {
+            if (sSeqs[i].seq == seq) {
+                break;
+            }
+        }
+        if (i == sNSeqs) {
+            if (sNSeqs >= PC_MODFS_MAX_SEQS) {
+                fclose(f);
+                die("too many cooked billboard sequences (max %d)",
+                    PC_MODFS_MAX_SEQS);
+            }
+            sNSeqs++;
+        }
+        sSeqs[i].seq = seq;
+        sSeqs[i].member = member;
+        sSeqs[i].facings = facings;
+        sSeqs[i].frames = frames;
     }
     fclose(f);
 }
@@ -1060,8 +1170,8 @@ static void scan_modfs_root(const char *root)
 }
 
 /*
- * Same FNV-1a-64 pc/modcook.py writes. Host-side, not the SDK MD5: this
- * file is compiled for 3DS too and must not pull pc_state.c. Collision
+ * Same FNV-1a-64 pc/modcook.py writes. Host-side, not the SDK MD5,
+ * and without pulling in pc_state.c. Collision
  * cost is a stale tree that boots, not a wrong answer shipped.
  */
 #define COOK_FNV_OFFSET 0xcbf29ce484222325ULL
@@ -1121,7 +1231,7 @@ static void collect_cook_inputs(const char *dir, const char *rel,
             closedir(d);
             die("path too long: %s/%s", rel, ent->d_name);
         }
-        if (is_file(child)) {
+        if (entry_is_file(ent, child)) {
             if (*n >= *cap) {
                 int next = *cap ? *cap * 2 : 16;
                 struct cook_file *grown = (struct cook_file *)realloc(
@@ -1278,6 +1388,7 @@ void pc_modfs_boot(void)
     sNFiles = 0;
     sNMembers = 0;
     sNGfx = 0;
+    sNSeqs = 0;
 
     mods_dir = getenv("PC_MODS_DIR");
     if (mods_dir == NULL || mods_dir[0] == '\0') {
@@ -1372,6 +1483,7 @@ void pc_modfs_boot(void)
     for (i = 0; i < sNPkgs; i++) {
         scan_pkg_files(&sPkgs[i]);
         load_billboard_gfx(&sPkgs[i]);
+        load_billboard_seq(&sPkgs[i]);
         load_extra_props(&sPkgs[i]);
         load_cooked_maps(&sPkgs[i]);
     }
@@ -1440,6 +1552,28 @@ const char *pc_modfs_host_file(const char *nitro_path)
  * by (path, member) and every one of those questions becomes a binary search.
  * The sort is paid at boot, beside the directory walk that produced the rows.
  */
+/*
+ * A caller's say over which member claims apply. NULL, the default, is the
+ * overlay as it always was: every claim wins. When set, a member the function
+ * answers 1 for is read from the cartridge as if nothing had claimed it. This
+ * is how one scene borrows the cartridge's own sheets while a package holds
+ * them everywhere else -- the contest stage, whose seats were laid out for the
+ * cartridge's art and cut a Gen 5 fill off at the top of the screen
+ * (mods/platrevamp/src/platrevamp_contest.c).
+ *
+ * Consulted in the one lookup every member stat and read goes through, so a
+ * masked member takes the ROM branch of every NARC hook in pc/patches without
+ * those hooks knowing. Whole-file claims are not masked; nothing wants that.
+ * The mask is handed the normalised path: no rom: prefix, no leading slash,
+ * forward slashes.
+ */
+static int (*sClaimMask)(const char *nitro_path, unsigned index);
+
+void pc_modfs_set_claim_mask(int (*mask)(const char *nitro_path, unsigned index))
+{
+    sClaimMask = mask;
+}
+
 static int *sOrder;             /* rows, sorted by (path, member) */
 static int sOrderMembers = -1;  /* sNMembers when sOrder was built */
 
@@ -1519,6 +1653,9 @@ const char *pc_modfs_host_member(const char *nitro_path, unsigned index)
         return NULL;
     }
     norm_nitro(key, sizeof key, nitro_path);
+    if (sClaimMask != NULL && sClaimMask(key, index)) {
+        return NULL;
+    }
     at = member_index_lower(key, index);
     if (at >= sNMembers) {
         return NULL;
@@ -1833,6 +1970,39 @@ int pc_modfs_billboard_nsbtx(int gfx_id)
     const struct gfx_claim *row = find_gfx(gfx_id);
 
     return row != NULL ? row->nsbtx : -1;
+}
+
+int pc_modfs_billboard(int gfx_id, struct pc_modfs_billboard *out)
+{
+    const struct gfx_claim *row = find_gfx(gfx_id);
+
+    if (row == NULL) {
+        return 0;
+    }
+    if (out != NULL) {
+        out->nsbtx = row->nsbtx;
+        out->model = row->model;
+        out->seq = row->seq;
+        out->like = row->like;
+    }
+    return 1;
+}
+
+int pc_modfs_billboard_seq(int seq_id, struct pc_modfs_billboard_seq *out)
+{
+    int i;
+
+    for (i = 0; i < sNSeqs; i++) {
+        if (sSeqs[i].seq == seq_id) {
+            if (out != NULL) {
+                out->member = sSeqs[i].member;
+                out->facings = sSeqs[i].facings;
+                out->frames = sSeqs[i].frames;
+            }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int pc_modfs_extra_prop(int index)

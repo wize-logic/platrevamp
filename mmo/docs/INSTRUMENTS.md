@@ -38,7 +38,7 @@ vsync wait. The engine's `PC_TRACE_PACE` answers for the game; this answers
 for the window, which is the half no engine trace can see.
 
 In the one program the window takes the S-times frames straight out of the
-slot the game composed them into (the `pc_view.c` patch's handoff inside one
+slot the game composed them into (`pc_view.c`'s handoff inside one
 process; the game logs `pc-view: a window in this process takes the S-times
 frames` once when it goes live), so `copy` reads 0.00 there whenever HD is
 on, and PC_BENCH's `publish` is the page's header alone. Measured 2026-10-02

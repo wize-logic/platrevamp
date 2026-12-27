@@ -151,7 +151,7 @@ def write_spec(name, spec, note=None):
 COVDIR = os.path.join(ROOT, "build", "pc", "cov")
 
 
-def boot(sav, spec, out, env=None, cov=None):
+def boot(sav, spec, out, env=None, cov=None, dump=None):
     """Run the port from a station save; return (digest, why, stderr).
 
     `cov` names a file the port appends its script coverage to. It is off by
@@ -159,6 +159,9 @@ def boot(sav, spec, out, env=None, cov=None):
     the same station three times and coverage counted three times is not three
     times the coverage -- the merge tool would sum it and the number would be
     honest but useless.
+
+    `dump` is a PC_DUMP_FROM of the caller's own, `FRAME[:STEP]`, and puts a
+    digest on every frame from there. Without it only the last frame is kept.
 
     THE STDERR IS RETURNED RATHER THAN STASHED ON THE FUNCTION. It used to be
     `boot.last_stderr`, which is one slot shared by every caller, and that had
@@ -177,6 +180,9 @@ def boot(sav, spec, out, env=None, cov=None):
     e.update({"PC_SAVE": sav, "PC_FRAMES": frames, "PC_PACE": "0",
               "PC_INPUT": os.path.join(ROOT, spec["input"]),
               "PC_DUMP_FRAMES": out, "PC_DUMP_FROM": frames})
+    if dump:
+        e["PC_DUMP_FROM"] = dump
+        e["PC_DUMP_DIGEST"] = "1"
     if cov:
         e["PC_SCRIPT_COV"] = cov
     if spec.get("rtc"):

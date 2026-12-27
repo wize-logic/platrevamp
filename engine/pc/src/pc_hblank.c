@@ -62,6 +62,9 @@ static volatile u32 *const sDispcntBase[2] = {
 static u16 sLine[2][PC_HBLANK_LINES][PC_HBLANK_BG_OFS];
 static u16 sWin[2][PC_HBLANK_LINES][PC_HBLANK_WIN];
 static u32 sDispcnt[2][PC_HBLANK_LINES];
+/* BG2PA..BG3Y as each line has it, when a DMA writes the block every line. */
+static u16 sAffine[2][PC_HBLANK_LINES][16];
+static int sAffineLines[2];
 static int sActive;
 static int sCurrent = -1;
 
@@ -110,6 +113,95 @@ uint32_t pc_hblank_dispcnt(int engine, int line)
     return sDispcnt[engine][line];
 }
 
+void (*pc_hblank_on_row)(int line);
+
+static void on_row(int line)
+{
+    if (pc_hblank_on_row != NULL) {
+        pc_hblank_on_row(line);
+    }
+}
+
+static volatile u16 *const sAffineBase[2] = {
+    (volatile u16 *)REG_BG2PA_ADDR,
+    (volatile u16 *)REG_DB_BG2PA_ADDR,
+};
+
+int pc_hblank_affine(int engine, int bg, int line, int32_t out[6])
+{
+    const u16 *r;
+    int i;
+
+    /* Line 0 comes before the first copy, so it has the frame's own. */
+    if (engine < 0 || engine > 1 || !sActive || !sAffineLines[engine]
+        || line < 1 || line >= PC_HBLANK_LINES) {
+        return 0;
+    }
+    r = &sAffine[engine][line][bg * 8];
+    for (i = 0; i < 4; i++) {
+        out[i] = (s16)r[i];
+    }
+    for (i = 0; i < 2; i++) {
+        u32 at = r[4 + i * 2] | (u32)r[5 + i * 2] << 16;
+        out[4 + i] = (s32)(at << 4) >> 4;
+    }
+    return 1;
+}
+
+/*
+ * A channel armed by MI_HBlankDmaCopy16/32: the source runs on from line to
+ * line and the destination starts over. The registers are plain memory here,
+ * so arming one was all that ever happened and nothing was copied.
+ */
+static vu32 *const sDma = (vu32 *)REG_DMA0SAD_ADDR;
+
+static int dma_armed(int ch)
+{
+    const u32 want = MI_DMA_ENABLE | MI_DMA_TIMING_H_BLANK;
+
+    return (sDma[ch * 3 + 2] & (MI_DMA_ENABLE | MI_DMA_TIMING_MASK)) == want;
+}
+
+static u32 dma_bytes(int ch)
+{
+    u32 cnt = sDma[ch * 3 + 2];
+
+    return (cnt & 0x1FFFFF) * (cnt & MI_DMA_32BIT_BUS ? 4 : 2);
+}
+
+static int any_dma_armed(void)
+{
+    return dma_armed(0) || dma_armed(1) || dma_armed(2) || dma_armed(3);
+}
+
+static void run_dmas(int line)
+{
+    int ch;
+
+    for (ch = 0; ch < 4; ch++) {
+        if (dma_armed(ch)) {
+            u32 bytes = dma_bytes(ch), at = sDma[ch * 3 + 1];
+
+            memcpy((void *)(uintptr_t)at,
+                   (const void *)(uintptr_t)(sDma[ch * 3] + line * bytes), bytes);
+        }
+    }
+}
+
+/* Whether a channel rewrites the whole of BG2's block, and so its start. */
+static int affine_by_line(int e)
+{
+    u32 base = (u32)(uintptr_t)sAffineBase[e];
+    int ch;
+
+    for (ch = 0; ch < 4; ch++) {
+        if (dma_armed(ch) && sDma[ch * 3 + 1] == base && dma_bytes(ch) >= 32) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void capture(int line)
 {
     int e, i;
@@ -122,6 +214,9 @@ static void capture(int line)
             sWin[e][line][i] = sWinBase[e][i];
         }
         sDispcnt[e][line] = sDispcntBase[e][0];
+        for (i = 0; i < 16 && sAffineLines[e]; i++) {
+            sAffine[e][line][i] = sAffineBase[e][i];
+        }
     }
 }
 
@@ -136,12 +231,18 @@ static void hblank_pass(void (*fn)(void))
     u16 saved[2][PC_HBLANK_BG_OFS];
     u16 savedWin[2][PC_HBLANK_WIN];
     u32 savedDispcnt[2];
+    u16 savedAffine[2][16];
     u16 savedStat, savedVCount;
     int y, e, i;
 
     sActive = 0;
+    on_row(PC_HBLANK_BEGIN);
 
     for (e = 0; e < 2; e++) {
+        sAffineLines[e] = affine_by_line(e);
+        for (i = 0; i < 16; i++) {
+            savedAffine[e][i] = sAffineBase[e][i];
+        }
         for (i = 0; i < PC_HBLANK_BG_OFS; i++) {
             saved[e][i] = sOfsBase[e][i];
         }
@@ -172,7 +273,11 @@ static void hblank_pass(void (*fn)(void))
          * it. Nothing reads IF yet. */
         reg_OS_IF |= OS_IE_H_BLANK;
 
-        fn();
+        on_row(y);
+        run_dmas(y);
+        if (fn != NULL) {
+            fn();
+        }
 
         if (y + 1 < PC_HBLANK_LINES) {
             capture(y + 1);
@@ -188,6 +293,7 @@ static void hblank_pass(void (*fn)(void))
      * all, leaves the renderer with nothing to look up and is told apart here
      * rather than 192 times in the per-pixel path. */
     for (e = 0; e < 2 && !sActive; e++) {
+        sActive = sAffineLines[e];
         for (y = 0; y < PC_HBLANK_LINES && !sActive; y++) {
             if (sDispcnt[e][y] != savedDispcnt[e]) {
                 sActive = 1;
@@ -216,24 +322,27 @@ static void hblank_pass(void (*fn)(void))
             sWinBase[e][i] = savedWin[e][i];
         }
         sDispcntBase[e][0] = savedDispcnt[e];
+        for (i = 0; i < 16; i++) {
+            sAffineBase[e][i] = savedAffine[e][i];
+        }
     }
+    on_row(PC_HBLANK_END);
 }
 
 void pc_hblank_frame(void)
 {
-    OSIrqFunction fn;
+    OSIrqFunction fn = NULL;
 
     /* The same gate OS_Halt applies to VBlank. A game that has not armed the
      * source is not owed an interrupt, and asking for the handler first keeps
      * the ordinary frame -- which is every frame that is not playing one of
      * these effects -- at one load and two tests. */
-    if (!(reg_OS_IME & 1) || !(reg_OS_IE & OS_IE_H_BLANK)) {
-        sActive = 0;
-        return;
+    if ((reg_OS_IME & 1) && (reg_OS_IE & OS_IE_H_BLANK)) {
+        fn = OS_GetIrqFunction(OS_IE_H_BLANK);
     }
-    fn = OS_GetIrqFunction(OS_IE_H_BLANK);
-    if (fn == NULL) {
+    if (fn == NULL && !any_dma_armed()) {
         sActive = 0;
+        on_row(PC_HBLANK_NONE);
         return;
     }
     hblank_pass(fn);
@@ -434,6 +543,39 @@ int pc_hblank_selftest(void)
         fprintf(stderr, "pc-hblank: the pass left the registers where the last "
                         "line put them instead of restoring them\n");
         bad++;
+    }
+
+    /* A table copied a row at a time, with no callback: the wave before a water
+     * battle. Its first entry is line 1's, and stopping it stops it. */
+    {
+        static u32 table[PC_HBLANK_LINES];
+
+        for (y = 0; y < PC_HBLANK_LINES; y++) {
+            table[y] = (u32)(3 * y & 0x1FF);
+        }
+        OS_SetIrqFunction(OS_IE_H_BLANK, NULL);
+        sDma[3] = (u32)(uintptr_t)table;
+        sDma[4] = (u32)(uintptr_t)&sOfsBase[0][PROBE_A_OFS];
+        sDma[5] = MI_CNT_HBCOPY32(4);
+        pc_hblank_frame();
+        for (y = 0; y < PC_HBLANK_LINES; y++) {
+            u16 want = y == 0 ? base_a : (u16)table[y - 1];
+
+            if (pc_hblank_bg_ofs(0, PROBE_A_OFS, y) != want) {
+                fprintf(stderr, "pc-hblank: line %d of a copied table is %u, "
+                                "expected %u\n", y,
+                        (unsigned)pc_hblank_bg_ofs(0, PROBE_A_OFS, y),
+                        (unsigned)want);
+                bad++;
+                break;
+            }
+        }
+        MI_StopDma(1);
+        pc_hblank_frame();
+        if (pc_hblank_active()) {
+            fprintf(stderr, "pc-hblank: a stopped table is still copied\n");
+            bad++;
+        }
     }
 
     OS_SetIrqFunction(OS_IE_H_BLANK, savedFn);

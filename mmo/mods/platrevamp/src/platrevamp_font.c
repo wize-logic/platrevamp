@@ -5,8 +5,8 @@
  * The engine draws text one charcode at a time. A charcode is not Unicode: it
  * is an index into the font NARC, where glyph index `c - 1` holds the bitmap for
  * charcode `c`, so charcode 0 (CHAR_NONE) has no glyph by construction and the
- * last drawable charcode is `numGlyphs`. `FontManager_TryLoadGlyph` decided that
- * on its own:
+ * last drawable charcode is `numGlyphs`. The original `FontManager_TryLoadGlyph`
+ * decided that on its own:
  *
  *     if (c <= numGlyphs) { c--; } else { c = CHAR_QUESTION - 1; }
  *
@@ -19,8 +19,9 @@
  * cartridge whose every string was authored against this exact font, and neither
  * is invisible once names arrive from a server.
  *
- * So this file takes that decision. It answers the same glyph index the engine
- * did for everything the font can draw, substitutes '?' for everything it
+ * So this file takes that decision, by defining the Font_GlyphIndex that
+ * engine/own/compat/font_manager.c has a weak one of. It answers the same glyph
+ * index the engine did for everything the font can draw, substitutes '?' for everything it
  * cannot -- charcode 0 included, which is the bounds fix -- and keeps a count of
  * which code points were substituted so a run can be asked afterwards.
  *
@@ -167,7 +168,7 @@ static void NoteMissing(charcode_t c)
 /* The glyph index to draw for charcode `c` in a font of `numGlyphs` glyphs.
  * Called from FontManager_TryLoadGlyph for every glyph the engine draws, so it
  * stays a lookup and an increment. */
-charcode_t platrevamp_glyph_index(charcode_t c, u32 numGlyphs)
+charcode_t Font_GlyphIndex(charcode_t c, u32 numGlyphs)
 {
     if (sReport < 0) {
         sReport = EnvFlag(getenv("PLATREVAMP_FONT_REPORT"), "1");
@@ -212,8 +213,7 @@ unsigned long platrevamp_font_missing_count(void)
 /* Text_DecompressGlyph does not answer 0/1/2. It answers whatever palette
  * indices the *last* text printer asked for: the 2bpp source value 1 becomes
  * that printer's fgColor, 2 becomes its shadowColor and 3 its bgColor, through
- * a lookup table Text_GenerateFontHalfRowLookupTable rebuilds on every render
- * step (text.c:271). Inside the printer system that is invisible, because the
+ * the colours Text_GenerateFontHalfRowLookupTable sets on every render step. Inside the printer system that is invisible, because the
  * table is always regenerated immediately before the glyphs that read it.
  *
  * It is not invisible to a caller that loads glyphs on its own. The nameplates
@@ -228,9 +228,9 @@ unsigned long platrevamp_font_missing_count(void)
  * So the table is ours to set before we read it: 1 for the letter, 2 for its
  * shadow, and 0 for the background so a value the ROM font does not use is
  * transparent rather than a filled cell. Nothing is restored afterwards and
- * nothing needs to be -- RenderText (render_text.c:197) is the engine's only
+ * nothing needs to be -- RenderText is the engine's only
  * reader of a decompressed glyph, and every path that reaches it regenerates
- * the table first (text.c:208, text.c:238, render_text.c:114). */
+ * the table first (engine/own/compat/text.c, render_text.c). */
 void platrevamp_glyph_colors(void)
 {
     if (sOwnColors < 0) {
@@ -288,8 +288,8 @@ int platrevamp_font_cell_h(void)
 
 /* The engine decompresses a glyph into a 16x16 cell of 8x8 4bpp tiles: the tile
  * at (tx,ty) starts at ty*0x40 + tx*0x20, a row is four bytes, and pixel j of a
- * row is nibble j (font_manager.c:165 for the layout, bg_window.c:2023 for the
- * read). Value 0 is transparent, 1 the letter, 2 its shadow. */
+ * row is nibble j (own_glyph_draw, engine/own/src/own_font.c). Value 0 is
+ * transparent, 1 the letter, 2 its shadow. */
 static uint32_t GlyphPixel(const TextGlyph *g, int x, int y)
 {
     const u8 *tile = g->gfx + (y / 8) * 0x40 + (x / 8) * 0x20;

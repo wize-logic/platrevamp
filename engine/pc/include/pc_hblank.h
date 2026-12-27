@@ -56,7 +56,9 @@ extern "C" {
  *
  * Does nothing, and records nothing, unless the game has a handler registered
  * and both IME and the HBlank bit of IE are set -- the same three conditions
- * OS_Halt checks before delivering a VBlank.
+ * OS_Halt checks before delivering a VBlank -- or has a DMA channel armed to
+ * copy at every HBlank (MI_HBlankDmaCopy16/32, until MI_StopDma), which is how
+ * the battle's waves and shakes scroll a layer.
  */
 void pc_hblank_frame(void);
 
@@ -88,6 +90,24 @@ uint16_t pc_hblank_bg_ofs(int engine, int index, int line);
  */
 uint16_t pc_hblank_win(int engine, int index, int line);
 uint32_t pc_hblank_dispcnt(int engine, int line);
+
+/*
+ * One line's own BG2/BG3 matrix and start, when a table copied at every HBlank
+ * gives each line one: PA, PB, PC, PD, X, Y. `bg` is 0 for BG2, 1 for BG3.
+ * Returns 0, and leaves `out` alone, on every other frame: the start is then
+ * the frame's, stepped by PB and PD.
+ */
+int pc_hblank_affine(int engine, int bg, int line, int32_t out[6]);
+
+/*
+ * Called with each line's number before what follows that line runs, so with
+ * the state that line is drawn from; and with the three below, which are no
+ * line's number. For engine/own, whose scene is asked for beside the registers.
+ */
+#define PC_HBLANK_BEGIN (-1)
+#define PC_HBLANK_END (-2)
+#define PC_HBLANK_NONE (-3) /* the frame has nothing to deliver */
+extern void (*pc_hblank_on_row)(int line);
 
 /*
  * --selftest: the delivery and the record against the contract the renderers

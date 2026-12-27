@@ -82,58 +82,9 @@ unsigned long pc_gpu3d_ram_overflows;
 #define REG_TOON_TABLE      0x04000380u   /* 32 halfwords */
 
 /*
- * GUEST ADDRESSES ARE NOT POINTERS ON EVERY HOST. On PC the map is the
- * identity and each of these is a cast the compiler folds away; on the 3DS
- * userland owns none of the DS's addresses, so the same number has to go
- * through the translator. pc/hw/pc_gpu2d.c's G2D_HOST() is the same macro for
- * the same reason and hostmap_ptr() is the same memoised lookup.
- *
- * This mattered more here than anywhere else it has been fixed: POWCNT1 gates
- * every geometry write, an unmapped read on the emulator answers zero rather
- * than faulting, and the engine therefore refused every command the game sent
- * it while looking exactly like a game that had not drawn anything yet.
+ * A guest address is a host address: see G2D_HOST() in pc_gpu2d.c.
  */
-#if defined(__3DS__)
-/*
- * THE INLINE FAST PATH. hostmap_ptr() is a memoised translation in another
- * object, and this macro sits in the innermost per-pixel accessors: a 2D frame
- * makes about 470,000 of these lookups and the whole frame is 46 million ARM11
- * cycles, so the call, the eight-way scan behind it and its counter are a
- * large part of the frame by themselves. On the desktop the macro is a cast,
- * which is why the cost only exists here.
- *
- * 3ds/src/3ds_hostmap.c publishes its most recent answer in the three
- * variables below. A scanline renderer stays inside one block for a long run,
- * so testing that one entry inline catches nearly every access and the real
- * cache stays behind it. hostmap_fast_tag is 0 whenever there is nothing safe
- * to use -- an unmapped block, a flushed cache -- so the test falls through to
- * the call rather than needing to encode those cases.
- *
- * HOSTMAP_FAST_SHIFT MUST EQUAL HOSTMAP_BLK_SHIFT in 3ds/src/3ds_hostmap.c.
- * It cannot be included from here (this file is on the DS SDK's include chain,
- * not the port's), so 3ds/tests/run.sh greps both and fails if they differ --
- * the same arrangement the keypad constants already have.
- */
-#define HOSTMAP_FAST_SHIFT 14
-extern unsigned int hostmap_fast_tag;
-extern unsigned char *hostmap_fast_base;
-extern unsigned int hostmap_fast_limit;
-void *hostmap_ptr(uint32_t guest);      /* 3ds/src/3ds_hostmap.h */
-
-static inline void *hostmap_fast(uint32_t a)
-{
-    uint32_t tag = (a >> HOSTMAP_FAST_SHIFT) + 1u;
-    uint32_t off = a & ((1u << HOSTMAP_FAST_SHIFT) - 1u);
-
-    if (tag == hostmap_fast_tag && off < hostmap_fast_limit) {
-        return hostmap_fast_base + off;
-    }
-    return hostmap_ptr(a);
-}
-#define G3D_HOST(a) hostmap_fast((uint32_t)(a))
-#else
 #define G3D_HOST(a) ((void *)(uintptr_t)(a))
-#endif
 
 static u16 io_read16(u32 addr)
 {
@@ -306,23 +257,12 @@ static void gx_fatal(const char *fmt, ...)
 static void gx_fatal(const char *fmt, ...)
 {
     va_list ap;
-#if defined(__3DS__)
-    /* No stderr on the console, and abort() there is a black screen. The
-     * message goes over the last frame instead, until Start. */
-    char what[192];
-
-    va_start(ap, fmt);
-    vsnprintf(what, sizeof what, fmt, ap);
-    va_end(ap);
-    armrec_trap("pc_gpu3d", what);
-#else
     fputs("pc-gpu3d: ", stderr);
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
     abort();
-#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -2298,6 +2238,12 @@ __attribute__((weak)) const uint32_t *pc_gpu3d_soft_line(int y)
     static const uint32_t none[256];
     (void)y;
     return none;
+}
+
+__attribute__((weak)) const uint32_t *pc_gpu3d_soft_line_r(int y, uint32_t *scratch)
+{
+    (void)scratch;
+    return pc_gpu3d_soft_line(y);
 }
 
 static unsigned long long sRenderNs;

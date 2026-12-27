@@ -1,0 +1,15 @@
+# Game files engine/own/compat/ answers for, one path from engine/ a line.
+# src/<path> is answered by own/compat/<path>. engine/pc/Makefile leaves these
+# out of the build and refuses a patch that still targets one.
+src/bg_window.c
+src/brightness_controller.c
+src/font.c
+src/font_manager.c
+src/gx_layers.c
+src/hardware_window.c
+src/palette.c
+src/render_text.c
+src/render_window.c
+src/screen_fade.c
+src/screen_fade_funcs.c
+src/text.c

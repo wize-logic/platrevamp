@@ -46,6 +46,8 @@ from pathlib import Path
 # Order is the old Makefile order; it is the serial order and the tie-break.
 SUITE = [
     ("unit",               ["{testbin}"]),
+    ("own",                ["{root}/tests/own_test.sh", "{engine}"]),
+    ("ds_usage",           ["{root}/tests/ds_usage_test.sh", "{root}", "{engine}"]),
     ("realbin",            ["{root}/tests/realbin_test.sh", "{target}", "{trace}"]),
     ("ci",                 ["{root}/tests/ci_test.sh", "{root}/ci.sh",
                             "{root}/../.github/workflows/client.yml", "{root}/../start-server.sh"]),
@@ -94,6 +96,8 @@ SUITE = [
     ("soundtrack",         ["{root}/tests/soundtrack_test.sh", "{root}", "{build}", "{engine}"]),
     ("viewpage",           ["{root}/tests/viewpage_test.sh", "{root}", "{build}", "{engine}"]),
     ("inproc_view",        ["{root}/tests/inproc_view_test.sh", "{root}", "{build}", "{engine}"]),
+    ("own_frames",         ["{root}/tests/own_frames_test.sh", "{root}", "{build}", "{engine}"]),
+    ("threads",            ["{root}/tests/threads_test.sh", "{root}", "{build}", "{engine}"]),
     ("crowd_perf",         ["{root}/tests/crowd_perf_test.sh", "{root}", "{build}", "{engine}"]),
     ("screenshot",         ["{root}/tests/screenshot_test.sh", "{root}", "{build}", "{engine}"]),
     ("mapformat",          ["{root}/tests/mapformat_test.sh", "{root}", "{engine}"]),

@@ -95,9 +95,9 @@ uint32_t pc_gpu2d_present_word(uint16_t master_bright_reg);
 
 /*
  * The brightness a screen fade means this frame, finer than the register can
- * say. The game's fade task (src/screen_fade_funcs.c) keeps its brightness in
+ * say. A fade (own/compat/screen_fade_funcs.c) keeps its brightness in
  * 1/128ths and writes only the integer to MASTER_BRIGHT, holding each step
- * for framesPerStep frames; the port's patch there calls this every frame
+ * for framesPerStep frames; it calls this every frame
  * with that value leaned toward the next step's, so each written value lands
  * on exactly the frame the game writes it and the fade lasts as long as it
  * did. `engine` is 0 for the main engine (GX_), 1 for the sub (GXS_);
@@ -127,6 +127,20 @@ void pc_gpu2d_fade_hint(int engine, int written, int shown);
  * composed.
  */
 void pc_gpu2d_set_hd(int scale);
+
+/* The next frame will not be shown: do not compose it, unless it captures. */
+void pc_gpu2d_skip_next(void);
+
+/*
+ * Called for each engine (0 is A) whose layers were just composed to its
+ * screen, before the guest runs again. pc_gpu2d_layers() then draws the same
+ * frame without its sprites: 256 x 192 of 0x00RRGGBB, brightness and all.
+ * engine/own/compat/ds_check.c holds the 2D renderer to that.
+ */
+typedef void (*pc_gpu2d_observer_fn)(int engine);
+void pc_gpu2d_set_observer(pc_gpu2d_observer_fn fn);
+void pc_gpu2d_layers(int engine, uint32_t *out);
+
 int pc_gpu2d_hd3d_covers(int x, int y);
 void pc_gpu2d_hd3d_row(int y, int s, const uint32_t *src, uint32_t *dst,
                        uint16_t mb);
@@ -149,21 +163,6 @@ int pc_gpu2d_hd3d_export(uint32_t *u1, uint32_t *u2, uint8_t *st,
  * because a played game reaches three of them almost never. Runs from
  * --selftest; 1 is pass. */
 int pc_gpu2d_hd3d_selftest(void);
-
-/*
- * An engine whose picture is produced somewhere other than here. A port with
- * its own compositor -- the 3DS one draws the DS backgrounds with the console's
- * GPU -- answers 1 for an engine it has taken over for the coming frame, and
- * this file then neither composes that engine nor writes its surface. The
- * surface is left exactly as it was, because the only caller that can answer 1
- * is one that is not going to read it.
- *
- * A registration rather than a weak symbol on purpose: a weak undefined
- * function is not resolvable in a PE image, so the Windows build of this port
- * would not link one.
- */
-typedef int (*pc_gpu2d_external_fn)(int engine);
-void pc_gpu2d_set_external(pc_gpu2d_external_fn fn);
 
 #ifdef __cplusplus
 }
