@@ -267,7 +267,7 @@ Windowed, the log is the window's own chat box off the hud page (mmo/docs/UI.md)
 headless, `platrevamp_chat.c` paints it on the lower host framebuffer while
 walking and moves it to the upper strip while composing, beside the engine
 grid the keyboard paints. START opens the keyboard and OK / Enter sends. The
-lower screen itself is whatever `ov5_021EA728` puts there — the engine
+lower screen itself is whatever `FieldSystem_InitPoketchScreen` puts there — the engine
 Poketch on a character the story has handed one, the unavailable ball on
 one it has not (`mods/platrevamp/src/platrevamp_poketch.c` reads the seat's
 `FLAG_RECEIVED_POKETCH` and does no more than that). Nothing is seated on
@@ -279,7 +279,7 @@ it. `tests/poketch_test.sh` pins that arrangement.
 Which nibble of a decompressed glyph is the letter is **not** a constant, and
 that is the second thing a caller outside the printer system has to know:
 `Text_DecompressGlyph` writes the last text printer's own palette indices
-(`text.c:271`), so a nameplate and the chat log say which they want first
+(`engine/own/compat/text.c`), so a nameplate and the chat log say which they want first
 (`platrevamp_glyph_colors()`, `mods/platrevamp/src/platrevamp_font.c`). Until they did,
 everything this client drew for itself turned the shadow colour the moment a
 session passed character select, because the lobby prints a card's name in
@@ -930,9 +930,9 @@ distance and far plane into angle, FOV or near plane.
 
 The console ran at **59.8261 Hz**. The port's guest audio still does:
 `pc_audio_advance(560190)` is one frame of the 33,513,982 Hz clock
-(`pc/src/pc_os_lite.c`). The host pacer is not that number. `pc/src/pc_view.c`
-sleeps **16_666_667 ns** (exactly 1/60 s, **60.000 Hz**) after each publish
-when `PC_PACE` is not 0 — and only then, because `pc_view_publish` returns
+(`pc/src/pc_os_lite.c`), and the host pacer is the same number:
+`pc/src/pc_view.c` sleeps **16_715_113 ns** (560190 cycles, **59.8261 Hz**)
+after each publish, unless the display's own refresh paces it, when `PC_PACE` is not 0 — and only then, because `pc_view_publish` returns
 before the sleep when there is no `PC_VIEW` channel. Headless is unthrottled
 on purpose. One `OS_Halt` is one VBlank is one game frame; the whole engine
 is written against that. Input is sampled once per VBlank at the publish
@@ -941,7 +941,7 @@ console's ARM7 refresh gives its ARM9 reader. The window polls keys and the
 pen every present and publishes on change, before the picture, so a press
 during this wait reaches the next sample rather than the one after it.
 
-**Measured 2026-08-19** on
+**Measured 2026-08-19**, when the pacer still slept 16_666_667 ns, on
 `~/decomp/pokeplatinum` and the window
 in this repository:
 
@@ -966,15 +966,14 @@ in this repository:
 **Decision.** Keep the **game on VBlank**. Do not interpolate published
 frames. Do not drive the game from the display clock. Present stays
 decoupled: vsync at the panel's rate, and a clock fallback of **60.000 Hz**
-(`platrevamp_view_pace_ms`: 16+17+17 ms) matching the engine pacer. A
-millisecond delay cannot hit 59.8261 Hz, and matching the engine avoids a
-beat against the publisher.
+(`platrevamp_view_pace_ms`: 16+17+17 ms). A
+millisecond delay cannot hit 59.8261 Hz.
 
 `tests/pace_test.sh` is the check: it re-reads those clocks, refuses a
 published-frame interpolator, and times a paced fused boot plus a dummy
 window.
 
-**What would reopen it:** the engine pacer no longer 16_666_667 ns, the
+**What would reopen it:** the engine pacer no longer 16_715_113 ns, the
 clock fallback no longer 16+17+17, a second published frame blended in
 the window, or the game ticking from the display's vsync.
 

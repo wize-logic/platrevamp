@@ -46,7 +46,7 @@
 #include "trainer_info.h"
 #include "system_flags.h"
 #include "applications/poketch/poketch_system.h"
-#include "overlay005/ov5_021EA714.h"
+#include "overlay005/field_poketch.h"
 
 #include "../../../include/client.h"
 #include "../../../include/offline_chain.h"

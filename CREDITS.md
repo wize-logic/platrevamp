@@ -19,6 +19,7 @@ under `decomp/`:
 - [pret/pokefirered](https://github.com/pret/pokefirered)
 - [ctrl-cheeb-del/pokeheartgold](https://github.com/ctrl-cheeb-del/pokeheartgold)
 - [pokemodding/pokeblack](https://github.com/pokemodding/pokeblack)
+- [fuddlesworth/pokebw2](https://github.com/fuddlesworth/pokebw2)
 
 Pokemon and all related names are trademarks of Nintendo, Creatures Inc. and
 GAME FREAK inc. This project is not affiliated with or endorsed by them, and

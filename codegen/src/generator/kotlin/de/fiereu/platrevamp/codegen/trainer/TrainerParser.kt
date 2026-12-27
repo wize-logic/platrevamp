@@ -1,6 +1,7 @@
 package de.fiereu.platrevamp.codegen.trainer
 
 import de.fiereu.platrevamp.codegen.defineTable
+import de.fiereu.platrevamp.codegen.enumTable
 import de.fiereu.platrevamp.codegen.pokemon.GbaSpeciesIds
 import de.fiereu.platrevamp.codegen.pokemon.NationalDex
 import de.fiereu.platrevamp.common.enums.MAX_IV
@@ -12,7 +13,11 @@ class TrainerParser(private val rootDir: File) {
   private val classIds = defines("include/constants/trainers.h", "TRAINER_CLASS_")
   private val speciesIds = defines("include/constants/species.h", "SPECIES_")
   private val moveIds = defines("include/constants/moves.h", "MOVE_")
-  private val itemIds = defines("include/constants/items.h", "ITEM_")
+  // Emerald lists its items as an enum, FireRed as defines.
+  private val itemIds =
+      File(rootDir, "include/constants/items.h").let {
+        enumTable(it, "ITEM_") + defineTable(it, "ITEM_")
+      }
   private val nationalDex = NationalDex.read(rootDir)
   private val knownDexIds = GbaSpeciesIds.read(rootDir)
 
@@ -61,7 +66,10 @@ class TrainerParser(private val rootDir: File) {
         dexId = dexId,
         level = level,
         iv = difficulty * MAX_IV / 255,
-        heldItem = itemIds[fields["heldItem"]] ?: 0,
+        heldItem =
+            fields["heldItem"]?.let {
+              requireNotNull(itemIds[it]) { "$rootDir names $it, which items.h does not define" }
+            } ?: 0,
         moveIds = moves,
     )
   }

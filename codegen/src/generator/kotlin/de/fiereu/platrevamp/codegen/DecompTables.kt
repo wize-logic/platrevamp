@@ -16,6 +16,27 @@ fun defineTable(file: File, prefix: String): Map<String, Int> {
 }
 
 /**
+ * Reads the first enum in a header, keyed by the full constant name. Each `<prefix><name>` takes
+ * the next value, or its own when the line gives one.
+ */
+fun enumTable(file: File, prefix: String): Map<String, Int> {
+  if (!file.exists()) return emptyMap()
+  val regex = Regex("""^($prefix\w+)\s*(?:=\s*(\d+)\s*)?,?\s*(?://.*)?$""")
+  var next = 0
+  return file
+      .readLines()
+      .map { it.trim() }
+      .dropWhile { !it.startsWith("enum") }
+      .takeWhile { !it.startsWith("}") }
+      .mapNotNull { regex.find(it) }
+      .associate {
+        val id = it.groupValues[2].toIntOrNull() ?: next
+        next = id + 1
+        it.groupValues[1] to id
+      }
+}
+
+/**
  * Reads one of the DS decomp's constant lists under `generated`, where a constant's value is the
  * line it is on. Lines carrying their own `=` value are skipped, the same way the map generator
  * reads them.

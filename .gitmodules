@@ -1,7 +1,8 @@
 # Every decompilation this repository reads is a submodule under decomp/, at
 # the commit recorded here: pret's pokeplatinum (the engine's decompilation, at
 # mmo/ENGINE_COMMIT), pokeemerald and pokefirered; ctrl-cheeb-del's fork of
-# pokeheartgold, which is decompiled whole; and pokemodding's pokeblack.
+# pokeheartgold and fuddlesworth's pokebw2 (Black 2 and White 2), which are
+# decompiled whole; and pokemodding's pokeblack.
 # pokeblack also carries this project's own port of it, in ports/
 # (ports/README.md).
 # `git submodule update --init` restores all of them.
@@ -28,3 +29,7 @@
 [submodule "decomp/pokeblack"]
 	path = decomp/pokeblack
 	url = https://github.com/pokemodding/pokeblack
+[submodule "decomp/pokebw2"]
+	path = decomp/pokebw2
+	url = https://github.com/fuddlesworth/pokebw2
+	shallow = true

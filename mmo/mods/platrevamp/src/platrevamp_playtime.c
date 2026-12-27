@@ -32,6 +32,7 @@
 #include "save_player.h"
 #include "savedata.h"
 
+#include "../../../include/endpoint.h"
 #include "../../../include/platform.h"
 
 /* The port's one supported accessor for the live field system; NULL when no
@@ -39,6 +40,7 @@
 extern FieldSystem *pc_lab_field_system(void);
 
 static int s_armed;
+static int s_stopped;
 static long s_last;
 
 void platrevamp_playtime_tick(void)
@@ -46,11 +48,18 @@ void platrevamp_playtime_tick(void)
     SaveData *save = SaveData_Ptr();
     long now;
 
-    if (save == NULL)
+    if (save == NULL || s_stopped)
         return;
     if (!s_armed) {
+        const char *v;
+
         if (pc_lab_field_system() == NULL)
             return;
+        /* PLATREVAMP_PLAYTIME=0 stops the clock: the trainer card shows it, so
+         * a run compared frame by frame (tools/ref_frames.py) came out
+         * differently on a slow machine. */
+        v = platrevamp_dev_env("PLATREVAMP_PLAYTIME");
+        s_stopped = v != NULL && v[0] == '0';
         s_armed = 1;
         s_last = mmo_plat_seconds();
         return;

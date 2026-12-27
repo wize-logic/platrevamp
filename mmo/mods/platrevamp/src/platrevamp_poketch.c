@@ -1,6 +1,6 @@
 /* platrevamp_poketch.c — the device is the story's to switch on.
  *
- * ov5_021EA728 loads the Poketch overlay when the save says the device is on
+ * FieldSystem_InitPoketchScreen loads the Poketch overlay when the save says the device is on
  * and FLAG_POKETCH_HIDDEN is clear; otherwise it loads the unavailable ball.
  * A new save inits the digital watch and leaves the device off, and the
  * Poketch Co president in Jubilife is what turns it on.

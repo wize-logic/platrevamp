@@ -38,6 +38,11 @@
 # SCRCMD paired 374 with HideObject and 375 with ShowObject because of it, and
 # has them the right way round now. The other mmo/data tables are unchanged.
 #
+# Measured 2026-12-26 on a move of decomp/pokeplatinum to 53a3daa83,
+# pokeemerald to d2e25d26e and pokefirered to ce6406d8c: every generated file
+# came out byte-identical, once codegen read Emerald's items as the enum they
+# had become.
+#
 # tools/data_surface.sh still runs, and there are two things it guards:
 #
 #   * when the engine tree and the codegen tree are two checkouts -- a machine

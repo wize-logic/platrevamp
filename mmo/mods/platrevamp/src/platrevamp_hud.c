@@ -164,7 +164,7 @@ static uint32_t lower_now(FieldSystem *fs)
      * keeps the Poketch up through those -- reporting GUEST here made the
      * window flash the second screen for the length of a warp's reload.
      *
-     * Whether the DEVICE is running does not come into it. ov5_021EA728 puts
+     * Whether the DEVICE is running does not come into it. FieldSystem_InitPoketchScreen puts
      * either the Poketch or the unavailable placeholder on the field's lower
      * screen, and this window draws neither, so asking made the answer depend
      * on the device being switched on -- which is why this client used to

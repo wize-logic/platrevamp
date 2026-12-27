@@ -13,8 +13,10 @@
 #   pokefirered     Kanto's GBA maps
 #   pokeblack       pokemodding's Black, under ports/pokeblack only; the game
 #                   reads nothing from it (Gen 5 tables are codegen/items/)
+#   pokebw2         fuddlesworth's Black 2 and White 2, decompiled whole; here to
+#                   read, and nothing is built from it yet
 #
-# `git submodule update --init` restores all four; nothing outside this
+# `git submodule update --init` restores all of them; nothing outside this
 # repository is needed.
 #
 # DECOMP_DIR, when it is set, names a directory of checkouts that wins over the

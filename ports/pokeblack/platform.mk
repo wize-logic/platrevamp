@@ -43,12 +43,9 @@ else
   WINPATH := winepath
 endif
 
-# tools/mwccarm may hold metroskrew shims instead of plain Windows exes. Those
-# run the compilers natively, so there is no wine to call, no Windows path to
-# translate, no license server to point at and no assembler for the patcher to
-# patch. tools/setup_toolchain.sh installs them.
+# metroskrew runs the compilers natively, so there is no wine to call and no
+# Windows path to translate.
 ifneq ($(wildcard $(TOOLSDIR)/metroskrew/bin/mwccarm),)
-  NATIVE_MW := 1
   WINE :=
   WINPATH :=
 endif

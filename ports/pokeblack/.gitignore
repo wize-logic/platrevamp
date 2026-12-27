@@ -27,7 +27,6 @@
 !/tools/scripts/inject_lcf_syms.py
 !/tools/scripts/verify_module.py
 !/tools/scripts/verify_modules.py
-!/tools/setup_toolchain.sh
 
 # --- the fork's own .gitignore, its re-includes dropped (the allowlist decides) ---
 # Base ROM (provide your own)
@@ -103,7 +102,7 @@ ctx.c
 # objdiff
 /tools/objdiff
 
-# metroskrew (large, installed by tools/setup_toolchain.sh)
+# metroskrew (large, fetched by `make tools`)
 tools/metroskrew/
 tools/mwccarm/
 
