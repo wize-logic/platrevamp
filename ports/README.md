@@ -32,15 +32,10 @@ Our own added files only need a person when upstream adds the same path. Build
 and compare the ROM before committing the submodule, `UPSTREAM` and the merged
 files together.
 
-Every pinned upstream commit is also pushed to this repository's own remote
-as `refs/pins/<name>/<sha>`, because pokemodding rewrites pokeblack's history
-rather than adding to it: a rewrite leaves the pin unreachable upstream, and
-GitHub eventually drops it. Clones do not fetch `refs/pins/`, so it costs
-nothing until it is needed; if `git submodule update` cannot find a pin:
-
-```sh
-git -C decomp/pokeblack fetch "$(git remote get-url origin)" refs/pins/pokeblack/<sha>
-```
+Do not push the pinned commit to this repository's own remote: pokeblack ships
+original cartridge data, and a copy here would publish it. pokemodding rewrites
+pokeblack's history rather than adding to it, so a pin can disappear upstream;
+if `git submodule update` cannot find it, sync to a newer commit.
 
 Because the port is files over a pinned commit rather than a branch rebased
 onto upstream, a rewrite costs a sync nothing either: `sync.sh` compares

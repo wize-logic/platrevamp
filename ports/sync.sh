@@ -90,8 +90,6 @@ if [ "$apply" = 1 ]; then
     git -C "$up" checkout -q --detach "$target"
     git -C "$up" rev-parse HEAD > "$port/UPSTREAM"
     python3 "$repo/mmo/tools/engine_overlay.py" "$up" "$port"
-    echo "  decomp/$name at $(git -C "$up" rev-parse --short HEAD); build and compare before committing,"
-    echo "  then keep the pin fetchable on our own remote (ports/README.md):"
-    echo "    git -C decomp/$name push \"\$(git remote get-url origin)\" HEAD:refs/pins/$name/\$(git -C decomp/$name rev-parse HEAD)"
+    echo "  decomp/$name at $(git -C "$up" rev-parse --short HEAD); build and compare before committing"
 fi
 [ $((conflict + collide)) -eq 0 ]
