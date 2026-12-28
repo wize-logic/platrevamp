@@ -81,7 +81,7 @@ const char *own_screen_problem(const struct own_screen *s)
 
     if (s->width < 1 || s->height < 1)
         return "the screen has no size";
-    if (!in_range(s->brightness, -OWN_FULL, OWN_FULL))
+    if (!in_range(s->brightness, -OWN_BRIGHTEST, OWN_BRIGHTEST))
         return "the brightness is out of range";
     if (!in_range(blend->mode, OWN_BLEND_NONE, OWN_BLEND_DARKEN))
         return "the blend is of no known mode";

@@ -1222,6 +1222,25 @@ int pc_gpu2d_hd3d_export(uint32_t *u1, uint32_t *u2, uint8_t *st,
     return 1;
 }
 
+int pc_gpu2d_hd3d_open(uint32_t **u1, uint32_t **u2, uint8_t **st)
+{
+    uint32_t eva = io8(IO_A + 0x052u) & 31u, evb = io8(IO_A + 0x053u) & 31u;
+    uint32_t evy = io8(IO_A + 0x054u) & 31u;
+    int y;
+
+    if (!hd3d_on) return 0;
+    for (y = 0; y < 192; y++) {
+        hd3d_bl[y].blendcnt = io16(IO_A + 0x050u);
+        hd3d_bl[y].eva = eva > 16u ? 16u : eva;
+        hd3d_bl[y].evb = evb > 16u ? 16u : evb;
+        hd3d_bl[y].evy = evy > 16u ? 16u : evy;
+    }
+    *u1 = hd3d_u1;
+    *u2 = hd3d_u2;
+    *st = hd3d_st;
+    return 1;
+}
+
 int pc_gpu2d_hd3d_covers(int x, int y)
 {
     if (!hd3d_on || (unsigned)x >= 256u || (unsigned)y >= 192u) return 0;
@@ -1511,6 +1530,11 @@ int pc_gpu2d_hd3d_export(uint32_t *u1, uint32_t *u2, uint8_t *st,
     return 0;
 }
 int pc_gpu2d_hd3d_selftest(void) { return 1; }
+int pc_gpu2d_hd3d_open(uint32_t **u1, uint32_t **u2, uint8_t **st)
+{
+    (void)u1; (void)u2; (void)st;
+    return 0;
+}
 int pc_gpu2d_hd3d_covers(int x, int y) { (void)x; (void)y; return 0; }
 void pc_gpu2d_hd3d_row(int y, int s, const uint32_t *src, uint32_t *dst,
                        uint16_t mb)
@@ -2675,6 +2699,7 @@ static void do_capture(uint32_t line, const uint32_t *src2d, uint32_t capcnt) {
 }
 
 static pc_gpu2d_observer_fn observer_fn;
+static pc_gpu2d_drawer_fn drawer_fn;
 
 /* ------------------------------------------------------------------ */
 /* The compose, across cores                                           */
@@ -2839,7 +2864,7 @@ void pc_gpu2d_render(uint64_t frame) {
     uint16_t powcnt;
     uint32_t capcnt;
     int screens_on, capturing, n, i;
-    int compose[2] = { 0, 0 }, shown[2] = { 0, 0 };
+    int compose[2] = { 0, 0 }, shown[2] = { 0, 0 }, drawn[2] = { 0, 0 };
     uint32_t line;
     static struct compose_job job;
 
@@ -2936,6 +2961,15 @@ void pc_gpu2d_render(uint64_t frame) {
          * is also the one that MASTER_BRIGHT does *not* reach -- a display
          * that is off is off, and no fade dims it.
          */
+        if (compose[n] && mode == 1 && drawer_fn != NULL && screens_on
+            && !(n == 0 && capturing) && pc_video_surface(n) != NULL) {
+            uint16_t mb = io16((n ? IO_B : IO_A) + 0x06Cu);
+
+            drawn[n] = drawer_fn(n, fade_q7(Depth8 ? n : -1, mb),
+                                 pc_video_surface(n));
+            shown[n] = drawn[n];
+        }
+        if (drawn[n]) continue;
         if (compose[n]) {
             job.out = out;
             job.capcnt = capcnt;
@@ -2997,7 +3031,7 @@ void pc_gpu2d_render(uint64_t frame) {
      * changes is only where the branch is. */
     for (n = 0; n < 2; n++) {
         uint32_t *dst = pc_video_surface(n);
-        if (!dst) continue;
+        if (!dst || drawn[n]) continue;
         if (screens_on) {
             for (i = 0; i < PC_VIDEO_PIXELS; i++) dst[i] = expand(out[n][i]);
         } else {
@@ -3012,6 +3046,10 @@ void pc_gpu2d_render(uint64_t frame) {
     pc_workers_park();
 
     PC_BENCH_END(PC_BENCH_2D, bench_t);
+}
+
+void pc_gpu2d_set_drawer(pc_gpu2d_drawer_fn fn) {
+    drawer_fn = fn;
 }
 
 void pc_gpu2d_set_observer(pc_gpu2d_observer_fn fn) {

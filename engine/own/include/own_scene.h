@@ -107,8 +107,10 @@ enum {
     OWN_SHOW_BACKDROP = 1 << 5, /* in a blend only: a clip cannot hide it */
 };
 
-/* Strengths and brightness are in sixteenths. */
+/* Strengths are in sixteenths. Brightness is finer, so that a slow fade has no
+ * steps to see. */
 #define OWN_FULL 16
+#define OWN_BRIGHTEST (OWN_FULL * 128)
 
 enum own_blend_mode {
     OWN_BLEND_NONE,
@@ -164,7 +166,7 @@ struct own_screen {
 
     const struct own_row *rows; /* one for each row, or NULL for none */
 
-    int brightness; /* last of all: -OWN_FULL is black, OWN_FULL is white */
+    int brightness; /* last of all: -OWN_BRIGHTEST is black, OWN_BRIGHTEST white */
 };
 
 enum own_screen_id {

@@ -220,6 +220,9 @@ static const struct pc_opt PC_OPTS[] = {
       " block by scale2x's corner rule generalised to the scale -- text and"
       " menus drawn by their own edges rather than copied in blocks; no new"
       " colour is made and the 3D layer is untouched (default nearest)" },
+    { "--own-2d",         "PC_OWN_2D",         "0|1",
+      "draw each screen that has no sprites on it with engine/own's renderer"
+      " (default 1); 0 leaves every screen to the DS one" },
     { "--own-check",      "PC_OWN_CHECK",      "DIR",
       "rebuild every frame's layers as an engine/own scene, draw it with the"
       " new 2D renderer, and compare it with this one's: a verdict at exit, and"

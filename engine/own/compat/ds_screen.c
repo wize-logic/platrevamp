@@ -48,6 +48,11 @@ static u32 read32(u32 address)
     return *(volatile u32 *)address;
 }
 
+static int signed9(int value)
+{
+    return ((value & 511) ^ 256) - 256;
+}
+
 /* The 3D view has 6 bits a channel. */
 static u32 widen(u32 six)
 {
@@ -60,6 +65,8 @@ const struct own_picture *ds_view3d(void)
     static own_color dots[WIDTH * HEIGHT];
     static const struct own_picture view = { WIDTH, HEIGHT, dots };
 
+    /* The first to ask for a frame's 3D has it drawn. */
+    (void)pc_gpu3d_soft_present();
     for (int y = 0; y < HEIGHT; y++) {
         const uint32_t *row = pc_gpu3d_soft_line_unscrolled(y);
 
@@ -75,6 +82,51 @@ const struct own_picture *ds_view3d(void)
 }
 
 /* ------------------------------------------------------------------ */
+
+/* Whether any of a screen's 128 sprites reaches it, see-through or not. */
+static BOOL has_sprites(const struct display *d, const u16 *sprite)
+{
+    /* By shape and then size; the fourth shape is no shape. */
+    static const u8 WIDE[] = { 8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32, 8, 8, 8, 8 };
+    static const u8 HIGH[] = { 8, 16, 32, 64, 8, 8, 16, 32, 16, 32, 32, 64, 8, 8, 8, 8 };
+
+    if (!(d->control & 1u << 12)) {
+        return FALSE;
+    }
+    for (int i = 0; i < 128; i++, sprite += 4) {
+        int kind = sprite[0] >> 8 & 3, size = sprite[0] >> 14 << 2 | sprite[1] >> 14;
+        int room = kind == 3 ? 2 : 1; /* one that turns may have twice its size to do it in */
+        int x = signed9(sprite[1]), y = sprite[0] & 255;
+
+        /* Rows are counted in 8 bits: from the bottom they go on at the top. */
+        if (kind != 2 && x + WIDE[size] * room > 0 && (y < HEIGHT || y + HIGH[size] * room > 256)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+const char *ds_screen_unsaid(enum own_screen_id id)
+{
+    struct display d = { .io = id == OWN_SCREEN_MAIN ? 0x04000000 : 0x04001000 };
+    int mode;
+
+    d.control = read32(d.io);
+    mode = d.control & 7;
+    if (has_sprites(&d, (const u16 *)(id == OWN_SCREEN_MAIN ? 0x07000000 : 0x07000400))) {
+        return "sprites";
+    }
+    if (mode > 5) {
+        return "the large background mode";
+    }
+    /* Pictures in video memory: the captured one that blurs before a battle. */
+    for (int i = 2; i < OWN_LAYERS; i++) {
+        if ((d.control >> (8 + i) & 1) && (mode == 5 || (i == 3 && mode >= 3)) && (read16(d.io + 0x008 + i * 2) & 0x80)) {
+            return "a picture in video memory";
+        }
+    }
+    return NULL;
+}
 
 static void read_tile(const struct display *d, struct own_sheet *sheet, uint8_t *pixels, u32 base, int tile, BOOL deep)
 {
@@ -228,11 +280,6 @@ static int sixteenths(int value)
     return value > OWN_FULL ? OWN_FULL : value;
 }
 
-static int signed9(int value)
-{
-    return ((value & 511) ^ 256) - 256;
-}
-
 /* The registers a frame's callbacks and tables gave each row. */
 static const char *read_rows(int engine, const struct own_screen *s, struct own_row *rows)
 {
@@ -345,5 +392,6 @@ const char *ds_screen_read(enum own_screen_id id, struct own_screen *s)
 
     bright = read16(d.io + 0x06C);
     s->brightness = bright >> 14 == 1 ? sixteenths(bright & 31) : bright >> 14 == 2 ? -sixteenths(bright & 31) : 0;
+    s->brightness *= OWN_BRIGHTEST / OWN_FULL;
     return NULL;
 }

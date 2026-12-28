@@ -26,9 +26,9 @@ static own_color add_colors(own_color x, int a, own_color y, int b, int whole)
     return out;
 }
 
-static own_color toward(own_color from, own_color to, int sixteenths)
+static own_color toward(own_color from, own_color to, int part, int whole)
 {
-    return add_colors(from, OWN_FULL - sixteenths, to, sixteenths, OWN_FULL);
+    return add_colors(from, whole - part, to, part, whole);
 }
 
 #define BLACK SOLID
@@ -78,12 +78,51 @@ static own_color layer_pixel(const struct own_layer *l, int x, int y)
     return index == 0 ? 0 : l->palette->color[cell->palette * l->palette_size + index] | SOLID;
 }
 
+/* layer_run for a layer of tiles that is neither turned nor in blocks, which is
+ * nearly all of them: a tile at a time. */
+static void tiles_run(const struct own_layer *l, int x, int row, int n, own_color *out)
+{
+    const struct own_map *map = l->map;
+    int width = map->cols * OWN_TILE_SIZE, height = map->rows * OWN_TILE_SIZE;
+
+    if (l->wraps) {
+        x = wrap(x, width);
+        row = wrap(row, height);
+    }
+    for (int i = 0; i < n;) {
+        if (x < 0 || row < 0 || x >= width || row >= height) {
+            out[i++] = 0;
+            x++;
+            continue;
+        }
+
+        const struct own_cell *cell = &map->cells[(size_t)(row / OWN_TILE_SIZE) * map->cols + x / OWN_TILE_SIZE];
+        const own_color *colors = &l->palette->color[cell->palette * l->palette_size];
+        int ty = cell->flip_y ? OWN_TILE_SIZE - 1 - row % OWN_TILE_SIZE : row % OWN_TILE_SIZE;
+        const uint8_t *pixels = &l->sheet->pixels[(size_t)cell->tile * OWN_TILE_BYTES + ty * OWN_TILE_SIZE];
+        int mirror = cell->flip_x ? OWN_TILE_SIZE - 1 : 0;
+
+        for (int tx = x % OWN_TILE_SIZE; tx < OWN_TILE_SIZE && i < n; tx++, x++) {
+            int index = pixels[tx ^ mirror];
+
+            out[i++] = index == 0 ? 0 : colors[index] | SOLID;
+        }
+        if (l->wraps && x == width) {
+            x = 0;
+        }
+    }
+}
+
 /* What the layer shows at screen pixels [x0, x0 + n) of row y. */
 static void layer_run(const struct own_layer *l, int x0, int y, int n, own_color *out)
 {
     int width = layer_width(l), height = layer_height(l);
     const struct own_transform *t = l->transform;
 
+    if (l->kind == OWN_LAYER_TILES && t == NULL && l->mosaic_x <= 1 && l->mosaic_y <= 1) {
+        tiles_run(l, x0 + l->scroll_x, y + l->scroll_y, n, out);
+        return;
+    }
     y = block_start(y, l->mosaic_y);
     for (int i = 0; i < n; i++) {
         int sx = block_start(x0 + i, l->mosaic_x);
@@ -175,18 +214,22 @@ static own_color blend(const struct own_screen *s, struct pixel top, struct pixe
         }
         break;
     case OWN_BLEND_LIGHTEN:
-        return toward(top.color, WHITE, b->top_amount);
+        return toward(top.color, WHITE, b->top_amount, OWN_FULL);
     case OWN_BLEND_DARKEN:
-        return toward(top.color, BLACK, b->top_amount);
+        return toward(top.color, BLACK, b->top_amount, OWN_FULL);
     case OWN_BLEND_NONE:
         break;
     }
     return top.color | SOLID;
 }
 
-static void draw_run(const struct own_screen *s, const int *order, int layers, int x0, int y, int n, own_color *out)
+/* `behind`, when it is not NULL, is for these pixels and about `layer`. */
+static void draw_run(const struct own_screen *s, const int *order, int layers, int x0, int y, int n, own_color *out,
+    int layer, struct own_behind *behind)
 {
     own_color drawn[OWN_LAYERS][RUN];
+    const own_color end = s->brightness < 0 ? BLACK : WHITE;
+    const int strength = s->brightness < 0 ? -s->brightness : s->brightness;
 
     for (int l = 0; l < layers; l++) {
         layer_run(&s->layers[order[l]], x0, y, n, drawn[l]);
@@ -210,7 +253,39 @@ static void draw_run(const struct own_screen *s, const int *order, int layers, i
 
         own_color c = blend(s, two[0], two[1], view->blends);
 
-        out[i] = toward(c, s->brightness < 0 ? BLACK : WHITE, s->brightness < 0 ? -s->brightness : s->brightness);
+        out[i] = strength == 0 ? c : toward(c, end, strength, OWN_BRIGHTEST);
+    }
+    if (behind == NULL) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        const struct own_view *view = view_at(s, x0 + i, y);
+        struct own_behind *b = &behind[i];
+        bool passed = false, covered = false;
+        int found = 0;
+
+        *b = (struct own_behind) { .blends = view->blends };
+        for (int l = 0; l < layers && found < 2; l++) {
+            uint32_t bit = 1u << order[l];
+
+            if (!(view->shows & bit)) {
+                continue;
+            }
+            if (order[l] == layer) {
+                passed = true;
+            } else if (drawn[l][i] >> 24 != 0) {
+                covered |= !passed;
+                if (passed) {
+                    b->color[found] = drawn[l][i];
+                    b->from[found++] = bit;
+                }
+            }
+        }
+        if (found < 2) {
+            b->color[found] = s->backdrop;
+            b->from[found] = OWN_SHOW_BACKDROP;
+        }
+        b->on_top = passed && !covered;
     }
 }
 
@@ -234,7 +309,8 @@ static struct own_screen at_row(const struct own_screen *s, const struct own_row
     return own;
 }
 
-void own_render_rows(const struct own_screen *s, int first, int last, own_color *out)
+void own_render_rows_behind(const struct own_screen *s, int first, int last, own_color *out, int layer,
+    struct own_behind *behind)
 {
     int order[OWN_LAYERS];
     int layers = sort_layers(s, order);
@@ -254,12 +330,21 @@ void own_render_rows(const struct own_screen *s, int first, int last, own_color 
             int n = s->width - x < RUN ? s->width - x : RUN;
 
             if (s->lit) {
-                draw_run(here, order, layers, x, y, n, &row[x]);
-            } else {
-                for (int i = 0; i < n; i++) {
-                    row[x + i] = BLACK;
+                draw_run(here, order, layers, x, y, n, &row[x], layer,
+                    behind == NULL ? NULL : &behind[(size_t)y * s->width + x]);
+                continue;
+            }
+            for (int i = 0; i < n; i++) {
+                row[x + i] = BLACK;
+                if (behind != NULL) {
+                    behind[(size_t)y * s->width + x + i] = (struct own_behind) { .on_top = false };
                 }
             }
         }
     }
+}
+
+void own_render_rows(const struct own_screen *s, int first, int last, own_color *out)
+{
+    own_render_rows_behind(s, first, last, out, 0, NULL);
 }

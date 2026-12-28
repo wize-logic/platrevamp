@@ -22,6 +22,12 @@ const struct own_picture *ds_view3d(void);
 const char *ds_screen_read(enum own_screen_id id, struct own_screen *screen);
 
 /*
+ * NULL when game_scene() can say everything the screen shows now, or the name
+ * of what it cannot. Sprites are phase 2.
+ */
+const char *ds_screen_unsaid(enum own_screen_id id);
+
+/*
  * A clip window's edges, from its two registers. The same edge twice is no
  * window, and an edge of 0 on the right or below is the screen's own.
  */

@@ -67,8 +67,8 @@ int main(void)
     expect(__LINE__, s, NULL);
 
     BREAK(s->width, 0, "no size");
-    BREAK(s->brightness, OWN_FULL + 1, "brightness");
-    BREAK(s->brightness, -OWN_FULL - 1, "brightness");
+    BREAK(s->brightness, OWN_BRIGHTEST + 1, "brightness");
+    BREAK(s->brightness, -OWN_BRIGHTEST - 1, "brightness");
     BREAK(s->blend.mode, 9, "no known mode");
     BREAK(s->blend.under_amount, OWN_FULL + 1, "blend amount");
     BREAK(s->clips[1], ((struct own_clip) { .on = true, .left = 5, .right = 4 }), "inside out");

@@ -292,7 +292,7 @@ SET_SCREEN(SetVisiblePlane, (int layers), (layers), Screen(id)->shows = layers &
 SET_SCREEN(SetVisibleWnd, (int windows), (windows),
     (Screen(id)->clips[0].on = windows & 1, Screen(id)->clips[1].on = windows >> 1 & 1))
 SET_SCREEN(SetMasterBrightness, (int brightness), (brightness),
-    Screen(id)->brightness = MATH_CLAMP(brightness, -OWN_FULL, OWN_FULL))
+    Screen(id)->brightness = MATH_CLAMP(brightness, -OWN_FULL, OWN_FULL) * (OWN_BRIGHTEST / OWN_FULL))
 
 void own_GX_SetDispSelect(GXDispSelect which)
 {

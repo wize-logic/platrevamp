@@ -2,9 +2,9 @@
  * game_scene.h -- the scene the game has asked for, kept by the adapters.
  *
  * Each adapter in this folder fills in its part as the game calls it, beside
- * the DS registers and memory it still writes for the DS renderer. Nothing
- * draws from it yet but the comparison (ds_check.c). What the game sets without
- * an adapter comes through the DS library's own names (display.c).
+ * the DS registers and memory it still writes for the DS renderer.
+ * draw_scene.c puts it on the screen. What the game sets without an adapter
+ * comes through the DS library's own names (display.c).
  *
  * The game hands over tiles, maps and colours in the DS's packing. They are
  * kept that way and unpacked by game_scene_ready, so a frame nobody draws from

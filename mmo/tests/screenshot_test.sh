@@ -57,7 +57,9 @@ ok()  { echo "  ok   $1"; }
 bad() { echo "  FAIL $1"; echo "       $2"; fail=1; }
 
 # dump-frames FNV of the 256x192 dual-screen surface, uppercase.
-PIN_TITLE_NATIVE=441AC487E929F30A
+# Moved 2026-12-28, with PIN_ATTRACT_A, when engine/own took over screens without
+# sprites: by 3 and 1 of 255 at most, its rounding. PC_OWN_2D=0 draws the old ones.
+PIN_TITLE_NATIVE=AB12E413EC7B743D
 # sha256 of a P6 of one published plane, packed at the frame's own width.
 #
 # Plane A only. The touch screen was pinned too until 2026-08-20 and had been
@@ -67,7 +69,7 @@ PIN_TITLE_NATIVE=441AC487E929F30A
 # pixel count is still printed on every line below, so a plane B that changes is
 # still visible; it is just no longer a failure. Re-pin it when the engine's
 # GPU work settles and `make -C mmo enginecheck` stops reporting drift.
-PIN_ATTRACT_A=36640f1b4d46fa0591eb8c66a580c3c55d9c54e7fe99428027d7778db7544763
+PIN_ATTRACT_A=4cd56fc2fe2641b3b9837b38e68c36096ed87424e8297694a9d3d38401ca1a7e
 PIN_SESSION_A=3c5b7a2ecd8d05c24e5b8f9b64c4b56d81351ffb95e7f5b257821e5f116b2565
 # Moved 2026-08-20 when field scripts became the client's: the bedroom plays its
 # own TV script on entry now, so frame 300 has the cartridge's message box on it

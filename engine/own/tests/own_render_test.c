@@ -249,12 +249,49 @@ static void test_brightness(void)
     struct own_screen s = screen(1, 1);
 
     s.backdrop = R;
-    s.brightness = OWN_FULL;
+    s.brightness = OWN_BRIGHTEST;
     draws("full brightness is white", &s, "w");
-    s.brightness = -OWN_FULL;
+    s.brightness = -OWN_BRIGHTEST;
     draws("none is black", &s, ".");
-    s.brightness = -4;
+    s.brightness = -OWN_BRIGHTEST / 4;
     is("a quarter darker", &s, 0, 0xFFBF0000u);
+}
+
+/* What is behind a layer, for whoever draws that layer again. */
+static void test_behind(void)
+{
+    own_color front[4] = { 0, 0, G, 0 }, middle[4] = { R, 0, R, R }, back[4] = { B, B, B, 0 };
+    struct own_picture pictures[3] = { { 4, 1, front }, { 4, 1, middle }, { 4, 1, back } };
+    struct own_screen s = screen(4, 1);
+    struct own_behind b[4];
+
+    s.backdrop = W;
+    for (int i = 0; i < 3; i++) {
+        s.layers[i + 1] = picture_layer(&pictures[i], i);
+    }
+    s.clips[0] = (struct own_clip) { true, 0, 0, 1, 1, { .shows = OWN_SHOW_ALL, .blends = true } };
+    s.outside.shows = OWN_SHOW_ALL;
+    own_render_rows_behind(&s, 0, 1, out, 2, b);
+    if (out[0] != R || out[1] != B || out[2] != G || out[3] != R) {
+        printf("  FAIL asking what is behind a layer changes the picture\n");
+        failures++;
+    }
+    /* Pixel 1 has nothing of the layer itself, and it would still be on top. */
+    if (!b[0].on_top || !b[1].on_top || b[2].on_top || !b[3].on_top || !b[0].blends || b[1].blends) {
+        printf("  FAIL where a layer is on top\n");
+        failures++;
+    }
+    if (b[0].color[0] != B || b[0].from[0] != OWN_SHOW_LAYER3 || b[0].color[1] != W || b[0].from[1] != OWN_SHOW_BACKDROP
+        || b[3].color[0] != W || b[3].from[0] != OWN_SHOW_BACKDROP || b[3].from[1] != 0) {
+        printf("  FAIL what is behind a layer\n");
+        failures++;
+    }
+    s.outside.shows = OWN_SHOW_ALL & ~OWN_SHOW_LAYER2;
+    own_render_rows_behind(&s, 0, 1, out, 2, b);
+    if (!b[0].on_top || b[1].on_top || b[3].on_top) {
+        printf("  FAIL a layer hidden by a clip is on top\n");
+        failures++;
+    }
 }
 
 /* The 3D view is a picture among the tile layers: anything can be in front of
@@ -377,6 +414,7 @@ int main(void)
     test_blend();
     test_clips();
     test_brightness();
+    test_behind();
     test_view_between();
     test_rows();
     printf("own_render: %s\n", failures ? "FAILED" : "all checks passed");

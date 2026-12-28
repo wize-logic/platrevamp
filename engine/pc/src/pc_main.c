@@ -559,6 +559,7 @@ int main(int argc, char **argv)
      * renderer's name into the manifest header the moment it opens. */
     {
         extern void pc_gpu2d_install(void);
+        extern void draw_scene_install(void);
         extern void ds_check_install(void);
         extern void display_install(void);
         extern void pc_gpu3d_install(void);
@@ -569,6 +570,7 @@ int main(int argc, char **argv)
         const char *frames = getenv("PC_FRAMES");
 
         pc_gpu2d_install();
+        draw_scene_install();
         ds_check_install();
         display_install();
         pc_gpu3d_install();

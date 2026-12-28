@@ -141,6 +141,15 @@ typedef void (*pc_gpu2d_observer_fn)(int engine);
 void pc_gpu2d_set_observer(pc_gpu2d_observer_fn fn);
 void pc_gpu2d_layers(int engine, uint32_t *out);
 
+/*
+ * Asked to draw each engine's screen before this renderer does: 1 when it put
+ * the finished picture in `out`, 256 x 192 of 0x00RRGGBB, or 0 to leave it to
+ * this one. `brightness` is the screen's, -2048 black to 2048 white, as fine as
+ * PC_VIEW_DEPTH asks. Not called for a screen that is being captured.
+ */
+typedef int (*pc_gpu2d_drawer_fn)(int engine, int brightness, uint32_t *out);
+void pc_gpu2d_set_drawer(pc_gpu2d_drawer_fn fn);
+
 int pc_gpu2d_hd3d_covers(int x, int y);
 void pc_gpu2d_hd3d_row(int y, int s, const uint32_t *src, uint32_t *dst,
                        uint16_t mb);
@@ -158,6 +167,11 @@ void pc_gpu2d_hd3d_row(int y, int s, const uint32_t *src, uint32_t *dst,
 void pc_gpu2d_hd3d_record(int on);
 int pc_gpu2d_hd3d_export(uint32_t *u1, uint32_t *u2, uint8_t *st,
                          uint32_t *bl);
+
+/* The recording for a drawer to fill in, for every pixel: u1, u2 and st as the
+ * export has them. The blend registers are written down here. 0 when nothing
+ * is being recorded. */
+int pc_gpu2d_hd3d_open(uint32_t **u1, uint32_t **u2, uint8_t **st);
 
 /* The five ways a 3D pixel can win or lose its native pixel, built by hand
  * because a played game reaches three of them almost never. Runs from

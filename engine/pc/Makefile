@@ -814,7 +814,7 @@ $(OBJ)/pchw/%.o: $(ROOT)/pc/hw/%.c $(CFLAGSTAMP) $(HDRSTAMP) $(SHADOWSTAMP)
 # adapters see both.
 $(OBJ)/own/src/%.o: $(OWN)/src/%.c $(OWN_HDRS) $(CFLAGSTAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(ABI) $(OPT) $(SANITIZE) $(EXTRA_BASEFLAGS) -g -std=gnu99 -Wall -Wextra -I$(OWN)/include -c -o $@ $<
+	$(CC) $(ABI) $(HW_OPT) $(SANITIZE) $(EXTRA_BASEFLAGS) -g -std=gnu99 -Wall -Wextra -I$(OWN)/include -c -o $@ $<
 
 # The one adapter that has to reach the SDK's calls by their names.
 $(OBJ)/own/compat/display.o: REACHES_DS := -DDISPLAY_REACHES_DS

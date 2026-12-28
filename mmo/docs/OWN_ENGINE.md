@@ -12,7 +12,7 @@ unless a phase says otherwise.
 | Phase | Replaces | Status |
 |---|---|---|
 | [0. Groundwork](#phase-0-groundwork) | nothing yet | done |
-| [1. 2D screens and text](#phase-1-2d-screens-and-text) | background layers, windows, palettes, fades | started |
+| [1. 2D screens and text](#phase-1-2d-screens-and-text) | background layers, windows, palettes, fades | done |
 | [2. Sprites](#phase-2-sprites) | sprite memory and cell animation | not started |
 | [3. Files, memory and system](#phase-3-files-memory-and-system) | the cartridge, heaps, DS system calls | not started |
 | [4. Sound](#phase-4-sound) | the DS sound chip and its driver | not started |
@@ -20,7 +20,6 @@ unless a phase says otherwise.
 | [6. Multiplayer](#phase-6-multiplayer) | DS wireless and Wi-Fi | not started |
 | [7. 64-bit](#phase-7-64-bit) | the 32-bit memory layout | not started |
 | [8. Game code](#phase-8-game-code) | the decompilation itself | not started |
-| [9. Nintendo 3DS](#phase-9-nintendo-3ds) | the old 3DS port, removed | waits for 1 to 8 |
 
 ## How a layer gets replaced
 
@@ -167,8 +166,22 @@ is the only game file that asks the DS for background tile memory addresses.
 
 **Finish**
 
-- [ ] **1.12** Make the new renderer the default for screens with no sprites on
-  them. The rest switch in 2.6.
+- [x] **1.12** Make the new renderer the default for screens with no sprites on
+  them (`engine/own/compat/draw_scene.c`). The rest switch in 2.6. A screen also
+  stays with the DS renderer while a picture is being captured from it or shows
+  one from video memory. `PC_OWN_2D=0` gives every screen back to the DS
+  renderer, which still draws all 23 stations as it did before.
+
+  - Pictures moved by rounding only: we blend and fade in 8 bits a channel where
+    the DS has 6. Most frames are the same; the largest gap is 5 of 255, or 2
+    with smooth fades (`PC_VIEW_DEPTH=8`, the launcher's default).
+  - Brightness in the scene is in 2048ths, so smooth fades stay smooth.
+  - The sharp 3D view gets what lies behind it from our renderer
+    (`own_render_rows_behind`). It was the DS's own answer on every frame of the
+    stations' first 5,000 but one: as the PC box opens, some tiles hidden behind
+    the 3D view differ.
+  - On a PC the 2D part of a frame takes 11% to 19% less time on one thread and
+    about 25% less on four. Not measured on a phone or the Anbernic.
 
 ## Phase 2: Sprites
 
@@ -298,8 +311,7 @@ to 6 have removed the code that depends on that.
   platforms.
 - [ ] **7.6** Merge the game and its window into one program everywhere. They
   are separate on some builds only because one is 32-bit.
-- [ ] **7.7** Remove the 32-bit builds. The code itself should still compile for
-  a 32-bit machine: the 3DS is one (Phase 9).
+- [ ] **7.7** Remove the 32-bit builds.
 
 ## Phase 8: Game code
 
@@ -321,32 +333,6 @@ change first; the rest can wait without blocking anything.
   `mmo/mods/`.
 - [ ] **8.9** Remove `decomp/pokeplatinum` from the game build. The server's data
   generator also reads decompilations and needs its own plan.
-
-## Phase 9: Nintendo 3DS
-
-Do not start until Phases 1 to 8 are done and the engine is ours. The first 3DS
-port was removed on 2026-12-26: it ran the DS code by translating every memory
-address, which is what this plan takes away. The new one is written from
-scratch, as one more platform for `engine/own/`.
-
-The old one is in git history at `643d66b2`. What it measured on real consoles is
-still worth reading, but its code is not to be carried over:
-`git show 643d66b2:engine/3ds/HARDWARE.md`.
-
-- [ ] **9.1** Set targets on real hardware: which models (Old 3DS, New 3DS, 2DS),
-  what frame rate, and how much memory the game may use. The old port ran at 9.5
-  frames a second outdoors on an Old 3DS, and 44 ms of each frame was the game's
-  own code, before any drawing: measure the rewritten game code there first.
-- [ ] **9.2** Build `engine/own/` with the 3DS toolchain and pass its tests there.
-- [ ] **9.3** Write the platform layer: window and screens, input and touch,
-  files, saves, clock, sound output and threads.
-- [ ] **9.4** Draw the 2D scene and the 3D scene on the console's own GPU,
-  compared against the software renderer.
-- [ ] **9.5** Fit memory: load and drop assets by scene instead of everything at
-  start.
-- [ ] **9.6** Connect to the server over the console's network.
-- [ ] **9.7** Package it to install, without any cartridge data in it.
-- [ ] **9.8** Play it start to finish on each target console.
 
 ## Open decisions
 
