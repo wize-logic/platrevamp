@@ -6,9 +6,9 @@
  * so a caller that sets the display itself reaches the scene without being
  * edited. tools/ds_usage.py reads this list too: a name on it is ours.
  *
- * Not here, because the scene has nothing to say to them yet: sprite windows
- * and sprite mosaic (docs/OWN_ENGINE.md, phase 2), textures and picture capture
- * (phase 3), and the calls that only read a setting back.
+ * Not here, because the scene has nothing to say to them yet: textures and
+ * picture capture (docs/OWN_ENGINE.md, phase 3), and the calls that only read a
+ * setting back.
  */
 #ifndef DISPLAY_CALLS_H
 #define DISPLAY_CALLS_H
@@ -17,7 +17,7 @@
 
 /* Each once for the main screen and once for the sub. */
 #define DISPLAY_LOADS(X) \
-    X(LoadBGPltt) X(LoadOBJPltt) X(LoadBGExtPltt) X(LoadOBJExtPltt) X(LoadOBJ) \
+    X(LoadBGPltt) X(LoadOBJPltt) X(LoadBGExtPltt) X(LoadOBJExtPltt) X(LoadOBJ) X(LoadOAM) \
     X(LoadBG0Scr) X(LoadBG1Scr) X(LoadBG2Scr) X(LoadBG3Scr) \
     X(LoadBG0Char) X(LoadBG1Char) X(LoadBG2Char) X(LoadBG3Char)
 
@@ -37,6 +37,7 @@ DISPLAY_LOADS(DISPLAY_LOAD)
     X(SetWnd1Position, (int left, int top, int right, int bottom)) \
     X(SetWnd0InsidePlane, (int layers, BOOL blends)) \
     X(SetWnd1InsidePlane, (int layers, BOOL blends)) \
+    X(SetWndOBJInsidePlane, (int layers, BOOL blends)) \
     X(SetWndOutsidePlane, (int layers, BOOL blends)) \
     X(SetBG0Priority, (int priority)) \
     X(SetBG1Priority, (int priority)) \
@@ -48,7 +49,8 @@ DISPLAY_LOADS(DISPLAY_LOAD)
     X(SetBG3Offset, (int x, int y)) \
     X(SetBG2Affine, (const MtxFx22 *mtx, int centerX, int centerY, int x, int y)) \
     X(SetBG3Affine, (const MtxFx22 *mtx, int centerX, int centerY, int x, int y)) \
-    X(SetBGMosaicSize, (int width, int height))
+    X(SetBGMosaicSize, (int width, int height)) \
+    X(SetOBJMosaicSize, (int width, int height))
 
 #define DISPLAY_SETTING(name, args) \
     void own_G2_##name args; \
@@ -60,6 +62,8 @@ void own_GX_SetVisiblePlane(int layers);
 void own_GXS_SetVisiblePlane(int layers);
 void own_GX_SetVisibleWnd(int windows);
 void own_GXS_SetVisibleWnd(int windows);
+void own_GX_SetOBJVRamModeChar(GXOBJVRamModeChar layout);
+void own_GXS_SetOBJVRamModeChar(GXOBJVRamModeChar layout);
 void own_GX_SetMasterBrightness(int brightness);
 void own_GXS_SetMasterBrightness(int brightness);
 void own_GX_SetDispSelect(GXDispSelect which);
@@ -85,6 +89,8 @@ GXRgb *own_sub_color(int color);
 #define GXS_LoadOBJExtPltt own_GXS_LoadOBJExtPltt
 #define GX_LoadOBJ own_GX_LoadOBJ
 #define GXS_LoadOBJ own_GXS_LoadOBJ
+#define GX_LoadOAM own_GX_LoadOAM
+#define GXS_LoadOAM own_GXS_LoadOAM
 #define GX_LoadBG0Scr own_GX_LoadBG0Scr
 #define GX_LoadBG1Scr own_GX_LoadBG1Scr
 #define GX_LoadBG2Scr own_GX_LoadBG2Scr
@@ -122,6 +128,8 @@ GXRgb *own_sub_color(int color);
 #define G2S_SetWnd1InsidePlane own_G2S_SetWnd1InsidePlane
 #define G2_SetWndOutsidePlane own_G2_SetWndOutsidePlane
 #define G2S_SetWndOutsidePlane own_G2S_SetWndOutsidePlane
+#define G2_SetWndOBJInsidePlane own_G2_SetWndOBJInsidePlane
+#define G2S_SetWndOBJInsidePlane own_G2S_SetWndOBJInsidePlane
 #define G2_SetBG0Priority own_G2_SetBG0Priority
 #define G2_SetBG1Priority own_G2_SetBG1Priority
 #define G2_SetBG2Priority own_G2_SetBG2Priority
@@ -144,11 +152,15 @@ GXRgb *own_sub_color(int color);
 #define G2S_SetBG3Affine own_G2S_SetBG3Affine
 #define G2_SetBGMosaicSize own_G2_SetBGMosaicSize
 #define G2S_SetBGMosaicSize own_G2S_SetBGMosaicSize
+#define G2_SetOBJMosaicSize own_G2_SetOBJMosaicSize
+#define G2S_SetOBJMosaicSize own_G2S_SetOBJMosaicSize
 
 #define GX_SetVisiblePlane own_GX_SetVisiblePlane
 #define GXS_SetVisiblePlane own_GXS_SetVisiblePlane
 #define GX_SetVisibleWnd own_GX_SetVisibleWnd
 #define GXS_SetVisibleWnd own_GXS_SetVisibleWnd
+#define GX_SetOBJVRamModeChar own_GX_SetOBJVRamModeChar
+#define GXS_SetOBJVRamModeChar own_GXS_SetOBJVRamModeChar
 #define GX_SetMasterBrightness own_GX_SetMasterBrightness
 #define GXS_SetMasterBrightness own_GXS_SetMasterBrightness
 #define GX_SetDispSelect own_GX_SetDispSelect

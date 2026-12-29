@@ -2,12 +2,12 @@
  * own_scene.h -- everything a frame's 2D picture is made of.
  *
  * Two screens, each of any size, and each a stack of layers over one backdrop
- * colour. Plain data: whoever builds a scene fills it in, and the renderer only
+ * colour, with sprites between them. Plain data: whoever builds a scene fills it in, and the renderer only
  * reads it. The scene owns none of the memory it points to, which has to stay
  * put until the frame is drawn.
  *
  * Built to hold what the game's screens use (mmo/docs/OWN_ENGINE.md, phase 1),
- * without saying how a DS would do it. Sprites join in phase 2.
+ * without saying how a DS would do it.
  */
 #ifndef OWN_SCENE_H
 #define OWN_SCENE_H
@@ -94,6 +94,39 @@ struct own_layer {
     int mosaic_x, mosaic_y;
 };
 
+/* Between two sprites the nearer priority wins, and then the one listed first:
+ * a sprite never blends into another. */
+enum own_sprite_mode {
+    OWN_SPRITE_PLAIN,
+    OWN_SPRITE_MIXES, /* always mixes into what is under it, by the screen's
+                       * blend amounts, where that is one of the blend's `under` */
+    OWN_SPRITE_CLIP,  /* not drawn: its shape is what own_screen.sprite_clip is of */
+};
+
+struct own_sprite {
+    enum own_sprite_mode mode;
+    int priority; /* as a layer's, and in front of a layer with the same */
+    int x, y;     /* the top left of it on the screen, or of its box when turned */
+
+    /* What it shows: a block of tiles, row after row of them from `tile` on. */
+    const struct own_sheet *sheet;
+    int tile, cols, rows;
+    /* Colour 1 of its tiles is the one after `first_color`. */
+    const struct own_palette *palette;
+    int first_color;
+    bool flip_x, flip_y;
+
+    /* Turned or resized about its centre, inside a box it is cut off by. A
+     * point so far from the centre of the box shows the point of the sprite
+     *     xx * across + xy * down, yx * across + yy * down
+     * from its own, in 1/OWN_ONE. It is not flipped as well. */
+    bool turned;
+    int box_width, box_height;
+    int32_t xx, xy, yx, yy;
+
+    bool blocky; /* shown in the screen's sprite_mosaic blocks */
+};
+
 #define OWN_LAYERS 4
 
 /* What can be shown, blended or clipped: one bit each. */
@@ -116,14 +149,15 @@ enum own_blend_mode {
     OWN_BLEND_NONE,
     OWN_BLEND_MIX,     /* `top` over `under`: top_amount of one and under_amount
                         * of the other, added, where the two touch */
-    OWN_BLEND_LIGHTEN, /* `top` moved top_amount of the way to white */
+    OWN_BLEND_LIGHTEN, /* `top` moved `strength` of the way to white */
     OWN_BLEND_DARKEN,  /* ... or to black */
 };
 
 struct own_blend {
     enum own_blend_mode mode;
     uint32_t top, under; /* OWN_SHOW_ bits */
-    int top_amount, under_amount;
+    int top_amount, under_amount; /* for OWN_SPRITE_MIXES too, in any mode */
+    int strength;
 };
 
 /* What may appear in one part of the screen. */
@@ -141,6 +175,12 @@ struct own_clip {
 
 #define OWN_CLIPS 2
 
+/* The same for the shape the OWN_SPRITE_CLIP sprites make together. */
+struct own_sprite_clip {
+    bool on;
+    struct own_view inside;
+};
+
 /* What one row of a screen can have of its own, in place of the screen's. */
 struct own_row {
     struct own_place {
@@ -148,6 +188,7 @@ struct own_row {
         struct own_transform transform; /* for a layer that has one */
     } places[OWN_LAYERS];
     struct own_clip clips[OWN_CLIPS];
+    struct own_sprite_clip sprite_clip;
     struct own_view outside;
 };
 
@@ -157,11 +198,16 @@ struct own_screen {
     uint32_t shows; /* OWN_SHOW_ bits; a view cannot add to these */
     own_color backdrop;
     struct own_layer layers[OWN_LAYERS];
+    const struct own_sprite *sprites;
+    int sprite_count;
+    int sprite_mosaic_x, sprite_mosaic_y; /* as a layer's */
     struct own_blend blend;
 
-    /* Where clips overlap the first wins, and `outside` is everywhere none
-     * reaches. With no clip on, neither is used and the whole screen blends. */
+    /* Where clips overlap the first wins, the sprites' own last, and `outside`
+     * is everywhere none reaches. With no clip on, neither is used and the
+     * whole screen blends. */
     struct own_clip clips[OWN_CLIPS];
+    struct own_sprite_clip sprite_clip;
     struct own_view outside;
 
     const struct own_row *rows; /* one for each row, or NULL for none */

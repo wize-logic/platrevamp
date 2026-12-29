@@ -67,7 +67,13 @@ void game_scene_load_colors(enum own_screen_id id, const void *src, u32 first, u
 void game_scene_load_layer_colors(enum own_screen_id id, const void *src, u32 first, u32 count);
 void game_scene_use_layer_colors(enum own_screen_id id, BOOL on);
 
-/* Kept for phase 2: nothing in a scene shows them yet. */
+/* The DS's list of 128 sprites, and their tiles and colours. Phase 2 puts each
+ * of these behind an adapter of its own. */
+void game_scene_load_sprites(enum own_screen_id id, const void *src, u32 offset, u32 size);
+void game_scene_sprite_layout(enum own_screen_id id, GXOBJVRamModeChar layout);
+/* Sprites of 256 colours can have 16 palettes of their own as well. */
+void game_scene_load_sprite_deep_colors(enum own_screen_id id, const void *src, u32 first, u32 count);
+void game_scene_use_sprite_deep_colors(enum own_screen_id id, BOOL on);
 #define GAME_SPRITE_BYTES 0x40000
 void game_scene_load_sprite_colors(enum own_screen_id id, const void *src, u32 first, u32 count);
 void game_scene_load_sprite_tiles(enum own_screen_id id, const void *src, u32 offset, u32 size);

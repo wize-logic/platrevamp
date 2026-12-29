@@ -13,7 +13,7 @@ unless a phase says otherwise.
 |---|---|---|
 | [0. Groundwork](#phase-0-groundwork) | nothing yet | done |
 | [1. 2D screens and text](#phase-1-2d-screens-and-text) | background layers, windows, palettes, fades | done |
-| [2. Sprites](#phase-2-sprites) | sprite memory and cell animation | not started |
+| [2. Sprites](#phase-2-sprites) | sprite memory and cell animation | started: 2.1 to 2.3 done |
 | [3. Files, memory and system](#phase-3-files-memory-and-system) | the cartridge, heaps, DS system calls | not started |
 | [4. Sound](#phase-4-sound) | the DS sound chip and its driver | not started |
 | [5. 3D](#phase-5-3d) | the DS geometry engine and model format | not started |
@@ -185,12 +185,28 @@ is the only game file that asks the DS for background tile memory addresses.
 
 ## Phase 2: Sprites
 
-- [ ] **2.1** Add sprites to the 2D scene: position, frame, flip, rotation,
-  scale, palette, priority, blend mode, window and mosaic.
-- [ ] **2.2** Write a loader that turns DS cell, animation and tile files into
-  our own sprite sheets and frame lists.
-- [ ] **2.3** Replace `sprite.c`, `sprite_resource.c`, `sprite_system.c`,
-  `sprite_transfer.c` and `sprite_util.c`.
+- [x] **2.1** Add sprites to the 2D scene: position, frame, flip, rotation,
+  scale, palette, priority, blend mode, window and mosaic. Checked with the
+  sprites in on every frame of all 23 stations of 0.8: no wrong pixel, whether
+  the scene is read back from the DS or kept by the adapters. The DS renderer
+  still draws every screen that has sprites, until 2.6.
+- [x] **2.2** Write a loader that turns DS cell, animation and tile files into
+  our own sprite sheets and frame lists (`engine/own/src/own_ds_art.c`). It read
+  all 14,042 such files on the cartridge as the DS library does; two are empty
+  palettes, which it refuses.
+- [x] **2.3** Replace `sprite.c`, `sprite_resource.c`, `sprite_system.c`,
+  `sprite_transfer.c` and `sprite_util.c`. Animations play in
+  `engine/own/src/own_player.c` and frames are placed by `own_art.c`. The result
+  still goes on the DS's list of sprites, which 2.4 takes away.
+
+  - Sprites made of other sprites (multi-cells) are gone: no file on the
+    cartridge holds one.
+  - The game still reads its sprite files in the DS's form, because it edits and
+    frees them in place. The loader is for art of our own, and shares its reading
+    of a frame's parts with `sprite.c`.
+  - An animation that begins with a step of no length, as a few files have it,
+    goes straight to the next. The original kept the animation before it on the
+    screen for a tick.
 - [ ] **2.4** Replace `char_transfer.c`, `pltt_transfer.c`, `cell_transfer.c`,
   `vram_transfer.c`, `render_oam.c` and `render_view.c`. Sprites no longer
   compete for video memory.

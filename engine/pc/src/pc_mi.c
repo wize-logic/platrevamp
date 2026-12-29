@@ -38,12 +38,13 @@ static void __attribute__((noreturn)) pc_mi_trap(const char *name, const char *r
 
 void (*pc_mi_on_display_write)(uint32_t at, uint32_t size);
 
-/* 0x05000000 to 0x06FFFFFF: the palettes, then the layers' and sprites' memory. */
+/* From 0x05000000: the palettes, the layers' and sprites' tiles, and the list of
+ * sprites, which ends at 0x070007FF. */
 static void wrote(const void *dest, u32 size)
 {
     u32 at = (u32)(uintptr_t)dest;
 
-    if (at - 0x05000000u < 0x02000000u && pc_mi_on_display_write != NULL) {
+    if (at - 0x05000000u < 0x02000800u && pc_mi_on_display_write != NULL) {
         pc_mi_on_display_write(at, size);
     }
 }

@@ -207,11 +207,12 @@ static void test_blend(void)
 
     s.shows = OWN_SHOW_ALL;
     s.blend.mode = OWN_BLEND_LIGHTEN;
+    s.blend.strength = 8;
     is("lighter", &s, 0, 0xFFFF8080u);
     s.blend.mode = OWN_BLEND_DARKEN;
     is("darker", &s, 0, 0xFF800000u);
     is("only what is on top", &s, 1, W);
-    s.blend.top_amount = 16;
+    s.blend.strength = 16;
     draws("darkened all the way", &s, ".w");
     s.blend.top = OWN_SHOW_BACKDROP;
     s.shows = 0;
@@ -238,7 +239,7 @@ static void test_clips(void)
     draws("the first clip wins", &s, "grr..gggg..g");
 
     s.clips[0].on = false;
-    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .top_amount = 16 };
+    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .strength = 16 };
     draws("a view that does not blend", &s, "grrrgggggggg");
     s.clips[1].inside.blends = true;
     draws("and one that does", &s, "g...gggggggg");
@@ -313,7 +314,7 @@ static void test_view_between(void)
         .layers = { s.layers[0], s.layers[1], s.layers[2] } }, "gr");
 
     /* That blend stands in for the screen's. */
-    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .top_amount = 16 };
+    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_ALL, .strength = 16 };
     is("and is the only one it gets", &s, 2, 0xFFFF7F7Fu);
     draws("while the rest gets the screen's", &(struct own_screen) {
         .width = 1, .height = 1, .lit = true, .shows = OWN_SHOW_ALL, .blend = s.blend,
@@ -404,8 +405,175 @@ static void test_rows_of_their_own(void)
     }
 }
 
+/* A sprite of 8x8 whose top row is colours 1 to 8 and the rest see-through. */
+static void test_sprites(void)
+{
+    static uint8_t pixels[2 * OWN_TILE_BYTES];
+    own_color colors[32] = { [1] = R, G, B, W, [17] = G, G, G, G }, back[8] = { Y, Y, Y, Y, Y, Y, Y, Y };
+    struct own_sheet sheet = { 2, pixels };
+    struct own_palette palette = { 32, colors };
+    struct own_picture p = { 8, 1, back };
+    struct own_sprite sprites[2];
+    struct own_screen s = screen(8, 1);
+    struct own_sprite *one = &sprites[0], *two = &sprites[1];
+
+    for (int i = 0; i < 4; i++) {
+        pixels[i] = i + 1;                      /* rgbw in the first tile's top row */
+        pixels[2 * OWN_TILE_BYTES - 1 - i] = 1; /* and four red ends to the second's last */
+    }
+    *one = (struct own_sprite) { .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette };
+    s.sprites = sprites;
+    s.sprite_count = 1;
+    draws("a sprite, colour 0 see-through", &s, "rgbw....");
+    one->x = 6;
+    draws("off the right edge", &s, "......rg");
+    one->x = -2;
+    draws("off the left", &s, "bw......");
+    one->x = 1;
+    one->flip_x = true;
+    draws("flipped", &s, ".....wbg");
+    one->flip_y = true;
+    draws("flipped down", &s, "........");
+    one->y = -7;
+    draws("flipped down, its last row", &s, ".....wbg");
+    *one = (struct own_sprite) { .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette, .first_color = 16 };
+    draws("its first colour", &s, "gggg....");
+    one->first_color = 0;
+    one->rows = 2;
+    one->y = -15;
+    draws("a tile further down", &s, "....rrrr");
+    one->rows = 1;
+    one->y = 0;
+    s.shows = OWN_SHOW_ALL & ~OWN_SHOW_SPRITES;
+    draws("sprites hidden", &s, "........");
+    s.shows = OWN_SHOW_ALL;
+
+    /* Among sprites and layers. */
+    *two = *one;
+    two->first_color = 16;
+    two->x = 2;
+    s.sprite_count = 2;
+    draws("the first listed is nearer", &s, "rgbwgg..");
+    one->priority = 1;
+    draws("unless its priority is not", &s, "rggggg..");
+    s.layers[0] = picture_layer(&p, 0);
+    draws("a layer nearer than one", &s, "yyggggyy");
+    s.layers[0].priority = 1;
+    draws("a sprite is before a layer of its own priority", &s, "rgggggyy");
+    s.sprite_count = 1;
+
+    /* Mixing, and what a sprite of its own accord does. */
+    s.blend = (struct own_blend) {
+        OWN_BLEND_MIX, .top = OWN_SHOW_SPRITES, .under = OWN_SHOW_LAYER0, .top_amount = 16, .under_amount = 16
+    };
+    is("the screen's blend", &s, 2, W);
+    s.blend.mode = OWN_BLEND_NONE;
+    is("none", &s, 2, B);
+    one->mode = OWN_SPRITE_MIXES;
+    is("a sprite that mixes does without", &s, 2, W);
+    s.blend.under = OWN_SHOW_LAYER1;
+    is("but only over the blend's under", &s, 2, B);
+    s.blend = (struct own_blend) { OWN_BLEND_DARKEN, .top = OWN_SHOW_SPRITES, .strength = 16 };
+    draws("and is darkened over anything else", &s, "....yyyy");
+
+    /* A clip in the shape of a sprite. */
+    s.blend.mode = OWN_BLEND_NONE;
+    one->mode = OWN_SPRITE_CLIP;
+    one->x = 1;
+    draws("a clip sprite is not drawn", &s, "yyyyyyyy");
+    s.sprite_clip = (struct own_sprite_clip) { true, { .shows = 0 } };
+    s.outside.shows = OWN_SHOW_ALL;
+    draws("nothing in its shape", &s, "y....yyy");
+    s.sprite_clip.inside.shows = OWN_SHOW_ALL;
+    s.outside.shows = 0;
+    draws("nothing outside it", &s, ".yyyy...");
+    s.clips[0] = (struct own_clip) { true, 0, 0, 3, 1, { .shows = 0 } };
+    draws("a rectangle comes before it", &s, "...yy...");
+}
+
+static void test_turned_sprites(void)
+{
+    static uint8_t pixels[OWN_TILE_BYTES];
+    own_color colors[8] = { [1] = R, G, B, W, Y };
+    struct own_sheet sheet = { 1, pixels };
+    struct own_palette palette = { 8, colors };
+    struct own_sprite sprite = {
+        .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette, .turned = true, .box_width = 8, .box_height = 8,
+        .xx = OWN_ONE, .yy = OWN_ONE
+    };
+    struct own_screen s = screen(8, 1);
+
+    /* Row 4 is rrggbbww, column 4 yyyyyyyy but for it. */
+    for (int i = 0; i < 8; i++) {
+        pixels[i * 8 + 4] = 5;
+    }
+    for (int i = 0; i < 8; i++) {
+        pixels[4 * 8 + i] = i / 2 + 1;
+    }
+    s.sprites = &sprite;
+    s.sprite_count = 1;
+    sprite.y = -4;
+    draws("turned not at all", &s, "rrggbbww");
+    sprite.xx = 2 * OWN_ONE;
+    draws("half as wide", &s, "..rgbw..");
+    sprite.xx = OWN_ONE / 2;
+    draws("twice as wide, cut off by its box", &s, "ggggbbbb");
+    sprite.box_width = 16;
+    sprite.x = -4;
+    draws("in a wider box", &s, "ggggbbbb");
+    sprite.x = 0;
+    draws("which starts further left", &s, "rrrrgggg");
+    sprite = (struct own_sprite) {
+        .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette, .turned = true, .box_width = 8, .box_height = 8,
+        .xy = OWN_ONE, .yx = OWN_ONE, .y = -4
+    };
+    draws("a quarter turn", &s, "yyyybyyy");
+}
+
+/* Blocks run across the sprites together, over the edge of a run too. */
+static void test_sprite_blocks(void)
+{
+    static uint8_t pixels[OWN_TILE_BYTES];
+    own_color colors[16] = { [1] = R, G, B, W, R, G, B, W };
+    struct own_sheet sheet = { 1, pixels };
+    struct own_palette palette = { 16, colors };
+    struct own_sprite sprites[2] = {
+        { .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette, .blocky = true },
+        { .sheet = &sheet, .cols = 1, .rows = 1, .palette = &palette, .x = 8 },
+    };
+    struct own_screen s = screen(16, 1);
+
+    for (int i = 0; i < 8; i++) {
+        pixels[i] = pixels[8 + i] = i + 1;
+        pixels[16 + i] = 1;
+    }
+    s.sprites = sprites;
+    s.sprite_count = 2;
+    s.sprite_mosaic_x = 3;
+    draws("a plain sprite beside a blocky one", &s, "rrrwwwbbrgbwrgbw");
+    s.sprite_mosaic_x = 0;
+    s.sprite_mosaic_y = 3;
+    sprites[0].y = -2;
+    s.sprite_count = 1;
+    draws("a block down starts at the screen's row", &s, "rrrrrrrr........");
+    sprites[0].y = 1;
+    s.height = 3;
+    draws("or at the sprite's first", &s, "................rgbwrgbw........rgbwrgbw........");
+
+    s = screen(OWN_CLASSIC_WIDTH, 1);
+    s.sprites = sprites;
+    s.sprite_count = 1;
+    s.sprite_mosaic_x = 5;
+    sprites[0].y = 0;
+    sprites[0].x = 60;
+    is("a block over the edge of a run", &s, 64, R);
+}
+
 int main(void)
 {
+    test_sprites();
+    test_turned_sprites();
+    test_sprite_blocks();
     test_rows_of_their_own();
     test_screen();
     test_tiles();

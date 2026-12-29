@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "armrec_rt.h"
+#include "ds_sprites.h"
 #include "pc_gpu3d_soft.h"
 #include "own_unpack.h"
 #include "pc_hblank.h"
@@ -31,6 +32,9 @@ struct memory {
         own_color dots[512 * 512];
     } layers[OWN_LAYERS];
     struct own_row rows[HEIGHT];
+    struct ds_sprites sprites;
+    own_color spriteColors[256], deepSpriteColors[16 * 256];
+    struct own_palette spritePalette, deepSpritePalette;
 };
 
 /* One screen's registers and memory, by their place on the DS. */
@@ -83,29 +87,6 @@ const struct own_picture *ds_view3d(void)
 
 /* ------------------------------------------------------------------ */
 
-/* Whether any of a screen's 128 sprites reaches it, see-through or not. */
-static BOOL has_sprites(const struct display *d, const u16 *sprite)
-{
-    /* By shape and then size; the fourth shape is no shape. */
-    static const u8 WIDE[] = { 8, 16, 32, 64, 16, 32, 32, 64, 8, 8, 16, 32, 8, 8, 8, 8 };
-    static const u8 HIGH[] = { 8, 16, 32, 64, 8, 8, 16, 32, 16, 32, 32, 64, 8, 8, 8, 8 };
-
-    if (!(d->control & 1u << 12)) {
-        return FALSE;
-    }
-    for (int i = 0; i < 128; i++, sprite += 4) {
-        int kind = sprite[0] >> 8 & 3, size = sprite[0] >> 14 << 2 | sprite[1] >> 14;
-        int room = kind == 3 ? 2 : 1; /* one that turns may have twice its size to do it in */
-        int x = signed9(sprite[1]), y = sprite[0] & 255;
-
-        /* Rows are counted in 8 bits: from the bottom they go on at the top. */
-        if (kind != 2 && x + WIDE[size] * room > 0 && (y < HEIGHT || y + HIGH[size] * room > 256)) {
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
 const char *ds_screen_unsaid(enum own_screen_id id)
 {
     struct display d = { .io = id == OWN_SCREEN_MAIN ? 0x04000000 : 0x04001000 };
@@ -113,7 +94,7 @@ const char *ds_screen_unsaid(enum own_screen_id id)
 
     d.control = read32(d.io);
     mode = d.control & 7;
-    if (has_sprites(&d, (const u16 *)(id == OWN_SCREEN_MAIN ? 0x07000000 : 0x07000400))) {
+    if ((d.control & 1u << 12) && ds_sprites_any((const u16 *)(id == OWN_SCREEN_MAIN ? HW_OAM : HW_DB_OAM))) {
         return "sprites";
     }
     if (mode > 5) {
@@ -280,6 +261,33 @@ static int sixteenths(int value)
     return value > OWN_FULL ? OWN_FULL : value;
 }
 
+static const char *read_sprites(const struct display *d, struct memory *m, struct own_screen *s)
+{
+    const BOOL main = d->io == 0x04000000;
+    u16 mosaic = read16(d->io + 0x04C);
+    struct ds_sprite_source from = {
+        .list = (const u16 *)(main ? HW_OAM : HW_DB_OAM), .tiles = (const u8 *)(main ? HW_OBJ_VRAM : HW_DB_OBJ_VRAM),
+        .tilesMask = main ? 0x3FFFF : 0x1FFFF, .layout = d->control, .palette = &m->spritePalette
+    };
+
+    s->sprite_mosaic_x = (mosaic >> 8 & 15) + 1;
+    s->sprite_mosaic_y = (mosaic >> 12 & 15) + 1;
+    for (int i = 0; i < 256; i++) {
+        m->spriteColors[i] = own_unpack_color(read16(d->palette + 0x200 + i * 2));
+    }
+    m->spritePalette = (struct own_palette) { 256, m->spriteColors };
+    if (d->control & 1u << 31) {
+        const u16 *src = armrec_vram_extpal(main ? ARMREC_EXTPAL_AOBJ : ARMREC_EXTPAL_BOBJ, 0);
+
+        for (int i = 0; i < 16 * 256; i++) {
+            m->deepSpriteColors[i] = own_unpack_color(src != NULL ? src[i] : 0);
+        }
+        m->deepSpritePalette = (struct own_palette) { 16 * 256, m->deepSpriteColors };
+        from.deepPalette = &m->deepSpritePalette;
+    }
+    return ds_sprites_read(&m->sprites, &from, s);
+}
+
 /* The registers a frame's callbacks and tables gave each row. */
 static const char *read_rows(int engine, const struct own_screen *s, struct own_row *rows)
 {
@@ -313,6 +321,8 @@ static const char *read_rows(int engine, const struct own_screen *s, struct own_
                 return missing;
             }
         }
+        r->sprite_clip.on = pc_hblank_dispcnt(engine, y) >> 15 & 1;
+        r->sprite_clip.inside = view_of(pc_hblank_win(engine, 5, y) >> 8);
         r->outside = view_of(pc_hblank_win(engine, 5, y));
     }
     return NULL;
@@ -339,7 +349,7 @@ const char *ds_screen_read(enum own_screen_id id, struct own_screen *s)
     }
 
     *s = (struct own_screen) { .width = WIDTH, .height = HEIGHT, .lit = TRUE };
-    s->shows = d.control >> 8 & (OWN_SHOW_ALL & ~OWN_SHOW_SPRITES);
+    s->shows = d.control >> 8 & OWN_SHOW_ALL;
     for (int i = 0; i < 256; i++) {
         m->colors[i] = own_unpack_color(read16(d.palette + i * 2));
     }
@@ -351,7 +361,8 @@ const char *ds_screen_read(enum own_screen_id id, struct own_screen *s)
     s->blend.mode = blend >> 6 & 3;
     s->blend.top = blend & 63;
     s->blend.under = blend >> 8 & 63;
-    s->blend.top_amount = sixteenths((s->blend.mode == OWN_BLEND_MIX ? amounts : read16(d.io + 0x054)) & 31);
+    s->blend.top_amount = sixteenths(amounts & 31);
+    s->blend.strength = sixteenths(read16(d.io + 0x054) & 31);
     s->blend.under_amount = sixteenths(amounts >> 8 & 31);
 
     for (int i = 0; i < OWN_LAYERS; i++) {
@@ -380,7 +391,16 @@ const char *ds_screen_read(enum own_screen_id id, struct own_screen *s)
             return missing;
         }
     }
+    s->sprite_clip.on = d.control >> 15 & 1;
+    s->sprite_clip.inside = view_of(read16(d.io + 0x04A) >> 8);
     s->outside = view_of(read16(d.io + 0x04A));
+    if (s->shows & OWN_SHOW_SPRITES) {
+        const char *missing = read_sprites(&d, m, s);
+
+        if (missing != NULL) {
+            return missing;
+        }
+    }
     if (pc_hblank_active()) {
         const char *missing = read_rows(id, s, m->rows);
 

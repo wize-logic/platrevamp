@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ds_screen.h"
+#include "ds_sprites.h"
 #include "own_unpack.h"
 
 #define MAX_TILES 1024
@@ -11,6 +12,7 @@
 #define SCREEN_COLORS 256
 #define COLOR_SETS 4
 #define HEIGHT OWN_CLASSIC_HEIGHT
+#define SPRITE_LIST_SIZE 0x400
 
 /* Packed memory, and which part of it has changed since it was unpacked. */
 struct packed {
@@ -44,7 +46,14 @@ static struct {
     struct unpacked_layer layers[OWN_LAYERS];
     int blockWidth, blockHeight;
     u16 spriteColors[SCREEN_COLORS];
-    struct packed spriteTiles;
+    struct packed spriteTiles, spriteDeepColors;
+    u16 spriteList[SPRITE_LIST_SIZE / sizeof(u16)];
+    u32 spriteLayout;
+    BOOL useDeepColors;
+    struct ds_sprites sprites;
+    own_color shownSpriteColors[SCREEN_COLORS], *shownDeepColors;
+    u32 deepColorsVersion;
+    struct own_palette spritePalette, deepSpritePalette;
     struct own_row rows[HEIGHT];
     BOOL byRow;
     /* What the scene said before its rows, and is to say after them. */
@@ -190,6 +199,29 @@ void game_scene_load_sprite_tiles(enum own_screen_id id, const void *src, u32 of
     Load(&sScreens[id].spriteTiles, GAME_SPRITE_BYTES, src, offset, size);
 }
 
+void game_scene_load_sprites(enum own_screen_id id, const void *src, u32 offset, u32 size)
+{
+    if (src != NULL && offset < SPRITE_LIST_SIZE) {
+        memcpy((u8 *)sScreens[id].spriteList + offset, src, MATH_MIN(size, SPRITE_LIST_SIZE - offset));
+    }
+}
+
+void game_scene_sprite_layout(enum own_screen_id id, GXOBJVRamModeChar layout)
+{
+    sScreens[id].spriteLayout = layout;
+}
+
+void game_scene_load_sprite_deep_colors(enum own_screen_id id, const void *src, u32 first, u32 count)
+{
+    Load(&sScreens[id].spriteDeepColors, GAME_LAYER_COLORS * sizeof(u16), src, first * sizeof(u16),
+        count * sizeof(u16));
+}
+
+void game_scene_use_sprite_deep_colors(enum own_screen_id id, BOOL on)
+{
+    sScreens[id].useDeepColors = on;
+}
+
 static void Clear(struct packed *p, u32 room)
 {
     if (p->bytes != NULL) {
@@ -237,6 +269,7 @@ void game_scene_row(int row)
             r->places[i].transform = sScreens[id].layers[i].transform;
         }
         memcpy(r->clips, s->clips, sizeof(r->clips));
+        r->sprite_clip = s->sprite_clip;
         r->outside = s->outside;
     }
 }
@@ -253,6 +286,7 @@ void game_scene_rows_end(void)
             sScreens[id].layers[i].transform = sScreens[id].keptTransforms[i];
         }
         memcpy(s->clips, sScreens[id].kept.clips, sizeof(s->clips));
+        s->sprite_clip = sScreens[id].kept.sprite_clip;
         s->outside = sScreens[id].kept.outside;
         sScreens[id].byRow = TRUE;
     }
@@ -309,6 +343,43 @@ static void UnpackOwnColors(struct unpacked_layer *u, const struct packed *p)
         u->colors[i] = own_unpack_color(src != NULL ? src[u->shape.colors * GAME_LAYER_COLORS + i] : 0);
     }
     u->palette = (struct own_palette) { GAME_LAYER_COLORS, u->colors };
+}
+
+static BOOL ReadySprites(enum own_screen_id id, struct own_screen *screen)
+{
+    static const u8 NO_TILES[OWN_TILE_BYTES];
+    const struct packed *deep = &sScreens[id].spriteDeepColors, *tiles = &sScreens[id].spriteTiles;
+    struct ds_sprite_source from = {
+        .list = sScreens[id].spriteList, .tiles = tiles->bytes != NULL ? tiles->bytes : NO_TILES,
+        .tilesMask = tiles->bytes == NULL ? 0 : id == OWN_SCREEN_MAIN ? GAME_SPRITE_BYTES - 1 : GAME_SPRITE_BYTES / 2 - 1,
+        .layout = sScreens[id].spriteLayout
+    };
+
+    screen->sprite_count = 0;
+    if (!(screen->shows & OWN_SHOW_SPRITES)) {
+        return TRUE;
+    }
+    for (int i = 0; i < SCREEN_COLORS; i++) {
+        sScreens[id].shownSpriteColors[i] = own_unpack_color(sScreens[id].spriteColors[i]);
+    }
+    sScreens[id].spritePalette = (struct own_palette) { SCREEN_COLORS, sScreens[id].shownSpriteColors };
+    from.palette = &sScreens[id].spritePalette;
+    if (sScreens[id].useDeepColors) {
+        BOOL fresh = sScreens[id].shownDeepColors == NULL;
+
+        if (fresh && (sScreens[id].shownDeepColors = calloc(GAME_LAYER_COLORS, sizeof(own_color))) == NULL) {
+            return FALSE;
+        }
+        if (deep->bytes != NULL && (fresh || sScreens[id].deepColorsVersion != deep->version)) {
+            for (int i = 0; i < GAME_LAYER_COLORS; i++) {
+                sScreens[id].shownDeepColors[i] = own_unpack_color(((const u16 *)deep->bytes)[i]);
+            }
+            sScreens[id].deepColorsVersion = deep->version;
+        }
+        sScreens[id].deepSpritePalette = (struct own_palette) { GAME_LAYER_COLORS, sScreens[id].shownDeepColors };
+        from.deepPalette = &sScreens[id].deepSpritePalette;
+    }
+    return ds_sprites_read(&sScreens[id].sprites, &from, screen) == NULL;
 }
 
 const struct own_screen *game_scene_ready(enum own_screen_id id)
@@ -384,6 +455,9 @@ const struct own_screen *game_scene_ready(enum own_screen_id id)
         u->madeFrom = u->shape;
         u->tilesVersion = tiles->version;
         u->mapVersion = map->version;
+    }
+    if (!ReadySprites(id, screen)) {
+        return NULL;
     }
     return screen;
 }

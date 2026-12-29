@@ -12,4 +12,9 @@ src/render_text.c
 src/render_window.c
 src/screen_fade.c
 src/screen_fade_funcs.c
+src/sprite.c
+src/sprite_resource.c
+src/sprite_system.c
+src/sprite_transfer.c
+src/sprite_util.c
 src/text.c

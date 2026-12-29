@@ -65,8 +65,8 @@ LOAD(LoadBG1Char, Tiles(id, 1, src, offset, size))
 LOAD(LoadBG2Char, Tiles(id, 2, src, offset, size))
 LOAD(LoadBG3Char, Tiles(id, 3, src, offset, size))
 
-/* A palette of 256 for a sprite: the scene has no sprites to give it to yet. */
-LOAD(LoadOBJExtPltt, (void)id)
+LOAD(LoadOBJExtPltt, game_scene_load_sprite_deep_colors(id, src, offset / 2, size / 2))
+LOAD(LoadOAM, game_scene_load_sprites(id, src, offset, size))
 
 /* Into tiles found with Bg_GetCharPtr. A set can start every 0x4000 bytes and
  * reach over the next three, and the game may show any of those. */
@@ -100,6 +100,16 @@ static void Written(u32 at, u32 size)
     };
     static const struct {
         u32 at, size;
+        enum own_screen_id id;
+        void (*load)(enum own_screen_id id, const void *src, u32 offset, u32 size);
+    } SPRITES[] = {
+        { HW_OBJ_VRAM, HW_OBJ_VRAM_SIZE, MAIN, game_scene_load_sprite_tiles },
+        { HW_DB_OBJ_VRAM, HW_DB_OBJ_VRAM_SIZE, SUB, game_scene_load_sprite_tiles },
+        { HW_OAM, HW_OAM_SIZE, MAIN, game_scene_load_sprites },
+        { HW_DB_OAM, HW_DB_OAM_SIZE, SUB, game_scene_load_sprites },
+    };
+    static const struct {
+        u32 at, size;
         void (*clear)(enum own_screen_id id);
         enum own_screen_id id;
     } BANKS[] = {
@@ -114,6 +124,13 @@ static void Written(u32 at, u32 size)
 
         if (from < to) {
             PALETTES[i].load(PALETTES[i].id, (const void *)from, (from - PALETTES[i].at) / 2, (to - from) / 2);
+        }
+    }
+    for (int i = 0; i < NELEMS(SPRITES); i++) {
+        u32 from = MATH_MAX(at, SPRITES[i].at), to = MATH_MIN(at + size, SPRITES[i].at + SPRITES[i].size);
+
+        if (from < to) {
+            SPRITES[i].load(SPRITES[i].id, (const void *)from, from - SPRITES[i].at, to - from);
         }
     }
     for (int i = 0; i < NELEMS(BANKS); i++) {
@@ -155,6 +172,9 @@ void display_settle(enum own_screen_id id)
             game_scene_load_colors(id, Color(id, i), i, 1);
         }
     }
+    /* The wireless icon writes the first sprites through a pointer. No one else
+     * does: render_oam.c keeps the first four and the first turn for it. */
+    game_scene_load_sprites(id, (const void *)(id == MAIN ? HW_OAM : HW_DB_OAM), 0, 4 * sizeof(GXOamAttr));
 }
 
 /* ---- blending ----------------------------------------------------------- */
@@ -177,8 +197,8 @@ static void ShowBlend(enum own_screen_id id)
 
     Screen(id)->blend = (struct own_blend) {
         .mode = b->mode, .top = b->top & 63, .under = b->under & 63,
-        .top_amount = Sixteenths(b->mode == OWN_BLEND_MIX ? b->topAmount : b->brightness),
-        .under_amount = Sixteenths(b->underAmount)
+        .top_amount = Sixteenths(b->topAmount), .under_amount = Sixteenths(b->underAmount),
+        .strength = Sixteenths(b->brightness)
     };
 }
 
@@ -258,6 +278,8 @@ SET(SetWnd1Position, (int left, int top, int right, int bottom), (left, top, rig
     Clip(id, 1, left, top, right, bottom))
 SET(SetWnd0InsidePlane, (int layers, BOOL blends), (layers, blends), Screen(id)->clips[0].inside = View(layers, blends))
 SET(SetWnd1InsidePlane, (int layers, BOOL blends), (layers, blends), Screen(id)->clips[1].inside = View(layers, blends))
+SET(SetWndOBJInsidePlane, (int layers, BOOL blends), (layers, blends),
+    Screen(id)->sprite_clip.inside = View(layers, blends))
 SET(SetWndOutsidePlane, (int layers, BOOL blends), (layers, blends), Screen(id)->outside = View(layers, blends))
 
 SET(SetBG0Priority, (int priority), (priority), Screen(id)->layers[0].priority = priority & 3)
@@ -273,6 +295,8 @@ SET(SetBG2Affine, (const MtxFx22 *mtx, int centerX, int centerY, int x, int y), 
 SET(SetBG3Affine, (const MtxFx22 *mtx, int centerX, int centerY, int x, int y), (mtx, centerX, centerY, x, y),
     game_scene_turn(id, 3, mtx, centerX, centerY, x, y))
 SET(SetBGMosaicSize, (int width, int height), (width, height), game_scene_mosaic_size(id, width + 1, height + 1))
+SET(SetOBJMosaicSize, (int width, int height), (width, height),
+    (Screen(id)->sprite_mosaic_x = (width & 15) + 1, Screen(id)->sprite_mosaic_y = (height & 15) + 1))
 
 #define SET_SCREEN(name, args, pass, tell) \
     void own_GX_##name args \
@@ -290,7 +314,9 @@ SET(SetBGMosaicSize, (int width, int height), (width, height), game_scene_mosaic
 
 SET_SCREEN(SetVisiblePlane, (int layers), (layers), Screen(id)->shows = layers & OWN_SHOW_ALL)
 SET_SCREEN(SetVisibleWnd, (int windows), (windows),
-    (Screen(id)->clips[0].on = windows & 1, Screen(id)->clips[1].on = windows >> 1 & 1))
+    (Screen(id)->clips[0].on = windows & 1, Screen(id)->clips[1].on = windows >> 1 & 1,
+        Screen(id)->sprite_clip.on = windows >> 2 & 1))
+SET_SCREEN(SetOBJVRamModeChar, (GXOBJVRamModeChar layout), (layout), game_scene_sprite_layout(id, layout))
 SET_SCREEN(SetMasterBrightness, (int brightness), (brightness),
     Screen(id)->brightness = MATH_CLAMP(brightness, -OWN_FULL, OWN_FULL) * (OWN_BRIGHTEST / OWN_FULL))
 

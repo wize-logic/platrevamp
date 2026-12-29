@@ -1,7 +1,7 @@
 /*
  * ds_check.c -- our 2D against every frame the game draws.
  *
- * Two questions, asked of each screen without its sprites:
+ * Two questions, asked of each screen:
  *
  *   PC_OWN_CHECK=DIR    does own_render draw what the DS renderer draws? The
  *                       scene is read back from the DS's own registers and
@@ -41,6 +41,7 @@ enum part {
     PART_TILES,
     PART_MAP,
     PART_COLORS,
+    PART_SPRITES,
     PART_BLEND,
     PART_CLIPS,
     PART_BRIGHTNESS,
@@ -48,7 +49,7 @@ enum part {
 };
 
 static const char *const PART_NAMES[PARTS] = {
-    "which layers show", "layer settings", "tiles", "maps", "colours", "blending", "clip windows", "brightness"
+    "which layers show", "layer settings", "tiles", "maps", "colours", "sprites", "blending", "clip windows", "brightness"
 };
 
 struct tally {
@@ -57,7 +58,7 @@ struct tally {
         const char *why;
         unsigned long screens;
     } skipped[REASONS];
-    unsigned long same, close, wrong, with3D;
+    unsigned long same, close, wrong, with3D, withSprites;
     unsigned long lookedAt, blamed[PARTS], blamedOnNone;
     int worstClose;
 };
@@ -146,7 +147,14 @@ static void take_part(struct own_screen *to, const struct own_screen *from, enum
         break;
     case PART_CLIPS:
         memcpy(to->clips, from->clips, sizeof(to->clips));
+        to->sprite_clip = from->sprite_clip;
         to->outside = from->outside;
+        break;
+    case PART_SPRITES:
+        to->sprites = from->sprites;
+        to->sprite_count = from->sprite_count;
+        to->sprite_mosaic_x = from->sprite_mosaic_x;
+        to->sprite_mosaic_y = from->sprite_mosaic_y;
         break;
     case PART_BRIGHTNESS:
         to->brightness = from->brightness;
@@ -245,6 +253,7 @@ static void judge(struct tally *t, int engine, const struct own_screen *s)
     own_render(s, ours);
     off = compare(sTheirs, ours, &first, &worst);
     t->with3D += s->layers[0].kind == OWN_LAYER_PICTURE && (s->shows & OWN_SHOW_LAYER0);
+    t->withSprites += s->sprite_count != 0 && (s->shows & OWN_SHOW_SPRITES);
     if (off == 0) {
         t->same += worst == 0;
         t->close += worst != 0;
@@ -316,8 +325,9 @@ static void tell(const struct tally *t)
     if (t->dir == NULL) {
         return;
     }
-    fprintf(stderr, "%s: %lu screens the same, %lu within rounding (up to %d), %lu WRONG; %lu had the 3D view\n",
-        t->name, t->same, t->close, t->worstClose, t->wrong, t->with3D);
+    fprintf(stderr, "%s: %lu screens the same, %lu within rounding (up to %d), %lu WRONG; %lu had the 3D view, %lu sprites\n",
+        t->name, t->same, t->close, t->worstClose, t->wrong, t->with3D,
+        t->withSprites);
     for (int i = 0; i < PARTS; i++) {
         if (t->blamed[i] != 0) {
             fprintf(stderr, "%s: %lu of %lu looked into were wrong in: %s\n", t->name, t->blamed[i], t->lookedAt,

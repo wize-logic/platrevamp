@@ -122,4 +122,6 @@ void GXLayers_SetBanks(const GXBanks *banks)
 
     game_scene_use_layer_colors(OWN_SCREEN_MAIN, banks->unk_04 != GX_VRAM_BGEXTPLTT_NONE);
     game_scene_use_layer_colors(OWN_SCREEN_SUB, banks->unk_0C != GX_VRAM_SUB_BGEXTPLTT_NONE);
+    game_scene_use_sprite_deep_colors(OWN_SCREEN_MAIN, banks->unk_14 != GX_VRAM_OBJEXTPLTT_NONE);
+    game_scene_use_sprite_deep_colors(OWN_SCREEN_SUB, banks->unk_1C != GX_VRAM_SUB_OBJEXTPLTT_NONE);
 }

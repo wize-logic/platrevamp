@@ -66,6 +66,29 @@ static const char *layer_problem(const struct own_layer *l)
     return NULL;
 }
 
+static const char *sprite_problem(const struct own_sprite *p)
+{
+    const struct own_sheet *sheet = p->sheet;
+
+    if (!in_range(p->mode, OWN_SPRITE_PLAIN, OWN_SPRITE_CLIP))
+        return "a sprite is of no known mode";
+    if (sheet == NULL || sheet->pixels == NULL)
+        return "a sprite has no tiles";
+    if (p->cols < 1 || p->rows < 1 || (p->turned && (p->box_width < 1 || p->box_height < 1)))
+        return "a sprite has no size";
+    if (p->tile < 0 || p->cols * p->rows > sheet->tiles - p->tile)
+        return "a sprite names a tile past the end of its sheet";
+    if (p->palette == NULL || p->palette->color == NULL)
+        return "a sprite has no palette";
+
+    const uint8_t *pixels = &sheet->pixels[(size_t)p->tile * OWN_TILE_BYTES];
+    for (size_t i = 0; i < (size_t)p->cols * p->rows * OWN_TILE_BYTES; i++) {
+        if (pixels[i] != 0 && !in_range(p->first_color + pixels[i], 0, p->palette->colors - 1))
+            return "a sprite uses a colour its palette does not have";
+    }
+    return NULL;
+}
+
 static bool clips_problem(const struct own_clip clips[OWN_CLIPS])
 {
     for (int i = 0; i < OWN_CLIPS; i++) {
@@ -85,7 +108,8 @@ const char *own_screen_problem(const struct own_screen *s)
         return "the brightness is out of range";
     if (!in_range(blend->mode, OWN_BLEND_NONE, OWN_BLEND_DARKEN))
         return "the blend is of no known mode";
-    if (!in_range(blend->top_amount, 0, OWN_FULL) || !in_range(blend->under_amount, 0, OWN_FULL))
+    if (!in_range(blend->top_amount, 0, OWN_FULL) || !in_range(blend->under_amount, 0, OWN_FULL)
+        || !in_range(blend->strength, 0, OWN_FULL))
         return "a blend amount is out of range";
 
     if (clips_problem(s->clips))
@@ -96,6 +120,16 @@ const char *own_screen_problem(const struct own_screen *s)
     }
     for (int i = 0; i < OWN_LAYERS; i++) {
         const char *problem = layer_problem(&s->layers[i]);
+
+        if (problem != NULL)
+            return problem;
+    }
+    if (s->sprite_mosaic_x < 0 || s->sprite_mosaic_y < 0)
+        return "the sprites' mosaic is negative";
+    if (s->sprite_count < 0 || (s->sprite_count > 0 && s->sprites == NULL))
+        return "the screen has no sprites where it says so";
+    for (int i = 0; i < s->sprite_count; i++) {
+        const char *problem = sprite_problem(&s->sprites[i]);
 
         if (problem != NULL)
             return problem;

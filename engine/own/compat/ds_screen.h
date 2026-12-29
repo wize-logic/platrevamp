@@ -16,14 +16,14 @@
 const struct own_picture *ds_view3d(void);
 
 /*
- * Fills in `screen` without its sprites. NULL when that is all of it, or the
- * name of something the screen uses that a scene has no word for yet.
+ * Fills in `screen`. NULL when that is all of it, or the name of something the
+ * screen uses that a scene has no word for yet.
  */
 const char *ds_screen_read(enum own_screen_id id, struct own_screen *screen);
 
 /*
  * NULL when game_scene() can say everything the screen shows now, or the name
- * of what it cannot. Sprites are phase 2.
+ * of what it cannot. Sprites count as that until phase 2 is done with them.
  */
 const char *ds_screen_unsaid(enum own_screen_id id);
 

@@ -2195,10 +2195,6 @@ static void draw_scanline(struct engine *e, uint32_t line) {
 
 static void engine_set_line(struct engine *e, uint32_t line);
 
-/* pc_gpu2d_layers(): the sprite layer and the window sprites cut. */
-#define SPRITE_BITS ((1u << 12) | (1u << 15))
-static int OmitSprites;
-
 static void engine_begin(struct engine *e, int num, uint32_t line0) {
     int b, v;
     uint16_t mosaic, bldalpha;
@@ -2217,7 +2213,6 @@ static void engine_begin(struct engine *e, int num, uint32_t line0) {
      * a fourth hand-written case is a fourth place to forget one.
      */
     e->dispcnt = io32(e->io + 0x000) & (num ? 0xC0B1FFF7u : 0xFFFFFFFFu);
-    if (OmitSprites) e->dispcnt &= ~SPRITE_BITS;
     for (b = 0; b < 4; b++) e->bgcnt[b] = io16(e->io + 0x008 + (uint32_t)b * 2);
     e->vram_base = num ? BBG_BASE : ABG_BASE;
     e->vram_mask = num ? BBG_MASK : ABG_MASK;
@@ -2419,7 +2414,6 @@ static void engine_refresh_window(struct engine *e, uint32_t line) {
 
     e->dispcnt = (e->dispcnt & ~0xE000u)
                | (pc_hblank_dispcnt(e->num, (int)line) & 0xE000u);
-    if (OmitSprites) e->dispcnt &= ~SPRITE_BITS;
 
     for (b = 0; b < 2; b++) {
         uint16_t h = pc_hblank_win(e->num, b, (int)line);
@@ -3065,9 +3059,7 @@ void pc_gpu2d_layers(int n, uint32_t *dst) {
     job.out = out;
     job.capturing = 0;
     job.only = n;
-    OmitSprites = 1;
     compose_run(&job);
-    OmitSprites = 0;
     for (i = 0; i < PC_VIDEO_PIXELS; i++)
         dst[i] = expand(master_bright(out[n][i], mb));
 }
