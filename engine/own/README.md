@@ -12,6 +12,7 @@ time. The plan and its checklist are in
 | `compat/game_scene.*` | The scene the adapters keep: what the game has asked them for, in our own terms. |
 | `compat/draw_scene.c` | Draws that scene on every screen that has no sprites on it. The DS renderer draws the rest, and everything with `PC_OWN_2D=0`. |
 | `include/own_art.h`, `own_player.h`, `own_ds_art.h` | Sprites' frames and animations: placing them, playing them, and loading them from the DS's files. |
+| `compat/vram_transfer.c` | Every load into the display's memory, at once (`vram_load.h`) or queued. `char_transfer.c`, `pltt_transfer.c` and `cell_transfer.c` decide where sprites' tiles and colours go. |
 | `compat/ds_*` | Reads the DS's display as one of our scenes, and compares our renderer with the DS one on real frames (`PC_OWN_CHECK`, `make -C mmo test ONLY=own_frames`). With `PC_SCENE_CHECK` it draws `game_scene` instead, and says which part of it is not what the DS was told (`mmo/tools/ref_frames.py calls`). |
 | `tests/` | One program per `*_test.c`, run without a ROM. |
 | `replaced.txt` | The game files the adapters replace. |

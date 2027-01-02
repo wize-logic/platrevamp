@@ -72,6 +72,7 @@ void own_G3X_SetHOffset(int x);
 void own_MI_HBlankDmaCopy16(u32 channel, const void *src, void *dest, u32 size);
 void own_MI_HBlankDmaCopy32(u32 channel, const void *src, void *dest, u32 size);
 void own_MI_StopDma(u32 channel);
+void own_NNS_GfdDoVramTransfer(void);
 
 GXRgb *own_main_color(int color);
 GXRgb *own_sub_color(int color);
@@ -169,6 +170,9 @@ GXRgb *own_sub_color(int color);
 #define MI_HBlankDmaCopy16 own_MI_HBlankDmaCopy16
 #define MI_HBlankDmaCopy32 own_MI_HBlankDmaCopy32
 #define MI_StopDma own_MI_StopDma
+
+/* The DS library's queue is vram_transfer.c's. */
+#define NNS_GfdDoVramTransfer own_NNS_GfdDoVramTransfer
 
 /* The game writes single colours through these: *HW_BG_A_PLTT_COLOR(0, 0) = c. */
 #ifdef POKEPLATINUM_CONSTANTS_GRAPHICS_H

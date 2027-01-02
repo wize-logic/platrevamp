@@ -13,7 +13,7 @@ unless a phase says otherwise.
 |---|---|---|
 | [0. Groundwork](#phase-0-groundwork) | nothing yet | done |
 | [1. 2D screens and text](#phase-1-2d-screens-and-text) | background layers, windows, palettes, fades | done |
-| [2. Sprites](#phase-2-sprites) | sprite memory and cell animation | started: 2.1 to 2.3 done |
+| [2. Sprites](#phase-2-sprites) | sprite memory and cell animation | started: 2.1 to 2.4 done |
 | [3. Files, memory and system](#phase-3-files-memory-and-system) | the cartridge, heaps, DS system calls | not started |
 | [4. Sound](#phase-4-sound) | the DS sound chip and its driver | not started |
 | [5. 3D](#phase-5-3d) | the DS geometry engine and model format | not started |
@@ -207,13 +207,24 @@ is the only game file that asks the DS for background tile memory addresses.
   - An animation that begins with a step of no length, as a few files have it,
     goes straight to the next. The original kept the animation before it on the
     screen for a tick.
-- [ ] **2.4** Replace `char_transfer.c`, `pltt_transfer.c`, `cell_transfer.c`,
-  `vram_transfer.c`, `render_oam.c` and `render_view.c`. Sprites no longer
-  compete for video memory.
+- [x] **2.4** Replace `char_transfer.c`, `pltt_transfer.c`, `cell_transfer.c`,
+  `vram_transfer.c`, `render_oam.c` and `render_view.c`. The DS library's load
+  queue and its copying of tiles a frame at a time went with them.
+
+  - Sprites still have to fit in the DS's video memory, because its renderer
+    draws them from there. That ends with 2.7.
+  - They fit better: a sprite shown a frame at a time gives back all it held, and
+    small gaps are used. The original lost some of both.
+  - A turned sprite at the edge of the screen is judged by all four of its
+    corners. The original mixed two of them up and could hide it too early.
+  - `render_oam.c` and `render_view.c` still stand on the DS library's sprite
+    list and renderer, which 2.5's screens use directly.
 - [ ] **2.5** Move the other files that call the DS 2D library directly
   (`NNS_G2d`, 113 files in all). The PC box icons and Poketch use it most.
 - [ ] **2.6** Make the new renderer the default for every screen.
-- [ ] **2.7** Delete the 2D hardware model, `engine/pc/hw/pc_gpu2d.c`.
+- [ ] **2.7** Delete the 2D hardware model, `engine/pc/hw/pc_gpu2d.c`, and with it
+  the limits of its video memory: how many sprites, tiles and palettes a screen
+  can have.
 
 Pokemon battle sprites (`pokemon_sprite.c`) and overworld people
 (`billboard.c`) are drawn by the 3D chip, so they are in Phase 5.

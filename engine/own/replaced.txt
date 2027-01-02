@@ -3,12 +3,17 @@
 # out of the build and refuses a patch that still targets one.
 src/bg_window.c
 src/brightness_controller.c
+src/cell_transfer.c
+src/char_transfer.c
 src/font.c
 src/font_manager.c
 src/gx_layers.c
 src/hardware_window.c
 src/palette.c
+src/pltt_transfer.c
+src/render_oam.c
 src/render_text.c
+src/render_view.c
 src/render_window.c
 src/screen_fade.c
 src/screen_fade_funcs.c
@@ -18,3 +23,4 @@ src/sprite_system.c
 src/sprite_transfer.c
 src/sprite_util.c
 src/text.c
+src/vram_transfer.c

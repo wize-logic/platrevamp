@@ -20,6 +20,7 @@
 
 #include "constants/graphics.h"
 
+#include "frame_tiles.h"
 #include "heap.h"
 #include "own_art.h"
 #include "own_ds_art.h"
@@ -44,7 +45,7 @@ struct showing {
     const NNSG2dCellAnimBankData *anims;
     const NNSG2dAnimSequence *anim;
     struct own_player player;
-    u32 transfer; /* for one whose tiles are copied in as its frames come up */
+    struct frame_tiles *tiles; /* for one whose tiles are copied in as its frames come up */
 };
 
 typedef char ShowingFits[sizeof(struct showing) <= sizeof(((Sprite *)0)->animData) ? 1 : -1];
@@ -112,7 +113,7 @@ static void FetchTiles(const Sprite *sprite)
     if (sprite->type == CELL_ANIM_TYPE_VRAM_CELL) {
         const NNSG2dCellVramTransferData *from = NNSi_G2dGetCellVramTransferData(s->cells, Step(s, &pose));
 
-        NNS_G2dSetCellTransferStateRequested(s->transfer, from->srcDataOffset, from->szByte);
+        FrameTiles_Ask(s->tiles, from->srcDataOffset, from->szByte);
     }
 }
 
@@ -271,12 +272,7 @@ Sprite *SpriteList_AddAffine(const AffineSpriteListTemplate *template)
     s->anims = from->cellAnimBank != NULL ? from->cellAnimBank : list->defaultAnimBank;
     s->player = (struct own_player) { .speed = OWN_TICK };
     if (sprite->type == CELL_ANIM_TYPE_VRAM_CELL) {
-        s->transfer = NNS_G2dGetNewCellTransferStateHandle();
-        NNSi_G2dInitCellTransferState(s->transfer, NNS_G2D_VRAM_ADDR_NONE,
-            NNS_G2dGetImageLocation(&sprite->imageProxy, NNS_G2D_VRAM_TYPE_2DMAIN),
-            NNS_G2dGetImageLocation(&sprite->imageProxy, NNS_G2D_VRAM_TYPE_2DSUB),
-            NNS_G2dGetSizeRequiredVramTransferCellDataBank(s->cells), from->charData->pRawData, NULL,
-            from->charData->szByte);
+        s->tiles = FrameTiles_New(&sprite->imageProxy, from->charData->pRawData);
     }
     StartAnim(sprite, 0);
     sprite->explicitPalette = LoadedPalette(sprite);
@@ -304,7 +300,7 @@ void Sprite_Delete(Sprite *sprite)
         return;
     }
     if (sprite->type == CELL_ANIM_TYPE_VRAM_CELL) {
-        NNS_G2dFreeCellTransferStateHandle(Showing(sprite)->transfer);
+        FrameTiles_Free(Showing(sprite)->tiles);
     }
     Remove(sprite);
     list->freeSprites[--list->freeSpriteHead] = sprite;
@@ -422,7 +418,7 @@ static void DrawSprite(const SpriteList *list, const Sprite *sprite)
         at = NNS_G2dGetImageLocation(&sprite->imageProxy, screen);
         DrawOn(sprite, on, cell, &spot, at >> (5 + (sprite->imageProxy.attr.mappingType >> 20 & 3)));
         if (sprite->type == CELL_ANIM_TYPE_VRAM_CELL) {
-            NNSi_G2dSetVramTransferCellDrawnFlag(s->transfer, screen, TRUE);
+            FrameTiles_Drawn(s->tiles, screen);
         }
     }
 }
